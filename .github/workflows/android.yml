@@ -21,6 +21,8 @@ jobs:
           java-version: '25'
           distribution: 'temurin'
       - name: Install Android build tools
-        run: sdkmanager "platforms;android-37.2" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-37.2" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
       - name: Lint, test and build both flavors
         run: scripts/verify-rhythm.sh --host-only
