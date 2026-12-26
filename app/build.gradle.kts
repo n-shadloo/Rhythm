@@ -232,6 +232,9 @@ androidComponents {
 
 dependencies {
     constraints {
+        debugImplementation(libs.kotlinx.serialization.core) {
+            because("Android tests inherit the app runtime and Room's schema serializers need the 1.8.1 interface defaults")
+        }
         implementation(libs.guava) {
             because("Avoid terminally deprecated sun.misc.Unsafe::objectFieldOffset warnings from Guava 33.3.1-android on modern JDKs")
         }
