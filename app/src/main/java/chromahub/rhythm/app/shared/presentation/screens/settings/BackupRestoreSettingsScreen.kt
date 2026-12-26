@@ -51,6 +51,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +96,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.core.domain.backup.BackupArchive
 import chromahub.rhythm.app.core.domain.backup.BackupCrypto
+import chromahub.rhythm.app.core.domain.backup.BackupInspection
+import chromahub.rhythm.app.core.domain.backup.ForkArchive
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
@@ -128,6 +131,9 @@ import chromahub.rhythm.app.shared.presentation.components.common.SplashBackgrou
 import chromahub.rhythm.app.shared.presentation.viewmodel.AppUpdaterViewModel
 import chromahub.rhythm.app.shared.presentation.viewmodel.AppVersion
 import chromahub.rhythm.app.ui.theme.getFontPreviewStyle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
@@ -193,6 +199,22 @@ fun BackupInfoItem(
 
 
 
+private fun Context.snapshotSummary(report: ForkArchive.Report): String = getString(
+    R.string.snapshot_verified, report.entries.getValue("room/songs").count,
+    report.entries.getValue("room/listening_spans").count, report.manifest["absent"].asJsonArray.size(),
+    report.manifest["gaps"].asJsonArray.count { it.asString.startsWith("unparsed:") }
+)
+
+internal fun Context.inspectDocument(uri: Uri, passphrase: String): String {
+    require(uri.scheme == "content")
+    return checkNotNull(contentResolver.openInputStream(uri)).buffered().use { input ->
+        if (ForkArchive.isSnapshot(input)) return snapshotSummary(ForkArchive.inspect(input, passphrase))
+        val report = BackupInspection.inspect(input, passphrase)
+        val summary = getString(R.string.snapshot_legacy, report.version, report.missing.size)
+        if ("possible_5000_span_cap" in report.warnings) summary + "\n" + getString(R.string.snapshot_cap) else summary
+    }
+}
+
 @Composable
 fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
     val context = LocalContext.current
@@ -209,6 +231,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
     val restoreResult by musicViewModel.restoreResult.collectAsState()
 
     // Local states
+    var isInspecting by remember { mutableStateOf(false) }
     var isCreatingBackup by remember { mutableStateOf(false) }
     var isPreparingRestore by remember { mutableStateOf(false) }
     var isRestoringFromFile by remember { mutableStateOf(false) }
@@ -226,7 +249,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
     var pendingEncryptedPayload by remember { mutableStateOf<String?>(null) }
     var pendingEncryptedSections by remember { mutableStateOf(AppSettings.BackupRestoreSections()) }
 
-    val isBusy = isCreatingBackup || isPreparingRestore || isRestoringFromFile || isRestoringFromClipboard
+    val isBusy = isInspecting || isCreatingBackup || isPreparingRestore || isRestoringFromFile || isRestoringFromClipboard
 
     fun selectedSectionsSummary(sections: AppSettings.BackupRestoreSections): String {
         val lines = mutableListOf<String>()
@@ -273,6 +296,74 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
             }
             else -> {}
         }
+    }
+
+    var snapshotAction by remember { mutableStateOf<String?>(null) }
+    var pendingSnapshot by remember { mutableStateOf<Pair<String, String>?>(null) }
+    val snapshotPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val request = pendingSnapshot
+        pendingSnapshot = null
+        val uri = result.data?.data
+        if (request != null && result.resultCode == Activity.RESULT_OK && uri != null) {
+            scope.launch {
+                val exporting = request.first == Intent.ACTION_CREATE_DOCUMENT
+                try {
+                    if (exporting) {
+                        check(!isLibraryRefreshing)
+                        isCreatingBackup = true
+                    } else {
+                        isInspecting = true
+                    }
+                    val summary = if (exporting) {
+                        context.snapshotSummary(musicViewModel.exportSnapshot(uri, request.second))
+                    } else {
+                        withContext(Dispatchers.IO) { context.inspectDocument(uri, request.second) }
+                    }
+                    resultSheetState = BackupRestoreResultState(
+                        context.getString(if (exporting) R.string.settings_backup_created else R.string.snapshot_inspect),
+                        summary, isError = false, requiresRestart = false
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    showError(context.getString(R.string.snapshot_error))
+                } finally {
+                    isCreatingBackup = false
+                    isInspecting = false
+                }
+            }
+        }
+    }
+
+    snapshotAction?.let { action ->
+        val exporting = action == Intent.ACTION_CREATE_DOCUMENT
+        val password = remember { TextFieldState() }
+        val title = stringResource(if (exporting) R.string.snapshot_export else R.string.snapshot_inspect)
+        AlertDialog(
+            onDismissRequest = { snapshotAction = null },
+            title = { Text(title) },
+            text = {
+                OutlinedSecureTextField(
+                    state = password,
+                    label = { Text(stringResource(R.string.backup_passphrase_label)) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(enabled = !exporting || password.text.isNotBlank(), onClick = {
+                    pendingSnapshot = action to password.text.toString()
+                    snapshotAction = null
+                    snapshotPicker.launch(Intent(action).apply {
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        type = if (exporting) "application/octet-stream" else "*/*"
+                        if (exporting) putExtra(Intent.EXTRA_TITLE, "Rhythm-${System.currentTimeMillis()}.rhythm-personal")
+                    })
+                }) { Text(title) }
+            },
+            dismissButton = {
+                TextButton(onClick = { snapshotAction = null }) { Text(stringResource(R.string.ui_cancel)) }
+            }
+        )
     }
 
     // File picker launcher for backup export
@@ -431,6 +522,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
     }
 
     val statusTitle = when {
+        isInspecting -> context.getString(R.string.snapshot_inspect)
         isCreatingBackup -> "Creating Backup..."
         isPreparingRestore || isRestoringFromFile || isRestoringFromClipboard -> "Restoring Data..."
         hasBackup -> "Data Backed Up"
@@ -624,6 +716,20 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                 SettingGroup(
                     title = context.getString(R.string.settings_backup_action_short),
                     items = listOf(
+                        SettingItem(
+                            RhythmIcons.Security,
+                            context.getString(R.string.snapshot_export),
+                            context.getString(R.string.snapshot_export_detail),
+                            onClick = {
+                                if (!isBusy && !isLibraryRefreshing) snapshotAction = Intent.ACTION_CREATE_DOCUMENT
+                            }
+                        ),
+                        SettingItem(
+                            MaterialSymbolIcon("search"),
+                            context.getString(R.string.snapshot_inspect),
+                            context.getString(R.string.snapshot_inspect_detail),
+                            onClick = { if (!isBusy) snapshotAction = Intent.ACTION_OPEN_DOCUMENT }
+                        ),
                         SettingItem(
                             MaterialSymbolIcon("save"),
                             context.getString(R.string.settings_create_backup),

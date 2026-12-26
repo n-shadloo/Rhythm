@@ -6,6 +6,7 @@
 package chromahub.rhythm.app.core.domain.backup
 
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.core.content.edit
 import androidx.core.net.toUri
@@ -24,10 +25,14 @@ import chromahub.rhythm.app.shared.data.model.AppSettings.BackupRestoreSections
 import chromahub.rhythm.app.shared.data.model.AppSettings.BackupValidationResult
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import com.google.gson.JsonObject
 import chromahub.rhythm.app.util.GsonUtils
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -53,12 +58,49 @@ class BackupRestoreManager(
         private const val ROLLBACK_DIR = "backup_rollback"
         private const val ROLLBACK_FILE = "pre_restore_snapshot.json"
         private const val MAX_SPAN_BACKUP_ROWS = 5000
+        private val snapshotLock = Mutex()
     }
 
     private fun rollbackSnapshotFile(): File =
         File(File(context.filesDir, ROLLBACK_DIR), ROLLBACK_FILE)
 
     fun hasSafetySnapshot(): Boolean = rollbackSnapshotFile().let { it.isFile && it.length() > 0L }
+
+    /** A new encrypted generation, independent of v5 selection and rotation. */
+    internal suspend fun exportSnapshot(
+        directory: File,
+        passphrase: String,
+        playback: PlaybackStatsRepository?,
+        boundary: suspend () -> JsonObject?
+    ): ForkArchive.Published = withContext(Dispatchers.IO) {
+        snapshotLock.withLock {
+            ForkArchive.publish(directory, passphrase) { writer ->
+                SnapshotCapture(context, appSettings, database).capture(writer, playback, boundary)
+            }
+        }
+    }
+
+    internal suspend fun exportSnapshot(
+        destination: Uri,
+        passphrase: String,
+        playback: PlaybackStatsRepository,
+        boundary: suspend () -> JsonObject?
+    ): ForkArchive.Report = withContext(Dispatchers.IO) {
+        val resolver = context.contentResolver
+        val staged = exportSnapshot(context.cacheDir, passphrase, playback, boundary)
+        try {
+            // Only a fresh picker document is eligible. Never truncate an old export.
+            require(destination.scheme == "content")
+            require(resolver.openInputStream(destination)?.use { it.read() } == -1)
+            checkNotNull(resolver.openOutputStream(destination, "w")).use { output ->
+                staged.file.inputStream().use { it.copyTo(output) }
+            }
+            val input = checkNotNull(resolver.openInputStream(destination))
+            ForkArchive.inspect(input, passphrase).also { check(it == staged.report) }
+        } finally {
+            staged.file.delete()
+        }
+    }
 
     suspend fun createBackupPayload(
         sections: BackupRestoreSections = BackupRestoreSections(),

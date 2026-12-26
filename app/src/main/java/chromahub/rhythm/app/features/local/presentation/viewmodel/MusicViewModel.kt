@@ -78,7 +78,9 @@ import chromahub.rhythm.app.util.ImageUtils
 import chromahub.rhythm.app.util.ColorExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.google.gson.JsonObject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
@@ -3355,6 +3357,29 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         metadataManagerHelper.cancelPendingBatchMetadataWrite()
     }
     
+    private val pendingPlays = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
+
+    suspend fun exportSnapshot(destination: Uri, passphrase: String) = withContext(Dispatchers.IO) {
+        pendingPlays.toList().joinAll()
+        if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
+        repository.backupRestoreManager.exportSnapshot(destination, passphrase, playbackStatsRepository) {
+            withContext(Dispatchers.Main.immediate) {
+                check(pendingPlays.isEmpty() && !playbackStatsRepository.hasPendingWrites() &&
+                    savedPlaylistRevision == playlistRevision.get()) {
+                    "Playback or playlist changed during snapshot"
+                }
+                // Evidence of the open occurrence, never a finalized play or scrobble.
+                currentPlaybackSongId?.let { id ->
+                    JsonObject().apply {
+                        addProperty("songId", id)
+                        addProperty("elapsedMs", calculateActualPlaybackTime())
+                        addProperty("playing", isCurrentlyPlaying)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun createBackupPayload(
         sections: AppSettings.BackupRestoreSections = AppSettings.BackupRestoreSections(),
         passphrase: String? = null
@@ -3538,7 +3563,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             runBlocking(Dispatchers.IO) {
-                savePlaylistsToRoom(_playlists.value)
+                savePlaylistsToRoom()
             }
             saveFavoriteSongs()
             Log.d(TAG, "Playlists and favorites explicitly saved to storage")
@@ -3844,6 +3869,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val playlistRevision = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var savedPlaylistRevision = 0L
     private val playlistSaveChannel = Channel<Unit>(Channel.CONFLATED)
     private var playlistSaveWorkerJob: Job? = null
     private val explicitlyDeletedPlaylistIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -3852,12 +3879,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (playlistSaveWorkerJob?.isActive == true) return
         playlistSaveWorkerJob = viewModelScope.launch(Dispatchers.IO) {
             for (signal in playlistSaveChannel) {
-                savePlaylistsToRoom(_playlists.value)
+                savePlaylistsToRoom()
             }
         }
     }
 
     private fun savePlaylists(immediate: Boolean = false) {
+        playlistRevision.incrementAndGet()
         ensurePlaylistSaveWorker()
         if (immediate) {
             playlistSaveChannel.trySend(Unit)
@@ -3869,16 +3897,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun savePlaylistsToRoom(currentPlaylists: List<Playlist> = _playlists.value) {
+    private suspend fun savePlaylistsToRoom() {
         if (!isPlaylistsLoaded) {
             Log.w(TAG, "Skipping savePlaylistsToRoom — playlists have not finished loading yet")
             return
         }
-        if (currentPlaylists.isEmpty()) {
-            Log.w(TAG, "Skipping savePlaylistsToRoom — currentPlaylists list is empty")
-            return
-        }
         playlistLock.withLock {
+            val revision = playlistRevision.get()
+            val currentPlaylists = _playlists.value
+            if (currentPlaylists.isEmpty()) {
+                Log.w(TAG, "Skipping savePlaylistsToRoom — currentPlaylists list is empty")
+                return
+            }
             try {
                 val roomDb = RhythmDatabase.getInstance(getApplication())
                 val playlistDao = repository.playlistDao
@@ -3938,6 +3968,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                savedPlaylistRevision = revision
                 Log.d(TAG, "Successfully saved ${currentPlaylists.size} playlists to Room")
                 if (!appSettings.playlistSyncUri.value.isNullOrBlank()) {
                     chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.enqueue(getApplication())
@@ -5835,7 +5866,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val song = _songs.value.find { it.id == songId } ?: _recentlyPlayed.value.find { it.id == songId }
                 if (song != null) {
                     Log.d(TAG, "Finalizing playback for '${song.title}': ${actualDuration}ms actual listening time")
-                    viewModelScope.launch(Dispatchers.IO) {
+                    val play = viewModelScope.launch(Dispatchers.IO) {
                         try {
                             playbackStatsRepository.recordPlayback(
                                 song = song,
@@ -5859,6 +5890,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             Log.w(TAG, "Failed to record playback or update dynamic playlists on playback finalized", e)
                         }
                     }
+                    pendingPlays.add(play)
+                    play.invokeOnCompletion { pendingPlays.remove(play) }
                 } else {
                     Log.d(TAG, "Song not found for finalization: $songId")
                 }

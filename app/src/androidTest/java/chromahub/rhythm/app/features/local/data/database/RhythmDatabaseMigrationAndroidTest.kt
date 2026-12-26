@@ -8,6 +8,7 @@ package chromahub.rhythm.app.features.local.data.database
 import androidx.room.testing.MigrationTestHelper
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import chromahub.rhythm.app.core.domain.backup.RoomEvidence
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -41,6 +42,14 @@ class RhythmDatabaseMigrationAndroidTest {
             execSQL("INSERT INTO playlist_songs VALUES ('p1', 's1', 0)")
             execSQL("INSERT INTO playlist_songs VALUES ('missing_pl', 's1', 1)")
             execSQL("INSERT INTO playlist_songs VALUES ('p1', 'missing_song', 2)")
+            val memberships = mutableListOf<String>()
+            val inventory = RoomEvidence.inspect(this) { table, row ->
+                if (table == "playlist_songs") memberships += row["songId"].asString
+            }
+            assertEquals(9, inventory.version)
+            assertEquals(3L, inventory.counts["playlist_songs"])
+            assertEquals(listOf("s1", "s1", "missing_song"), memberships)
+            assertEquals(9, version)
             close()
         }
 

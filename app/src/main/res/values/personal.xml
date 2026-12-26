@@ -5,4 +5,12 @@
     <string name="personal_lyrics" translatable="false">Rhythm Personal Lyrics</string>
     <string name="personal_stats" translatable="false">Rhythm Personal Stats</string>
     <string name="personal_play_audio" translatable="false">Rhythm Personal · Play Audio</string>
+    <string name="snapshot_export">Export encrypted snapshot</string>
+    <string name="snapshot_export_detail">Save library data, all retained history, settings, lyrics and artwork. Keep audio and external documents separately. The current restore screen only accepts legacy backups.</string>
+    <string name="snapshot_inspect">Inspect a backup</string>
+    <string name="snapshot_inspect_detail">Check a legacy backup or Personal snapshot without changing your library. Leave the passphrase blank for unencrypted files.</string>
+    <string name="snapshot_verified">Rhythm Personal v1 verified.\nSongs · %1$d\nListening spans · %2$d\nAbsent optional stores · %3$d\nUnreadable history files preserved · %4$d\nLegacy coverage and original dates remain uncertain.</string>
+    <string name="snapshot_legacy">Legacy v%1$d\nMissing sections · %2$d\nListening spans recorded in the export may be incomplete. Private assets and original dates cannot be verified.</string>
+    <string name="snapshot_cap">Exactly 5,000 spans were exported. Older spans may have been omitted.</string>
+    <string name="snapshot_error">Could not verify the backup. Check the file, passphrase and available storage. Keep your previous copy.</string>
 </resources>
