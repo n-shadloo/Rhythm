@@ -13,6 +13,33 @@ Thank you for your interest in contributing to Rhythm! We welcome contributions 
 7. **Push to your fork**
 8. **Create a Pull Request** with a clear description
 
+## Verify this fork
+
+Use Bash, Python 3, Android Studio's JBR 25, SDK 37.2, Build Tools 36.0.0,
+NDK 28.2.13676358 and CMake 3.22.1. Set `JAVA_HOME` and `ANDROID_HOME`
+and put `adb` on `PATH`. Run `scripts/verify-rhythm.sh --host-only` once
+online to cache the wrapper, dependencies and lint tools. This is also the
+read-only PR and main check. It runs lint and JVM tests, builds both debug
+apps and test APKs, and compiles both benchmark variants.
+
+For a clean offline run from the repository root with those caches populated,
+use a disposable ARM64 API 35 AVD named `Rhythm_API_35` with synthetic data.
+The script starts it with `~/.android/bin/android-cli` if stopped. Both
+flavors share the debug package, so each replaces the previous APK on that
+AVD and runs its entire instrumentation suite in turn.
+
+```sh
+./gradlew --offline --max-workers=4 :app:clean :native-audio:clean :macrobenchmark:clean
+scripts/verify-rhythm.sh --offline
+```
+
+Run the second command alone for incremental checks. Gradle can restore
+matching test results from cache. Counts are per variant and overlap.
+Keep reports local under each module's `build/reports` and `build/test-results`
+and runner logs under `build/verification`. Missing evidence, skips and failures
+make verification fail. Inspect workflow changes during upstream merges to
+keep publishing, uploads, notifications and translation sync disabled.
+
 ## 🌍 Translations
 
 Rhythm uses **[Weblate](https://hosted.weblate.org/engage/rhythm/)** for crowd-sourced translations. This is the **only** supported way to contribute translations.
