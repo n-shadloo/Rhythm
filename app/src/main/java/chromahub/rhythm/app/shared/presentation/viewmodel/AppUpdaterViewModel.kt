@@ -43,7 +43,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -125,7 +124,7 @@ class AppUpdaterViewModel(
     private val updateCheckInterval = TimeUnit.HOURS.toMillis(6)
 
     // API service
-    private val gitHubApiService = NetworkManager.createGitHubApiService()
+    private val gitHubApiService by lazy { NetworkManager.createGitHubApiService() }
 
     // Last update check timestamp
     private var lastUpdateCheck = 0L
@@ -218,28 +217,10 @@ class AppUpdaterViewModel(
     val downloadState: StateFlow<DownloadState?> = _downloadState.asStateFlow()
     private var pendingMismatchedDownload: PendingMismatchedDownload? = null
 
+    // Personal builds accept manual, externally signed upgrades only.
     init {
-        ensureDownloadNotificationChannel()
-
-        // Load any persisted download state
-        loadDownloadState()
-
-        viewModelScope.launch {
-            combine(_appSettings.updateChannel, _appSettings.updateSource) { channel, source ->
-                channel to source
-            }.distinctUntilChanged()
-                .drop(1)
-                .collectLatest { (channel, _) ->
-                    _updateChannel.value = channel
-                    // Re-check for updates if channel changes, but only if updates are enabled
-                    if (_appSettings.updatesEnabled.first()) {
-                        checkForUpdates(force = true)
-                    }
-                }
-        }
-
-        // Start periodic update checks
-        startPeriodicUpdateChecks()
+        clearDownloadState()
+        cancelDownloadNotification()
     }
 
     /**
@@ -355,6 +336,7 @@ class AppUpdaterViewModel(
      * Check for updates by fetching the latest release from GitHub
      */
     fun checkForUpdates(force: Boolean = false) {
+        if (!appSettings.updatesEnabled.value) return
         viewModelScope.launch {
             val updatesEnabled = _appSettings.updatesEnabled.first()
             val autoCheckEnabled = _appSettings.autoCheckForUpdates.first()
@@ -733,6 +715,7 @@ class AppUpdaterViewModel(
      * This is useful for testing update UI without waiting for actual updates
      */
     fun forceUpdateAvailable(available: Boolean) {
+        if (!appSettings.updatesEnabled.value) return
         _updateAvailable.value = available
         _forceUpdateTrigger.value = System.currentTimeMillis() // Trigger change
         if (available) {
@@ -782,6 +765,7 @@ class AppUpdaterViewModel(
      * Download the update by opening the browser to the download URL or starting in-app download
      */
     fun downloadUpdate() {
+        if (!appSettings.updatesEnabled.value) return
         viewModelScope.launch {
             val updatesEnabled = _appSettings.updatesEnabled.first()
 
@@ -1386,6 +1370,7 @@ class AppUpdaterViewModel(
     }
 
     fun proceedWithMismatchedDownload() {
+        if (!appSettings.updatesEnabled.value) return
         val pending = pendingMismatchedDownload
         if (pending == null) {
             _error.value = "No mismatched download is available to proceed with."
@@ -1645,6 +1630,7 @@ class AppUpdaterViewModel(
      * Install the downloaded APK with improved error handling
      */
     fun installDownloadedApk() {
+        if (!appSettings.updatesEnabled.value) return
         val file = _downloadedFile.value
         if (file == null || !file.exists()) {
             _error.value = "No downloaded file found"
@@ -1719,6 +1705,7 @@ class AppUpdaterViewModel(
      * Cancel the current download with proper cleanup
      */
     fun cancelDownload() {
+        if (!appSettings.updatesEnabled.value) return
         Log.d(tag, "Cancelling download")
         activeCall?.cancel()
         activeCall = null
@@ -1760,6 +1747,7 @@ class AppUpdaterViewModel(
      * Reset all download states - useful for retry scenarios
      */
     fun resetDownloadState() {
+        if (!appSettings.updatesEnabled.value) return
         Log.d(tag, "Resetting download state")
         activeCall?.cancel()
         activeCall = null
@@ -1779,6 +1767,7 @@ class AppUpdaterViewModel(
      * Resume a previously paused/interrupted download
      */
     fun resumeDownload() {
+        if (!appSettings.updatesEnabled.value) return
         if (activeDownload == null) {
             _error.value = "No download to resume"
             return

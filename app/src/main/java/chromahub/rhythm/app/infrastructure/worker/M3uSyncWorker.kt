@@ -40,13 +40,20 @@ class M3uSyncWorker(
 
     override suspend fun doWork(): Result = SessionMarker.traceWorker(applicationContext, "m3u_sync") {
         withContext(Dispatchers.IO) {
-            val syncUriRaw = AppSettings.getInstance(applicationContext).playlistSyncUri.value
+            val settings = AppSettings.getInstance(applicationContext)
+            val syncUriRaw = settings.playlistSyncUri.value
                 ?.takeIf { it.isNotBlank() } ?: return@withContext Result.success()
 
         return@withContext try {
             val treeUri = syncUriRaw.toUri()
-            val rootDir = DocumentFile.fromTreeUri(applicationContext, treeUri)
-            if (rootDir == null || !rootDir.canRead() || !rootDir.canWrite()) {
+            if (!settings.hasPlaylistGrant(treeUri)) return@withContext Result.success()
+
+            val selected = DocumentFile.fromTreeUri(applicationContext, treeUri)
+                ?: return@withContext Result.success()
+            // Never enumerate, import or overwrite playlists in the selected parent.
+            val folder = applicationContext.packageName
+            val rootDir = selected.findFile(folder) ?: selected.createDirectory(folder)
+            if (rootDir == null || !rootDir.isDirectory || !rootDir.canRead() || !rootDir.canWrite()) {
                 Log.w(TAG, "Configured SAF M3U8 sync directory is missing read/write access")
                 return@withContext Result.success()
             }
@@ -78,6 +85,7 @@ class M3uSyncWorker(
             val matchedRemoteKeys = HashSet<String>()
 
             playlists.forEach { entity ->
+                if (settings.playlistSyncUri.value != syncUriRaw) return@withContext Result.success()
                 val sanitizedBase = PlaylistImportExportUtils.sanitizeFileName(entity.name)
                 val targetName = "$sanitizedBase.m3u8"
                 val key = normalizeSyncKey(sanitizedBase)
@@ -131,7 +139,7 @@ class M3uSyncWorker(
                                 append("${song.path?.takeIf { it.isNotBlank() } ?: song.uri}\n")
                             }
                         }
-                        val docFile = existingDoc ?: rootDir.createFile("application/x-mpegURL", targetName)
+                        val docFile = existingDoc ?: rootDir.createFile(PlaylistImportExportUtils.PlaylistExportFormat.M3U8.mimeType, targetName)
                         if (docFile != null) {
                             applicationContext.contentResolver.openOutputStream(docFile.uri, "wt")?.use { out ->
                                 out.write(content.toByteArray(Charsets.UTF_8))
@@ -146,6 +154,7 @@ class M3uSyncWorker(
 
             // Import brand-new external .m3u / .m3u8 files not yet tracked in Room.
             remoteDocsByKey.forEach { (key, doc) ->
+                if (settings.playlistSyncUri.value != syncUriRaw) return@withContext Result.success()
                 if (key in matchedRemoteKeys) return@forEach
                 val rawName = doc.name ?: return@forEach
                 val content = readDocumentText(doc) ?: return@forEach

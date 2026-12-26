@@ -376,6 +376,7 @@ class BackupRestoreManager(
                 }
             }
 
+            if (sections.includeGeneralSettings || sections.includeLibraryData) appSettings.setPlaylistSyncUri(null)
             true
         } catch (e: Exception) {
             Log.e(TAG, "Error executing atomic restore", e)

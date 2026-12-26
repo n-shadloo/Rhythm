@@ -785,7 +785,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                 type = "application/octet-stream"
                 putExtra(
                     Intent.EXTRA_TITLE,
-                    "rhythm_backup_${SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(Date())}.rhythm"
+                    "${context.packageName}_backup_${SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(Date())}.rhythm"
                 )
             }
             backupLocationLauncher.launch(intent)

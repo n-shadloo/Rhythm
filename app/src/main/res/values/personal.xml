@@ -1,0 +1,8 @@
+<resources>
+    <string name="personal_name" translatable="false">Rhythm Personal</string>
+    <string name="personal_music" translatable="false">Rhythm Personal Music</string>
+    <string name="personal_cookie" translatable="false">Rhythm Personal Cookie</string>
+    <string name="personal_lyrics" translatable="false">Rhythm Personal Lyrics</string>
+    <string name="personal_stats" translatable="false">Rhythm Personal Stats</string>
+    <string name="personal_play_audio" translatable="false">Rhythm Personal · Play Audio</string>
+</resources>

@@ -117,7 +117,7 @@ class RhythmTileService : TileService() {
         val hasActiveSong = title.isNotBlank() && !title.equals(getString(R.string.app_name), ignoreCase = true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.label = getString(R.string.app_name)
+            tile.label = getString(R.string.personal_name)
             if (hasActiveSong) {
                 tile.subtitle = if (isPlaying) getString(R.string.tile_playing_format, title) else getString(R.string.tile_paused_format, title)
                 tile.state = if (isPlaying) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
@@ -135,7 +135,7 @@ class RhythmTileService : TileService() {
                 val iconRes = if (isPlaying) chromahub.rhythm.app.R.drawable.ic_pause_shortcut else chromahub.rhythm.app.R.drawable.ic_play_shortcut
                 tile.icon = android.graphics.drawable.Icon.createWithResource(this, iconRes)
             } else {
-                tile.label = getString(R.string.app_name)
+                tile.label = getString(R.string.personal_name)
                 tile.state = Tile.STATE_INACTIVE
                 tile.icon = android.graphics.drawable.Icon.createWithResource(this, chromahub.rhythm.app.R.drawable.ic_notification)
             }

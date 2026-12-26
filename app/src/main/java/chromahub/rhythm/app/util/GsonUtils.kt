@@ -6,6 +6,7 @@
 package chromahub.rhythm.app.util
 
 import android.net.Uri
+import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 import com.google.gson.*
 import java.lang.reflect.Type
 import androidx.core.net.toUri
@@ -23,7 +24,14 @@ object GsonUtils {
 
         override fun deserialize(json: JsonElement?, typeOfT: Type?, context: JsonDeserializationContext?): Uri? {
             if (json == null || json is JsonNull) return null
-            return json.asString?.let { (it).toUri() }
+            val uri = json.asString.toUri()
+            if (uri.scheme != "content") return uri
+            return when (uri.authority) {
+                "chromahub.rhythm.app.albumart", "chromahub.rhythm.app.debug.albumart",
+                "app.nima.rhythm.albumart", "app.nima.rhythm.debug.albumart", "app.nima.rhythm.benchmark.albumart" ->
+                    uri.buildUpon().authority(RhythmAlbumArtProvider.PROVIDER_AUTHORITY).build()
+                else -> uri
+            }
         }
     }
 

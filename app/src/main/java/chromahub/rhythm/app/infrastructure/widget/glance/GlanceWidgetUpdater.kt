@@ -12,6 +12,7 @@ import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.appwidget.updateAll
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.shared.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -276,7 +277,7 @@ try {
                     .setLongLabel(if (isPlaying) "Pause Music" else "Play Music")
                     .setIcon(android.graphics.drawable.Icon.createWithResource(context, if (isPlaying) chromahub.rhythm.app.R.drawable.ic_pause_shortcut else chromahub.rhythm.app.R.drawable.ic_play_shortcut))
                     .setIntent(Intent(context, chromahub.rhythm.app.activities.MainActivity::class.java).apply {
-                        action = "chromahub.rhythm.app.action.SHORTCUT_PLAY_PAUSE"
+                        action = "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_PLAY_PAUSE"
                     })
                     .build()
 
@@ -285,7 +286,7 @@ try {
                     .setLongLabel("Next Track")
                     .setIcon(android.graphics.drawable.Icon.createWithResource(context, chromahub.rhythm.app.R.drawable.ic_skip_next_shortcut))
                     .setIntent(Intent(context, chromahub.rhythm.app.activities.MainActivity::class.java).apply {
-                        action = "chromahub.rhythm.app.action.SHORTCUT_SKIP_NEXT"
+                        action = "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_SKIP_NEXT"
                     })
                     .build()
 
@@ -294,7 +295,7 @@ try {
                     .setLongLabel("Previous Track")
                     .setIcon(android.graphics.drawable.Icon.createWithResource(context, chromahub.rhythm.app.R.drawable.ic_skip_previous_shortcut))
                     .setIntent(Intent(context, chromahub.rhythm.app.activities.MainActivity::class.java).apply {
-                        action = "chromahub.rhythm.app.action.SHORTCUT_SKIP_PREVIOUS"
+                        action = "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_SKIP_PREVIOUS"
                     })
                     .build()
 

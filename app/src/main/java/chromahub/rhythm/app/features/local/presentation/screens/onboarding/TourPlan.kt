@@ -251,13 +251,6 @@ object TourPlanBuilder {
                         reason = "widget already placed or requested"
                     )
                 }
-                if (updatesNeedAttention(signals)) {
-                    add(
-                        OnboardingStep.UPDATER,
-                        TourAct.OPTIONAL,
-                        reason = "updates paused or non-default channel"
-                    )
-                }
                 if (backupNeedsAttention(answers, signals)) {
                     add(
                         OnboardingStep.BACKUP_RESTORE,
@@ -282,7 +275,6 @@ object TourPlanBuilder {
                 }
                 add(OnboardingStep.WIDGETS, TourAct.OPTIONAL, StepVariant.FULL, "full tour")
                 add(OnboardingStep.INTEGRATIONS, TourAct.OPTIONAL, StepVariant.FULL, "full tour")
-                add(OnboardingStep.UPDATER, TourAct.OPTIONAL, StepVariant.FULL, "full tour")
                 if (signals.isLocal) {
                     add(
                         OnboardingStep.BACKUP_RESTORE,
@@ -376,9 +368,6 @@ object TourPlanBuilder {
             !signals.miniPlayerSwipeGestures ||
             !signals.artworkDoubleTap ||
             !signals.hapticFeedbackEnabled
-
-    private fun updatesNeedAttention(signals: TourSignals): Boolean =
-        !signals.updatesEnabled || !signals.updateChannel.equals("stable", ignoreCase = true)
 
     private fun backupNeedsAttention(answers: TourAnswers, signals: TourSignals): Boolean =
         signals.isLocal &&

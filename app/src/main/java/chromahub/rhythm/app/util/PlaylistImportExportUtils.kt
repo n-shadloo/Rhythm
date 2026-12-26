@@ -114,7 +114,7 @@ object PlaylistImportExportUtils {
     enum class PlaylistExportFormat(val extension: String, val mimeType: String, val displayName: String) {
         JSON(".json", "application/json", "JSON Format"),
         M3U(".m3u", "audio/x-mpegurl", "M3U Playlist"),
-        M3U8(".m3u8", "application/x-mpegURL", "M3U8 Playlist"),
+        M3U8(".m3u8", "application/vnd.apple.mpegurl", "M3U8 Playlist"),
         PLS(".pls", "audio/x-scpls", "PLS Playlist"),
         XSPF(".xspf", "application/xspf+xml", "XSPF Playlist"),
         WPL(".wpl", "application/vnd.ms-wpl", "WPL Playlist")
@@ -209,7 +209,7 @@ object PlaylistImportExportUtils {
                     exportDir.mkdirs()
                 }
                 val file = File(exportDir, fileName)
-                createPlaylistsZip(playlists, format, file)
+                createPlaylistsZip(context, playlists, format, file)
                 file
             }
             
@@ -449,10 +449,9 @@ object PlaylistImportExportUtils {
         )
     }
 
-    private fun createPlaylistsZip(playlists: List<Playlist>, format: PlaylistExportFormat, zipFile: File) {
+    private fun createPlaylistsZip(context: Context, playlists: List<Playlist>, format: PlaylistExportFormat, zipFile: File) {
         // Create a temp directory to hold individual playlist files
-        val tempDir = File(zipFile.parentFile, "temp_playlists_${System.currentTimeMillis()}")
-        tempDir.mkdirs()
+        val tempDir = java.nio.file.Files.createTempDirectory(context.cacheDir.toPath(), "playlists").toFile()
 
         try {
             // Write each playlist to a temp file
@@ -504,7 +503,7 @@ object PlaylistImportExportUtils {
     }
     
     private fun getDefaultExportDirectory(context: Context): File {
-        return File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC), "Playlists")
+        return File(context.getExternalFilesDir(Environment.DIRECTORY_MUSIC) ?: context.filesDir, "Playlists")
     }
     
     private fun getCurrentTimestamp(): String {

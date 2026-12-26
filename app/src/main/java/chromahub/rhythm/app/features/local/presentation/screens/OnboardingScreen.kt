@@ -2254,7 +2254,7 @@ fun EnhancedBackupRestoreContent(
             type = "application/json"
             putExtra(
                 Intent.EXTRA_TITLE,
-                "rhythm_backup_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(java.util.Date())}.json"
+                "${context.packageName}_backup_${java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.getDefault()).format(java.util.Date())}.json"
             )
         }
         backupLocationLauncher.launch(intent)

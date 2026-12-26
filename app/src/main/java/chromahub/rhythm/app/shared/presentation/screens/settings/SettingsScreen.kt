@@ -131,13 +131,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.runtime.mutableIntStateOf
 import chromahub.rhythm.app.R
-import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.shared.presentation.components.common.CollapsibleHeaderScreen
 import chromahub.rhythm.app.ui.utils.LazyListStateSaver
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.features.local.presentation.components.settings.LanguageSwitcherBottomSheet
-import chromahub.rhythm.app.shared.presentation.components.dialogs.FdroidUpdateWarningDialog
 import android.content.Context
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.ui.platform.LocalContext
@@ -166,7 +164,6 @@ object SettingsRoutes {
     const val LABS = "labs_settings"
     const val EXPERIMENTAL_FEATURES = LABS
     const val ABOUT = "about_screen"
-    const val UPDATES = "updates_screen"
     const val MEDIA_SCAN = "media_scan_settings"
     const val ARTIST_SEPARATORS = "artist_separators_settings"
     const val PLAYLISTS = "playlist_settings"
@@ -240,7 +237,6 @@ fun SettingsScreen(
     val appSettings = AppSettings.getInstance(context)
     
     // Collect states for toggles
-    val updatesEnabled by appSettings.updatesEnabled.collectAsState()
     val hapticFeedbackEnabled by appSettings.hapticFeedbackEnabled.collectAsState()
     val defaultScreen by appSettings.defaultScreen.collectAsState()
     val showAlphabetBar by appSettings.showAlphabetBar.collectAsState()
@@ -252,7 +248,6 @@ fun SettingsScreen(
 
     var showDefaultScreenDialog by remember { mutableStateOf(false) }
     var showLanguageSwitcher by remember { mutableStateOf(false) }
-    var showFdroidWarningDialog by remember { mutableStateOf(false) }
     
     // Search state
     var searchQuery by remember { mutableStateOf("") }
@@ -428,25 +423,6 @@ fun SettingsScreen(
             SettingGroup(
                 title = context.getString(R.string.settings_section_updates_info),
                 items = listOf(
-                    SettingItem(
-                        RhythmIcons.Update,
-                        context.getString(R.string.settings_updates_title),
-                        context.getString(R.string.settings_updates_desc),
-                        palette = SettingsPalettes.SkyBlue,
-                        toggleState = updatesEnabled,
-                        onToggleChange = { enabled ->
-                            if (enabled) {
-                                if (BuildConfig.FLAVOR == "fdroid") {
-                                    showFdroidWarningDialog = true
-                                } else {
-                                    appSettings.setUpdatesEnabled(true)
-                                }
-                            } else {
-                                appSettings.setUpdatesEnabled(false)
-                            }
-                        },
-                        onClick = { onNavigateTo(SettingsRoutes.UPDATES) }
-                    ),
                     SettingItem(RhythmIcons.Info, context.getString(R.string.settings_about_title), context.getString(R.string.settings_about_desc), palette = SettingsPalettes.Slate, onClick = { onNavigateTo(SettingsRoutes.ABOUT) })
                 )
             ),
@@ -641,15 +617,6 @@ fun SettingsScreen(
         if (showLanguageSwitcher) {
             LanguageSwitcherBottomSheet(
                 onDismiss = { showLanguageSwitcher = false }
-            )
-        }
-        
-        if (showFdroidWarningDialog) {
-            FdroidUpdateWarningDialog(
-                onDismiss = { showFdroidWarningDialog = false },
-                onConfirm = {
-                    appSettings.setUpdatesEnabled(true)
-                }
             )
         }
         
@@ -1006,7 +973,6 @@ fun SettingsScreenWrapper(
                         SettingsRoutes.ARTIST_SEPARATORS -> ArtistSeparatorsSettingsScreen(onBackClick = handleBack)
                         SettingsRoutes.ABOUT -> chromahub.rhythm.app.shared.presentation.screens.settings.AboutScreen(
                             onBackClick = handleBack,
-                            onNavigateToUpdates = { onNavigateToSubsetting(SettingsRoutes.UPDATES) },
                             onNavigateTo = onNavigateToSubsetting
                         )
                         SettingsRoutes.NATIVE_CAPABILITIES, SettingsRoutes.DEVICE_CAPABILITIES -> NativeCapabilitiesSettingsScreen(
@@ -1019,7 +985,6 @@ fun SettingsScreenWrapper(
                         SettingsRoutes.DECODER_EXTENSIONS, SettingsRoutes.FALLBACK_ENGINES -> DecoderExtensionsSettingsScreen(
                             onBackClick = handleBack
                         )
-                        SettingsRoutes.UPDATES -> UpdatesSettingsScreen(onBackClick = handleBack)
                         SettingsRoutes.LABS, SettingsRoutes.EXPERIMENTAL_FEATURES -> LabsSettingsScreen(
                             onBackClick = handleBack,
                             onNavigateTo = onNavigateToSubsetting,
@@ -1173,7 +1138,6 @@ fun SettingsScreenWrapper(
                 SettingsRoutes.ARTIST_SEPARATORS -> ArtistSeparatorsSettingsScreen(onBackClick = handleBack)
                 SettingsRoutes.ABOUT -> chromahub.rhythm.app.shared.presentation.screens.settings.AboutScreen(
                     onBackClick = handleBack,
-                    onNavigateToUpdates = { onNavigateToSubsetting(SettingsRoutes.UPDATES) },
                     onNavigateTo = onNavigateToSubsetting
                 )
                 SettingsRoutes.NATIVE_CAPABILITIES, SettingsRoutes.DEVICE_CAPABILITIES -> NativeCapabilitiesSettingsScreen(
@@ -1186,7 +1150,6 @@ fun SettingsScreenWrapper(
                 SettingsRoutes.DECODER_EXTENSIONS, SettingsRoutes.FALLBACK_ENGINES -> DecoderExtensionsSettingsScreen(
                     onBackClick = handleBack
                 )
-                SettingsRoutes.UPDATES -> UpdatesSettingsScreen(onBackClick = handleBack)
                 SettingsRoutes.LABS, SettingsRoutes.EXPERIMENTAL_FEATURES -> LabsSettingsScreen(
                     onBackClick = handleBack,
                     onNavigateTo = onNavigateToSubsetting,
@@ -1316,7 +1279,6 @@ fun SettingsTipsRow(
     val manualVolumeFloat by appSettings.rhythmGuardManualVolumeThreshold.collectAsState()
     val autoBackupEnabled by appSettings.autoBackupEnabled.collectAsState()
     val lastBackupTimestamp by appSettings.lastBackupTimestamp.collectAsState()
-    val updatesEnabled by appSettings.updatesEnabled.collectAsState()
     val equalizerEnabled by appSettings.equalizerEnabled.collectAsState()
     val crossfade by appSettings.crossfade.collectAsState()
     val crossfadeDuration by appSettings.crossfadeDuration.collectAsState()
@@ -1368,7 +1330,6 @@ fun SettingsTipsRow(
         currentRiskLevel,
         autoBackupEnabled,
         lastBackupTimestamp,
-        updatesEnabled,
         equalizerEnabled,
         crossfade,
         crossfadeDuration,
@@ -1488,17 +1449,6 @@ fun SettingsTipsRow(
                         title = context.getString(R.string.settings_media_scan),
                         text = "Manual library scan active — pull to refresh or use Scan Now",
                         route = SettingsRoutes.MEDIA_SCAN
-                    )
-                )
-            }
-
-            if (!updatesEnabled) {
-                add(
-                    SettingsTipData(
-                        icon = RhythmIcons.Update,
-                        title = context.getString(R.string.cd_app_updates),
-                        text = "Automatic update checks are paused",
-                        route = SettingsRoutes.UPDATES
                     )
                 )
             }

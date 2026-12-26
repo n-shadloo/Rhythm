@@ -28,6 +28,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Timeline
 import androidx.media3.common.Player
 import androidx.media3.common.ForwardingPlayer
+import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.shared.data.model.TransitionSettings
 import chromahub.rhythm.app.shared.data.model.TransitionMode
 import androidx.media3.common.util.UnstableApi
@@ -195,7 +196,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     private val favoriteChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                "chromahub.rhythm.app.action.FAVORITE_CHANGED" -> {
+                "${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED" -> {
                     Log.d(TAG, "Received favorite change notification from ViewModel")
                     // Update notification custom layout
                     scheduleCustomLayoutUpdate(250) // Longer delay for external changes
@@ -492,59 +493,59 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         private const val PREF_REPLAY_GAIN = "replay_gain"
         
         // Intent action for updating settings
-        const val ACTION_UPDATE_SETTINGS = "chromahub.rhythm.app.action.UPDATE_SETTINGS"
+        const val ACTION_UPDATE_SETTINGS = "${BuildConfig.APPLICATION_ID}.action.UPDATE_SETTINGS"
         
         // Intent action for playing external files
-        const val ACTION_PLAY_EXTERNAL_FILE = "chromahub.rhythm.app.action.PLAY_EXTERNAL_FILE"
+        const val ACTION_PLAY_EXTERNAL_FILE = "${BuildConfig.APPLICATION_ID}.action.PLAY_EXTERNAL_FILE"
         
         // Intent action for initializing the service
-        const val ACTION_INIT_SERVICE = "chromahub.rhythm.app.action.INIT_SERVICE"
+        const val ACTION_INIT_SERVICE = "${BuildConfig.APPLICATION_ID}.action.INIT_SERVICE"
         
         // Intent actions for sleep timer
-        const val ACTION_START_SLEEP_TIMER = "chromahub.rhythm.app.action.START_SLEEP_TIMER"
-        const val ACTION_STOP_SLEEP_TIMER = "chromahub.rhythm.app.action.STOP_SLEEP_TIMER"
-        const val ACTION_EXTEND_SLEEP_TIMER = "chromahub.rhythm.app.action.EXTEND_SLEEP_TIMER"
+        const val ACTION_START_SLEEP_TIMER = "${BuildConfig.APPLICATION_ID}.action.START_SLEEP_TIMER"
+        const val ACTION_STOP_SLEEP_TIMER = "${BuildConfig.APPLICATION_ID}.action.STOP_SLEEP_TIMER"
+        const val ACTION_EXTEND_SLEEP_TIMER = "${BuildConfig.APPLICATION_ID}.action.EXTEND_SLEEP_TIMER"
         
         // Intent actions for equalizer
-        const val ACTION_SET_EQUALIZER_ENABLED = "chromahub.rhythm.app.action.SET_EQUALIZER_ENABLED"
-        const val ACTION_SET_EQUALIZER_BAND = "chromahub.rhythm.app.action.SET_EQUALIZER_BAND"
-        const val ACTION_SET_BASS_BOOST = "chromahub.rhythm.app.action.SET_BASS_BOOST"
-        const val ACTION_SET_VIRTUALIZER = "chromahub.rhythm.app.action.SET_VIRTUALIZER"
-        const val ACTION_SET_MONO_AUDIO = "chromahub.rhythm.app.action.SET_MONO_AUDIO"
-        const val ACTION_APPLY_EQUALIZER_PRESET = "chromahub.rhythm.app.action.APPLY_EQUALIZER_PRESET"
-        const val ACTION_GET_EQUALIZER_DIAGNOSTICS = "chromahub.rhythm.app.action.GET_EQUALIZER_DIAGNOSTICS"
+        const val ACTION_SET_EQUALIZER_ENABLED = "${BuildConfig.APPLICATION_ID}.action.SET_EQUALIZER_ENABLED"
+        const val ACTION_SET_EQUALIZER_BAND = "${BuildConfig.APPLICATION_ID}.action.SET_EQUALIZER_BAND"
+        const val ACTION_SET_BASS_BOOST = "${BuildConfig.APPLICATION_ID}.action.SET_BASS_BOOST"
+        const val ACTION_SET_VIRTUALIZER = "${BuildConfig.APPLICATION_ID}.action.SET_VIRTUALIZER"
+        const val ACTION_SET_MONO_AUDIO = "${BuildConfig.APPLICATION_ID}.action.SET_MONO_AUDIO"
+        const val ACTION_APPLY_EQUALIZER_PRESET = "${BuildConfig.APPLICATION_ID}.action.APPLY_EQUALIZER_PRESET"
+        const val ACTION_GET_EQUALIZER_DIAGNOSTICS = "${BuildConfig.APPLICATION_ID}.action.GET_EQUALIZER_DIAGNOSTICS"
         
         // Widget control actions
-        const val ACTION_PLAY_PAUSE = "chromahub.rhythm.app.action.PLAY_PAUSE"
-        const val ACTION_SKIP_NEXT = "chromahub.rhythm.app.action.SKIP_NEXT"
-        const val ACTION_SKIP_PREVIOUS = "chromahub.rhythm.app.action.SKIP_PREVIOUS"
-        const val ACTION_TOGGLE_FAVORITE = "chromahub.rhythm.app.action.TOGGLE_FAVORITE"
-        const val ACTION_TOGGLE_SHUFFLE = "chromahub.rhythm.app.action.TOGGLE_SHUFFLE"
-        const val ACTION_TOGGLE_REPEAT = "chromahub.rhythm.app.action.TOGGLE_REPEAT"
+        const val ACTION_PLAY_PAUSE = "${BuildConfig.APPLICATION_ID}.action.PLAY_PAUSE"
+        const val ACTION_SKIP_NEXT = "${BuildConfig.APPLICATION_ID}.action.SKIP_NEXT"
+        const val ACTION_SKIP_PREVIOUS = "${BuildConfig.APPLICATION_ID}.action.SKIP_PREVIOUS"
+        const val ACTION_TOGGLE_FAVORITE = "${BuildConfig.APPLICATION_ID}.action.TOGGLE_FAVORITE"
+        const val ACTION_TOGGLE_SHUFFLE = "${BuildConfig.APPLICATION_ID}.action.TOGGLE_SHUFFLE"
+        const val ACTION_TOGGLE_REPEAT = "${BuildConfig.APPLICATION_ID}.action.TOGGLE_REPEAT"
         
         // Broadcast actions for status updates
-        const val BROADCAST_SLEEP_TIMER_STATUS = "chromahub.rhythm.app.broadcast.SLEEP_TIMER_STATUS"
+        const val BROADCAST_SLEEP_TIMER_STATUS = "${BuildConfig.APPLICATION_ID}.broadcast.SLEEP_TIMER_STATUS"
         const val EXTRA_TIMER_ACTIVE = "timer_active"
         const val EXTRA_REMAINING_TIME = "remaining_time"
         const val EXTRA_TOTAL_TIME = "total_time"
 
         // Broadcast actions for shuffle updates
-        const val ACTION_SHUFFLE_STATE_CHANGED = "chromahub.rhythm.app.action.SHUFFLE_STATE_CHANGED"
+        const val ACTION_SHUFFLE_STATE_CHANGED = "${BuildConfig.APPLICATION_ID}.action.SHUFFLE_STATE_CHANGED"
         const val EXTRA_SHUFFLE_ENABLED = "shuffle_enabled"
         
         // Audio session ID
-        const val ACTION_GET_AUDIO_SESSION_ID = "chromahub.rhythm.app.action.GET_AUDIO_SESSION_ID"
-        const val BROADCAST_AUDIO_SESSION_ID = "chromahub.rhythm.app.broadcast.AUDIO_SESSION_ID"
+        const val ACTION_GET_AUDIO_SESSION_ID = "${BuildConfig.APPLICATION_ID}.action.GET_AUDIO_SESSION_ID"
+        const val BROADCAST_AUDIO_SESSION_ID = "${BuildConfig.APPLICATION_ID}.broadcast.AUDIO_SESSION_ID"
         const val EXTRA_AUDIO_SESSION_ID = "audio_session_id"
         
         // Mute/Unmute actions (Media3 1.9.0 feature)
-        const val ACTION_MUTE = "chromahub.rhythm.app.action.MUTE"
-        const val ACTION_UNMUTE = "chromahub.rhythm.app.action.UNMUTE"
-        const val ACTION_TOGGLE_MUTE = "chromahub.rhythm.app.action.TOGGLE_MUTE"
+        const val ACTION_MUTE = "${BuildConfig.APPLICATION_ID}.action.MUTE"
+        const val ACTION_UNMUTE = "${BuildConfig.APPLICATION_ID}.action.UNMUTE"
+        const val ACTION_TOGGLE_MUTE = "${BuildConfig.APPLICATION_ID}.action.TOGGLE_MUTE"
 
         // Zero-volume pause/resume broadcasts — sent by service, received by UI to show/dismiss dialog
-        const val ACTION_ZERO_VOLUME_PAUSE = "chromahub.rhythm.app.action.ZERO_VOLUME_PAUSE"
-        const val ACTION_ZERO_VOLUME_RESUME = "chromahub.rhythm.app.action.ZERO_VOLUME_RESUME"
+        const val ACTION_ZERO_VOLUME_PAUSE = "${BuildConfig.APPLICATION_ID}.action.ZERO_VOLUME_PAUSE"
+        const val ACTION_ZERO_VOLUME_RESUME = "${BuildConfig.APPLICATION_ID}.action.ZERO_VOLUME_RESUME"
 
         // Playback custom commands
         const val REPEAT_MODE_ALL = "repeat_all"
@@ -671,7 +672,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         androidx.core.content.ContextCompat.registerReceiver(
             this,
             favoriteChangeReceiver,
-            IntentFilter("chromahub.rhythm.app.action.FAVORITE_CHANGED"),
+            IntentFilter("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED"),
             androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
@@ -1969,7 +1970,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 }
                 updateFavoritesPlaylist(songId = songId, song = song, isAdding = isAdding)
 
-                val notifyIntent = Intent("chromahub.rhythm.app.action.FAVORITE_CHANGED").apply {
+                val notifyIntent = Intent("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED").apply {
                     setPackage(packageName)
                 }
                 sendBroadcast(notifyIntent)
