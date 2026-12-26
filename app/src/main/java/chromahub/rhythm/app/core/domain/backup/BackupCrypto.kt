@@ -81,23 +81,25 @@ object BackupCrypto {
 
     fun decryptPayload(envelopeJson: String, passphrase: String): String {
         require(passphrase.isNotEmpty()) { "Passphrase is required to decrypt this backup" }
-        val json = JSONObject(envelopeJson.trim())
-        require(json.optString("rhythm_backup_format") == ENVELOPE_FORMAT) {
+        val header = strictObject(envelopeJson)
+        require(header["kdf"]?.asString == KDF_ALGORITHM)
+        require(header["rhythm_backup_format"]?.asString == ENVELOPE_FORMAT) {
             "Unsupported encrypted backup format"
         }
-        val iterations = json.optInt("iterations", PBKDF2_ITERATIONS)
-            .coerceIn(10_000, 1_000_000)
+        val iterations = header["iterations"].toString().toInt()
+        require(iterations in 10_000..1_000_000)
         val decoder = Base64.getDecoder()
-        val salt = decoder.decode(json.getString("salt"))
-        val iv = decoder.decode(json.getString("iv"))
-        val ciphertext = decoder.decode(json.getString("ciphertext"))
+        val salt = decoder.decode(header["salt"].asString)
+        val iv = decoder.decode(header["iv"].asString)
+        val ciphertext = decoder.decode(header["ciphertext"].asString)
 
+        require(salt.size == SALT_BYTES && iv.size == IV_BYTES && ciphertext.size >= GCM_TAG_BITS / 8)
         val key = deriveAesKey(passphrase.toCharArray(), salt, iterations)
         val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
         cipher.updateAAD(ENVELOPE_FORMAT.toByteArray(StandardCharsets.UTF_8))
         val plaintextBytes = cipher.doFinal(ciphertext)
-        return String(plaintextBytes, StandardCharsets.UTF_8)
+        return plaintextBytes.decodeToString(throwOnInvalidSequence = true)
     }
 
     /**
@@ -134,6 +136,11 @@ object BackupCrypto {
             .replace(Regex("[\\\\/:*?\"<>|\\x00-\\x1F]"), "_")
             .trim()
         return base.ifBlank { fallback }
+    }
+
+    internal fun snapshotKey(passphrase: String, salt: ByteArray): SecretKeySpec {
+        require(passphrase.isNotBlank() && salt.size == SALT_BYTES)
+        return deriveAesKey(passphrase.toCharArray(), salt, PBKDF2_ITERATIONS)
     }
 
     private fun deriveAesKey(passphrase: CharArray, salt: ByteArray, iterations: Int): SecretKeySpec {

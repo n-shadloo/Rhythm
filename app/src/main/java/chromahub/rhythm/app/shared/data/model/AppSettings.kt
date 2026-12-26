@@ -5007,6 +5007,8 @@ class AppSettings private constructor(context: Context) {
     ): Boolean {
         // A portable archive cannot authorize work or establish readiness on this install.
         when (key) {
+            KEY_SPOTIFY_CLIENT_SECRET, KEY_SPOTIFY_CLIENT_ID, "scrobble_librefm_session_key",
+            "scrobble_listenbrainz_token", "scrobble_maloja_token",
             "playlist_sync_uri", "backup_location", "auto_backup_enabled", "last_backup_timestamp",
             KEY_PLAYLIST_SYNC_URI, KEY_BACKUP_LOCATION, KEY_AUTO_BACKUP_ENABLED, KEY_LAST_BACKUP_TIMESTAMP,
             KEY_ONBOARDING_COMPLETED, KEY_ONBOARDING_RESUME_STEP, KEY_INITIAL_MEDIA_SCAN_COMPLETED,
