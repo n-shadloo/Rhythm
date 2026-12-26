@@ -20,7 +20,7 @@ class BackupInspection private constructor(
     val warnings: Set<String>
 ) {
     companion object {
-        private val arrays = listOf(
+        internal val arrays = listOf(
             "playlists_data", "audio_bookmarks_data", "transition_rules_data",
             "playback_history", "song_engagements_data", "listening_spans_data"
         )

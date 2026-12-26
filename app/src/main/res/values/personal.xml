@@ -6,11 +6,25 @@
     <string name="personal_stats" translatable="false">Rhythm Personal Stats</string>
     <string name="personal_play_audio" translatable="false">Rhythm Personal · Play Audio</string>
     <string name="snapshot_export">Export encrypted snapshot</string>
-    <string name="snapshot_export_detail">Save library data, all retained history, settings, lyrics and artwork. Keep audio and external documents separately. The current restore screen only accepts legacy backups.</string>
+    <string name="snapshot_export_detail">Save library data, all retained history, settings, lyrics and artwork. Keep audio and external documents separately.</string>
     <string name="snapshot_inspect">Inspect a backup</string>
     <string name="snapshot_inspect_detail">Check a legacy backup or Personal snapshot without changing your library. Leave the passphrase blank for unencrypted files.</string>
     <string name="snapshot_verified">Rhythm Personal v1 verified.\nSongs · %1$d\nListening spans · %2$d\nAbsent optional stores · %3$d\nUnreadable history files preserved · %4$d\nLegacy coverage and original dates remain uncertain.</string>
     <string name="snapshot_legacy">Legacy v%1$d\nMissing sections · %2$d\nListening spans recorded in the export may be incomplete. Private assets and original dates cannot be verified.</string>
     <string name="snapshot_cap">Exactly 5,000 spans were exported. Older spans may have been omitted.</string>
     <string name="snapshot_error">Could not verify the backup. Check the file, passphrase and available storage. Keep your previous copy.</string>
+    <string name="restore_review">Restore and verify</string>
+    <string name="restore_close_detail">Pause playback and finish scanning. Rhythm will close. Reopen it to choose a backup and verify it separately from your library.</string>
+    <string name="restore_close">Close for restore</string>
+    <string name="restore_busy">Pause playback, finish scanning and check available storage before retrying.</string>
+    <string name="restore_paused">Playback, sync and cleanup are paused. Keep the original backup and audio. Imported files and provider links need review before playback.</string>
+    <string name="restore_checking">Checking the library and recovery copy…</string>
+    <string name="restore_choose">Enter the snapshot passphrase. It also protects the recovery copy. For unencrypted legacy files, leave it blank.</string>
+    <string name="restore_legacy">Legacy backup held for review. Its history and private files may be incomplete. Your library is unchanged. Choose a complete Personal snapshot for restore.</string>
+    <string name="restore_overlap">These libraries may overlap. Both are preserved separately. No history was merged. Review the originals or use a blank installation.</string>
+    <string name="restore_interrupted">Restore stopped before the switch. Choose the file again or return to the previous library.</string>
+    <string name="restore_selected">Verified library selected for review. You can export it now. Pending submissions and playback remain inactive.</string>
+    <string name="restore_counts">\nSongs · %1$d\nListening spans · %2$d\nPlaylists · %3$d\nSettings · %4$d\nPrivate files · %5$d</string>
+    <string name="restore_recheck">Check selected library again</string>
+    <string name="restore_return">Return to previous library and close</string>
 </resources>

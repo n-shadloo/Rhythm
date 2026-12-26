@@ -51,6 +51,10 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     companion object {
         private const val TAG = "RhythmApplication"
 
+        // Pinned once, before providers, workers or application singletons.
+        var recovering = false
+            private set
+
         
         // Static reference to the application instance
         // Using a static reference is safe for Application class
@@ -71,6 +75,10 @@ class RhythmApplication : Application(), ImageLoaderFactory {
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
+        recovering = !java.nio.file.Files.notExists(
+            chromahub.rhythm.app.core.domain.backup.RestoreSession.directory(base).toPath()
+        )
+        if (recovering) return
         previousLaunchSession = chromahub.rhythm.app.util.diagnostics.SessionMarker.markLaunch(
             context = base,
             versionName = BuildConfig.VERSION_NAME
@@ -81,6 +89,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         
         instance = this
+        if (recovering) return
         registerActivityForegroundTracker()
         
         Log.d(TAG, "═══════════════════════════════════════════════════")
@@ -316,6 +325,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (recovering) return
         
         val levelName = when {
             level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"

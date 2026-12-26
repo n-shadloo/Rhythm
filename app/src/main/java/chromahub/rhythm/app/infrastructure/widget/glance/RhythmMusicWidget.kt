@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.infrastructure.widget.glance
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -157,6 +158,7 @@ class RhythmMusicWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
     
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (RhythmApplication.recovering) return
         val appSettings = try {
             chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(context)
         } catch (e: Exception) {

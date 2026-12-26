@@ -19,12 +19,11 @@ import java.time.ZoneId
 import java.util.UUID
 
 private val signedUrl = Regex("""(?i)https?://[^" \s]*(?:@|[?&](?:api_key|apikey|token|access_token|password|p|t|X-Emby-Token)=)""")
-private val sensitiveKey = Regex("""(?i)(?:^|_)(?:token|secret|password|credential|session_key|api_key|is_authenticated|setup_complete|ready)(?:$|_)""")
+internal val sensitiveKey = Regex("""(?i)(?:^|_)(?:token|secret|password|credential|session_key|api_key|is_authenticated|setup_complete|ready)(?:$|_)""")
 internal fun containsCredentials(value: String) = signedUrl.containsMatchIn(value)
 
 internal class SnapshotCapture(
     private val context: Context,
-    private val settings: AppSettings,
     private val database: RhythmDatabase
 ) {
     private val stores = SnapshotStores
@@ -157,12 +156,11 @@ internal class SnapshotCapture(
             val inventory = RoomEvidence.export(database.openHelper.readableDatabase, writer)
             manifest.addProperty("roomVersion", inventory.version)
             manifest.addProperty("schema", inventory.identity)
-            val all = AppSettings.BackupRestoreSections()
             for ((store, values) in prefs) {
                 writer.entry("prefs/$store", cutoff) { out ->
                     var count = 0L
                     for ((key, value) in values) {
-                        if (store == "rhythm_preferences" && !settings.shouldIncludeKeyInBackupSections(key, all)) continue
+                        if (store == "rhythm_preferences" && !AppSettings.portableKey(key)) continue
                         if (store in setOf("rhythm_preferences", "rhythm_user_preferences") &&
                             sensitiveKey.containsMatchIn(key)) continue
                         val line = preference(key, value).toString()

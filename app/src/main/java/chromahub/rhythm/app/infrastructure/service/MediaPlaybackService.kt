@@ -560,6 +560,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        if (RhythmApplication.recovering) return
         instanceForWidgetAndLyricsOnly = this
         Log.d(TAG, "Service created")
 
@@ -2266,6 +2267,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private val SERVICE_SKIP_DEBOUNCE_MS = 400L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (RhythmApplication.recovering) {
+            // A foreground start still needs acknowledgement before we stop.
+            createNotificationChannel()
+            startForegroundWithNotification(
+                getString(chromahub.rhythm.app.R.string.restore_review),
+                getString(chromahub.rhythm.app.R.string.restore_paused)
+            )
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         Log.d(TAG, "Service started with command: ${intent?.action}")
         
         when (intent?.action) {
@@ -2820,6 +2832,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     override fun onDestroy() {
+        if (RhythmApplication.recovering) return super.onDestroy()
         instanceForWidgetAndLyricsOnly = null
         Log.d(TAG, "Service being destroyed")
 
@@ -4747,6 +4760,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
      * Implements the "stop playback on app close" setting.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
+        if (RhythmApplication.recovering) return
         val shouldStopPlayback = appSettings.stopPlaybackOnAppClose.value
         
         Log.d(TAG, "onTaskRemoved called - stopPlaybackOnAppClose: $shouldStopPlayback")

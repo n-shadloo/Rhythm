@@ -5,7 +5,11 @@ import java.util.UUID
 
 /** Logical stores, keyed by exported Room schema identity. FTS internals are derived. */
 internal object SnapshotStores {
-    val schemas = mapOf(9 to "1a766bc20f966392233ab880e6a63ffb", 10 to "a04dce467dbde4c530973a377139b7e2")
+    val schemas = mapOf(
+        9 to "1a766bc20f966392233ab880e6a63ffb",
+        10 to "a04dce467dbde4c530973a377139b7e2",
+        11 to "3140a398267ad4a22a7e03b9c590ffd7"
+    )
     val base = mapOf(
         "songs" to "id", "artists" to "id", "song_artists" to "songId,artistName,groupByAlbumArtist",
         "playlists" to "id", "playlist_songs" to "playlistId,orderIndex,songId"
@@ -15,6 +19,12 @@ internal object SnapshotStores {
         "listening_spans" to "id", "song_engagements" to "songId", "offline_tracks" to "songId",
         "pending_scrobbles" to "id", "sqlite_sequence" to "name"
     )
+    fun tables(version: Int) = when (version) {
+        9 -> base
+        10 -> current
+        11 -> current + ("personal_evidence" to "archive,store,sourceKey")
+        else -> error("Unsupported Room version")
+    }
     val preferences = listOf(
         "rhythm_preferences", "song_date_added_cache", "genre_cache", "artwork_overrides",
         "library_scan_metadata", "rhythm_stats_db_bridge", "widget_prefs", "rhythm_user_preferences",
@@ -32,11 +42,12 @@ internal object SnapshotStores {
 
     fun validate(manifest: JsonObject, names: Set<String>) {
         require(manifest["version"].toString() == "1")
-        require(manifest["roomVersion"].toString() == "10" && manifest["schema"].asString == schemas[10])
+        val version = manifest["roomVersion"].toString().toInt()
+        require(version in 10..11 && manifest["schema"].asString == schemas[version])
         UUID.fromString(manifest["sourceId"].asString)
         UUID.fromString(manifest["backupId"].asString)
         require(manifest["cutoffMs"].asLong > 0 && manifest["zone"].asString.isNotBlank())
-        val required = current.keys.map { "room/$it" } + preferences.map { "prefs/$it" }
+        val required = tables(version).keys.map { "room/$it" } + preferences.map { "prefs/$it" }
         require(names.containsAll(required))
         val absent = manifest["absent"].asJsonArray.map { it.asString }.toSet()
         require(absent == optional.filter { root -> names.none { it == root || it.startsWith("$root/") } }.toSet())

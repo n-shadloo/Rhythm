@@ -488,9 +488,9 @@ fun LabsSettingsScreen(
                         ),
                         SettingItem(
                             icon = MaterialSymbolIcon("history"),
-                            title = stringResource(R.string.exp_undo_restore),
+                            title = stringResource(R.string.restore_review),
                             description = if (hasSafetyRollback) {
-                                stringResource(R.string.exp_rollback_available)
+                                stringResource(R.string.restore_legacy)
                             } else {
                                 stringResource(R.string.exp_rollback_none)
                             },
@@ -498,7 +498,6 @@ fun LabsSettingsScreen(
                                 if (hasSafetyRollback) {
                                     musicViewModel.restoreLastSafetyRollback()
                                     rollbackRefreshCounter++
-                                    Toast.makeText(context, R.string.exp_rollback_restored, Toast.LENGTH_SHORT).show()
                                 }
                             },
                             enabled = hasSafetyRollback,

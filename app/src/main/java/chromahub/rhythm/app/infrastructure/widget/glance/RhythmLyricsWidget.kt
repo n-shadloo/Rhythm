@@ -9,6 +9,7 @@
 
 package chromahub.rhythm.app.infrastructure.widget.glance
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.runtime.Composable
@@ -81,6 +82,7 @@ class RhythmLyricsWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (RhythmApplication.recovering) return
         provideContent {
             val currentPrefs = currentState<Preferences>()
             val songTitle = currentPrefs[stringPreferencesKey(KEY_SONG_TITLE)] ?: ""

@@ -7,6 +7,7 @@
 
 package chromahub.rhythm.app.activities
 
+import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 
@@ -112,6 +113,7 @@ class RhythmGuardTimeoutActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (RhythmApplication.recovering) return finish()
 
         val reason = intent.getStringExtra(EXTRA_REASON).orEmpty()
         val timeoutUntilMs = intent.getLongExtra(EXTRA_TIMEOUT_UNTIL_MS, 0L)

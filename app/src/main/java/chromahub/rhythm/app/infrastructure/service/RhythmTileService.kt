@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.infrastructure.service
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -27,6 +28,11 @@ class RhythmTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        if (RhythmApplication.recovering) {
+            qsTile?.state = Tile.STATE_UNAVAILABLE
+            qsTile?.updateTile()
+            return
+        }
         val prefs = getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
         prefs.registerOnSharedPreferenceChangeListener(preferenceListener)
         updateTileState()
@@ -46,6 +52,7 @@ class RhythmTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        if (RhythmApplication.recovering) return openApp()
         val prefs = getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
         val isPlaying = prefs.getBoolean(RhythmMusicWidget.KEY_IS_PLAYING, false)
         val title = prefs.getString(RhythmMusicWidget.KEY_SONG_TITLE, "").orEmpty()

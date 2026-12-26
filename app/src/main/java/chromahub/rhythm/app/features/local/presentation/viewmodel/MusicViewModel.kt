@@ -137,22 +137,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     sealed class RestoreResult {
         object Idle : RestoreResult()
-        object Queued : RestoreResult()
-        data class Success(val wasQueued: Boolean) : RestoreResult()
+        object Held : RestoreResult()
         data class Failure(val errorMessage: String) : RestoreResult()
     }
 
-    data class QueuedRestore(
-        val backupJson: String,
-        val sections: AppSettings.BackupRestoreSections,
-        val passphrase: String? = null,
-        val onResult: (Boolean) -> Unit
-    )
-
     private val _restoreResult = MutableStateFlow<RestoreResult>(RestoreResult.Idle)
     val restoreResult: StateFlow<RestoreResult> = _restoreResult.asStateFlow()
-
-    private var pendingRestore: QueuedRestore? = null
 
     fun clearRestoreResult() {
         _restoreResult.value = RestoreResult.Idle
@@ -2728,22 +2718,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 _isMediaScanning.value = false // Hide media scan loader
                 _isLibraryRefreshing.value = false // Reset pull-to-refresh state
                 
-                // Process pending restore if queued
-                val queued = pendingRestore
-                if (queued != null) {
-                    pendingRestore = null
-                    Log.d(TAG, "Executing queued restore operation...")
-                    val success = repository.backupRestoreManager.restoreFromBackupPayload(
-                        queued.backupJson,
-                        queued.sections,
-                        queued.passphrase
-                    )
-                    if (success) {
-                        reloadPlaylistsFromSettings()
-                    }
-                    queued.onResult(success)
-                }
-                
                 // Ensure MediaScanLoader doesn't get stuck by dispatching a completion event
                 // This is a safety measure for cases where the StateFlow updates might not trigger UI properly
                 try {
@@ -3390,79 +3364,46 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasSafetyRollbackSnapshot(): Boolean = repository.backupRestoreManager.hasSafetySnapshot()
 
-    fun restoreLastSafetyRollback() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val success = repository.backupRestoreManager.restoreLastSafetySnapshot()
-            withContext(Dispatchers.Main) {
-                if (success) {
-                    reloadPlaylistsFromSettings()
-                    _restoreResult.value = RestoreResult.Success(wasQueued = false)
-                } else {
-                    _restoreResult.value = RestoreResult.Failure("No valid pre-restore safety snapshot available")
+    suspend fun prepareRestore(): Boolean {
+        fun idle() = !_isLibraryRefreshing.value && !_isMediaScanning.value &&
+            !_isPlaying.value && !isCurrentlyPlaying && mediaController?.playWhenReady != true
+        if (!idle()) return false
+        return withContext(Dispatchers.IO) {
+            pendingPlays.toList().joinAll()
+            if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
+            playbackStatsRepository.withWriterCutoff {
+                val app = getApplication<Application>()
+                for (name in chromahub.rhythm.app.core.domain.backup.SnapshotStores.preferences) {
+                    if (!app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit()) return@withWriterCutoff false
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    idle() && pendingPlays.isEmpty() && !playbackStatsRepository.hasPendingWrites() &&
+                        savedPlaylistRevision == playlistRevision.get() &&
+                        chromahub.rhythm.app.core.domain.backup.RestoreSession.directory(app).mkdir()
                 }
             }
         }
     }
 
-    /**
-     * Restores app data from a backup JSON string. If a media scan is active,
-     * the restore is queued until the scan finishes.
-     */
+    fun restoreLastSafetyRollback() {
+        viewModelScope.launch(Dispatchers.IO) {
+            reportLegacy(repository.backupRestoreManager.restoreLastSafetySnapshot())
+        }
+    }
+
     fun restoreFromBackup(
         backupJson: String,
         sections: AppSettings.BackupRestoreSections = AppSettings.BackupRestoreSections(),
         passphrase: String? = null
     ) {
-        if (_isLibraryRefreshing.value || _isMediaScanning.value) {
-            Log.d(TAG, "Media scan is active. Queueing backup restore.")
-            pendingRestore = QueuedRestore(backupJson, sections, passphrase) { success ->
-                if (success) {
-                    _restoreResult.value = RestoreResult.Success(wasQueued = true)
-                } else {
-                    _restoreResult.value = RestoreResult.Failure("Invalid backup format, wrong passphrase, or corrupted data")
-                }
-            }
-            _restoreResult.value = RestoreResult.Queued
-        } else {
-            Log.d(TAG, "No active scan. Applying non-blocking atomic backup restore.")
-            viewModelScope.launch(Dispatchers.IO) {
-                val success = repository.backupRestoreManager.restoreFromBackupPayload(backupJson, sections, passphrase)
-                withContext(Dispatchers.Main) {
-                    if (success) {
-                        reloadPlaylistsFromSettings()
-                        _restoreResult.value = RestoreResult.Success(wasQueued = false)
-                    } else {
-                        _restoreResult.value = RestoreResult.Failure("Invalid backup format, wrong passphrase, or corrupted data")
-                    }
-                }
-            }
+        viewModelScope.launch(Dispatchers.IO) {
+            reportLegacy(repository.backupRestoreManager.restoreFromBackupPayload(backupJson, sections, passphrase))
         }
     }
 
-    /**
-     * Reloads playlists and favorite songs from settings after a backup restore
-     */
-    fun reloadPlaylistsFromSettings() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                Log.d(TAG, "Reloading playlists from settings after restore...")
-                loadSavedPlaylistsInternal()
-                val favoriteSongsJson = appSettings.favoriteSongs.value
-                val favoritesSet: Set<String> = if (!favoriteSongsJson.isNullOrBlank()) {
-                    val type = object : TypeToken<Set<String>>() {}.type
-                    GsonUtils.gson.fromJson(favoriteSongsJson, type) ?: emptySet()
-                } else {
-                    emptySet()
-                }
-                withContext(Dispatchers.Main) {
-                    _favoriteSongs.value = favoritesSet
-                }
-                syncLikedPlaylistWithFavorites(favoritesSet)
-                Log.d(TAG, "Playlists successfully reloaded and synced from settings")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error reloading playlists from settings", e)
-            }
-        }
+    private fun reportLegacy(held: Boolean) {
+        _restoreResult.value = if (held) RestoreResult.Held
+        else RestoreResult.Failure(getApplication<Application>().getString(R.string.snapshot_error))
     }
 
     /**

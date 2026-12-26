@@ -8,27 +8,16 @@ package chromahub.rhythm.app.core.domain.backup
 import android.content.Context
 import android.net.Uri
 import android.util.Log
-import androidx.core.content.edit
 import androidx.core.net.toUri
-import androidx.room.withTransaction
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
-import chromahub.rhythm.app.features.local.data.database.entity.AudioBookmarkEntity
-import chromahub.rhythm.app.features.local.data.database.entity.ListeningSpanEntity
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity
-import chromahub.rhythm.app.features.local.data.database.entity.SongEngagementEntity
-import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
-import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEntity
 import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.AppSettings.BackupRestoreSections
-import chromahub.rhythm.app.shared.data.model.AppSettings.BackupValidationResult
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import com.google.gson.JsonObject
 import chromahub.rhythm.app.util.GsonUtils
-import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -36,17 +25,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/**
- * Centralized, atomic v5 Backup and Restore Manager.
- *
- * Features:
- * - Backward compatible with v1–v4 plaintext JSON backups
- * - Optional portable AES-256-GCM + PBKDF2-HMAC-SHA256 passphrase encryption via [BackupCrypto]
- * - Path-traversal / Zip-Slip canonical boundary checks for embedded artist & playlist artwork
- * - 4-tier [BackupSongResolver] track matching for seamless cross-device migrations
- * - Automatic pre-restore safety snapshot with automatic & manual rollback support
- * - Modular backup of v10 Room tables (`audio_bookmarks`, `transition_rules`, `listening_spans`, `song_engagements`)
- */
+/** Exports Personal and legacy archives. Legacy imports are evidence only. */
 class BackupRestoreManager(
     private val context: Context,
     private val appSettings: AppSettings,
@@ -75,7 +54,7 @@ class BackupRestoreManager(
     ): ForkArchive.Published = withContext(Dispatchers.IO) {
         snapshotLock.withLock {
             ForkArchive.publish(directory, passphrase) { writer ->
-                SnapshotCapture(context, appSettings, database).capture(writer, playback, boundary)
+                SnapshotCapture(context, database).capture(writer, playback, boundary)
             }
         }
     }
@@ -86,20 +65,7 @@ class BackupRestoreManager(
         playback: PlaybackStatsRepository,
         boundary: suspend () -> JsonObject?
     ): ForkArchive.Report = withContext(Dispatchers.IO) {
-        val resolver = context.contentResolver
-        val staged = exportSnapshot(context.cacheDir, passphrase, playback, boundary)
-        try {
-            // Only a fresh picker document is eligible. Never truncate an old export.
-            require(destination.scheme == "content")
-            require(resolver.openInputStream(destination)?.use { it.read() } == -1)
-            checkNotNull(resolver.openOutputStream(destination, "w")).use { output ->
-                staged.file.inputStream().use { it.copyTo(output) }
-            }
-            val input = checkNotNull(resolver.openInputStream(destination))
-            ForkArchive.inspect(input, passphrase).also { check(it == staged.report) }
-        } finally {
-            staged.file.delete()
-        }
+        publishDocument(context, destination, passphrase, exportSnapshot(context.cacheDir, passphrase, playback, boundary))
     }
 
     suspend fun createBackupPayload(
@@ -218,212 +184,30 @@ class BackupRestoreManager(
         sections: BackupRestoreSections = BackupRestoreSections(),
         passphrase: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
-        val decryptedJson = if (BackupCrypto.isEncryptedEnvelope(backupJson)) {
-            if (passphrase.isNullOrBlank()) {
-                Log.e(TAG, "Encrypted backup provided without passphrase")
-                return@withContext false
-            }
-            try {
-                BackupCrypto.decryptPayload(backupJson, passphrase)
-            } catch (e: Exception) {
-                Log.e(TAG, "Backup decryption failed: ${e.message}")
-                return@withContext false
-            }
-        } else {
-            backupJson
-        }
-
-        val validation = appSettings.validateBackupJson(decryptedJson, sections)
-        if (validation is BackupValidationResult.Invalid) {
-            Log.e(TAG, "Restore rejected due to invalid backup payload: ${validation.reason}")
-            return@withContext false
-        }
-
-        if (!sections.hasAtLeastOneSectionSelected) {
-            Log.w(TAG, "Restore skipped: no backup sections selected")
-            return@withContext false
-        }
-
-        val snapshotTaken = runCatching {
-            val snapshot = createBackupPayload(BackupRestoreSections(), passphrase = null)
-            val file = rollbackSnapshotFile()
-            file.parentFile?.mkdirs()
-            file.writeText(snapshot)
+        if (!sections.hasAtLeastOneSectionSelected) return@withContext false
+        try {
+            val bytes = backupJson.toByteArray()
+            val report = BackupInspection.inspect(bytes.inputStream(), passphrase)
+            val root = context.noBackupFilesDir.resolve("legacy-v1")
+            root.mkdirs()
+            val directory = root.resolve(report.sourceSha256)
+            directory.mkdirs()
+            val source = directory.resolve("source")
+            if (source.createNewFile()) source.outputStream().use { it.write(bytes); it.fd.sync() }
+            check(source.sha256() == report.sourceSha256)
+            quarantineLegacy(directory, report, sections)
             true
-        }.getOrDefault(false)
-
-        return@withContext applyPlainBackupJson(decryptedJson, sections).also { succeeded ->
-            if (!succeeded && snapshotTaken) {
-                Log.w(TAG, "Restore failed mid-flight; rolling back to pre-restore safety snapshot")
-                runOptionalBackupStep("roll back pre-restore safety snapshot") {
-                    val snapshot = rollbackSnapshotFile().readText()
-                    if (!applyPlainBackupJson(snapshot, BackupRestoreSections())) {
-                        Log.w(TAG, "Safety snapshot rollback did not complete cleanly")
-                    }
-                }
-            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
     }
 
     suspend fun restoreLastSafetySnapshot(): Boolean = withContext(Dispatchers.IO) {
         val file = rollbackSnapshotFile()
-        if (!file.isFile || file.length() <= 0L) return@withContext false
-        val json = runCatching { file.readText() }.getOrNull() ?: return@withContext false
-        applyPlainBackupJson(json, BackupRestoreSections())
-    }
-
-    private suspend fun applyPlainBackupJson(
-        backupJson: String,
-        sections: BackupRestoreSections
-    ): Boolean {
-        return try {
-            val type = object : TypeToken<Map<String, Any?>>() {}.type
-            val backupData = GsonUtils.gson.fromJson<Map<String, Any?>>(backupJson, type) ?: return false
-            val preferences = (backupData["preferences"] as? Map<*, *>)
-                ?.mapNotNull { (k, v) -> (k as? String)?.let { it to v } }
-                ?.toMap() ?: return false
-            val preferencesTypes = (backupData["preferences_types"] as? Map<*, *>)
-                ?.mapNotNull { (k, v) -> (k as? String)?.let { key -> (v as? String)?.let { key to it } } }
-                ?.toMap() ?: emptyMap()
-
-            appSettings.prefs.edit {
-                preferences.forEach { (key, value) ->
-                    if (!appSettings.shouldIncludeKeyInBackupSections(key, sections) || appSettings.isRhythmGuardTransientRuntimeKey(key)) {
-                        return@forEach
-                    }
-                    val originalType = preferencesTypes[key]
-                    appSettings.applyBackupPreferenceValue(this, key, value, originalType)
-                }
-
-                if (sections.includeStatsAndRhythmGuard) {
-                    val statsData = (backupData["stats_rhythm_guard_data"] as? Map<*, *>)
-                        ?.mapNotNull { (k, v) -> (k as? String)?.let { it to v } }
-                        ?.toMap() ?: emptyMap()
-                    val statsTypes = (backupData["stats_rhythm_guard_types"] as? Map<*, *>)
-                        ?.mapNotNull { (k, v) -> (k as? String)?.let { key -> (v as? String)?.let { key to it } } }
-                        ?.toMap() ?: emptyMap()
-
-                    statsData.forEach { (key, value) ->
-                        if (appSettings.isStatsAndRhythmGuardBackupKey(key) && !appSettings.isRhythmGuardTransientRuntimeKey(key)) {
-                            appSettings.applyBackupPreferenceValue(this, key, value, statsTypes[key] ?: preferencesTypes[key])
-                        }
-                    }
-
-                    val playbackHistoryJson = backupData["playback_history"] as? String
-                    if (!playbackHistoryJson.isNullOrBlank()) {
-                        try {
-                            File(context.filesDir, "playback_history.json").writeText(playbackHistoryJson)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to restore playback_history.json", e)
-                        }
-                    }
-                }
-            }
-
-            if (sections.includeLibraryData) {
-                restoreImageDirectory(
-                    File(context.filesDir, "artist_images"),
-                    backupData["custom_artist_images"] as? Map<*, *>
-                )
-                restoreImageDirectory(
-                    File(context.filesDir, "playlist_images"),
-                    backupData["custom_playlist_images"] as? Map<*, *>
-                )
-
-                val playlistsData = backupData["playlists_data"] as? String
-                val parsedPlaylists: List<Playlist> = if (!playlistsData.isNullOrBlank()) {
-                    val playlistListType = object : TypeToken<List<Playlist>>() {}.type
-                    GsonUtils.gson.fromJson(playlistsData, playlistListType) ?: emptyList()
-                } else emptyList()
-
-                val existingLibrarySongs = database.songDao().getAllSongs().map { it.toSong() }
-                val (resolvedPlaylists, stats) = BackupSongResolver.resolvePlaylists(parsedPlaylists, existingLibrarySongs)
-                if (parsedPlaylists.isNotEmpty()) {
-                    Log.d(TAG, "4-tier restore song resolution: matched=${stats.matchedCount}, unresolved=${stats.unresolvedCount}")
-                }
-
-                val bookmarks = parseListJson<AudioBookmarkEntity>(backupData["audio_bookmarks_data"] as? String)
-                val transitionRules = parseListJson<TransitionRuleEntity>(backupData["transition_rules_data"] as? String)
-
-                database.withTransaction {
-                    if (playlistsData != null) {
-                        database.playlistDao().deleteAllPlaylists()
-                        database.playlistDao().deleteAllPlaylistSongs()
-
-                        val playlistEntities = mutableListOf<PlaylistEntity>()
-                        val songEntities = mutableListOf<SongEntity>()
-                        val playlistSongEntities = mutableListOf<PlaylistSongEntity>()
-
-                        resolvedPlaylists.forEach { playlist ->
-                            val entityArtworkUri = playlist.artworkUri?.toString()?.let { uriStr ->
-                                if (uriStr.startsWith("file://")) {
-                                    val cleanFileName = BackupCrypto.sanitizeSingleSegmentFilename(
-                                        uriStr.substringAfterLast("/").substringBefore("?"),
-                                        fallback = "playlist_${playlist.id}.jpg"
-                                    )
-                                    val query = if (uriStr.contains("?")) "?" + uriStr.substringAfter("?") else ""
-                                    "file://" + File(context.filesDir, "playlist_images/$cleanFileName").absolutePath + query
-                                } else {
-                                    uriStr
-                                }
-                            }
-                            playlistEntities.add(
-                                PlaylistEntity(
-                                    id = playlist.id,
-                                    name = playlist.name,
-                                    dateCreated = playlist.dateCreated,
-                                    dateModified = playlist.dateModified,
-                                    artworkUri = entityArtworkUri
-                                )
-                            )
-
-                            playlist.songs.forEachIndexed { index, song ->
-                                songEntities.add(song.toEntity())
-                                playlistSongEntities.add(
-                                    PlaylistSongEntity(
-                                        playlistId = playlist.id,
-                                        songId = song.id,
-                                        orderIndex = index
-                                    )
-                                )
-                            }
-                        }
-
-                        database.playlistDao().insertPlaylists(playlistEntities.distinctBy { it.id })
-                        database.songDao().upsertAll(songEntities.distinctBy { it.id })
-                        database.playlistDao().insertPlaylistSongs(playlistSongEntities.distinctBy { it.playlistId to it.songId })
-                    }
-
-                    bookmarks.forEach { bookmark ->
-                        database.audioBookmarkDao().upsert(bookmark.copy(id = 0L))
-                    }
-                    transitionRules.forEach { rule ->
-                        database.transitionRuleDao().upsert(rule)
-                    }
-                }
-            }
-
-            if (sections.includeStatsAndRhythmGuard) {
-                val engagements = parseListJson<SongEngagementEntity>(backupData["song_engagements_data"] as? String)
-                val spans = parseListJson<ListeningSpanEntity>(backupData["listening_spans_data"] as? String)
-                if (engagements.isNotEmpty() || spans.isNotEmpty()) {
-                    database.withTransaction {
-                        if (engagements.isNotEmpty()) {
-                            database.listeningStatsDao().upsertEngagements(engagements)
-                        }
-                        if (spans.isNotEmpty()) {
-                            database.listeningStatsDao().insertSpans(spans.map { it.copy(id = 0L) })
-                        }
-                    }
-                }
-            }
-
-            if (sections.includeGeneralSettings || sections.includeLibraryData) appSettings.setPlaylistSyncUri(null)
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "Error executing atomic restore", e)
-            false
-        }
+        if (!file.isFile) return@withContext false
+        restoreFromBackupPayload(file.inputStream().use { BackupArchive.readPayload(it) })
     }
 
     private fun inferPreferenceType(value: Any?): String = when (value) {
@@ -450,34 +234,6 @@ class BackupRestoreManager(
             }
         }
         return result
-    }
-
-    private fun restoreImageDirectory(dir: File, encodedMap: Map<*, *>?) {
-        if (encodedMap == null) return
-        if (!dir.exists()) dir.mkdirs()
-        encodedMap.forEach { (nameKey, base64Value) ->
-            val filename = nameKey as? String ?: return@forEach
-            val base64 = base64Value as? String ?: return@forEach
-            val safeTarget = BackupCrypto.sanitizeChildPath(dir, filename)
-            if (safeTarget == null) {
-                Log.w(TAG, "Blocked unsafe image path during restore: $filename")
-                return@forEach
-            }
-            runCatching {
-                val bytes = android.util.Base64.decode(base64, android.util.Base64.NO_WRAP)
-                safeTarget.writeBytes(bytes)
-            }.onFailure { e ->
-                Log.e(TAG, "Error decoding image $filename", e)
-            }
-        }
-    }
-
-    private inline fun <reified T> parseListJson(raw: String?): List<T> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return runCatching {
-            val type = object : TypeToken<List<T>>() {}.type
-            GsonUtils.gson.fromJson<List<T>>(raw, type) ?: emptyList()
-        }.getOrElse { emptyList() }
     }
 
     private fun placeholderSong(songId: String): Song = Song(
@@ -512,27 +268,25 @@ class BackupRestoreManager(
             Log.w(TAG, "Failed to $description", e)
         }
     }
+}
 
-    private fun Song.toEntity(): SongEntity = SongEntity(
-        id = id,
-        title = title,
-        artist = artist,
-        album = album,
-        albumId = albumId,
-        duration = duration,
-        uri = uri.toString(),
-        artworkUri = artworkUri?.toString(),
-        trackNumber = trackNumber,
-        year = year,
-        genre = genre,
-        dateAdded = dateAdded,
-        dateModified = dateModified,
-        albumArtist = albumArtist,
-        bitrate = bitrate,
-        sampleRate = sampleRate,
-        channels = channels,
-        codec = codec,
-        discNumber = discNumber,
-        path = path
-    )
+internal fun publishDocument(
+    context: Context,
+    destination: Uri,
+    passphrase: String,
+    staged: ForkArchive.Published
+): ForkArchive.Report {
+    val resolver = context.contentResolver
+    try {
+        // Only a fresh picker document is eligible. Never truncate an old export.
+        require(destination.scheme == "content")
+        require(resolver.openInputStream(destination)?.use { it.read() } == -1)
+        checkNotNull(resolver.openOutputStream(destination, "w")).use { output ->
+            staged.file.inputStream().use { it.copyTo(output) }
+        }
+        val input = checkNotNull(resolver.openInputStream(destination))
+        return ForkArchive.inspect(input, passphrase).also { check(it == staged.report) }
+    } finally {
+        staged.file.delete()
+    }
 }

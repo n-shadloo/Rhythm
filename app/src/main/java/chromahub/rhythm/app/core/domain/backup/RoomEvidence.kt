@@ -14,7 +14,7 @@ object RoomEvidence {
         }
 
     internal fun export(db: SupportSQLiteDatabase, writer: ForkArchive.Writer): Inventory {
-        require(db.version == 10)
+        require(db.version in 10..11)
         return scan(db) { table, mark, rows ->
             writer.entry("room/$table", mark) { sink ->
                 var count = 0L
@@ -37,7 +37,7 @@ object RoomEvidence {
             it.getString(0)
         }
         require(identity == SnapshotStores.schemas[version]) { "Unsupported Room schema" }
-        val tables = if (version == 9) SnapshotStores.base else SnapshotStores.current
+        val tables = SnapshotStores.tables(version)
         val present = db.query("SELECT name FROM sqlite_master WHERE type = 'table'").use { cursor ->
             buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
         }

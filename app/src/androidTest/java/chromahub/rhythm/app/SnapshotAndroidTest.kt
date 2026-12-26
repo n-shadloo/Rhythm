@@ -11,6 +11,7 @@ import chromahub.rhythm.app.core.domain.backup.BackupInspection
 import chromahub.rhythm.app.core.domain.backup.BackupRestoreManager
 import chromahub.rhythm.app.core.domain.backup.ForkArchive
 import chromahub.rhythm.app.core.domain.backup.RoomEvidence
+import chromahub.rhythm.app.core.domain.backup.RestoreSession
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.presentation.screens.settings.inspectDocument
 import com.google.gson.JsonObject
@@ -81,6 +82,317 @@ class SnapshotAndroidTest {
             'Old', CASE WHEN i%2=0 THEN 'A' ELSE 'Y' END, 'Same', NULL, i*10000, i*10000+7500, 7500, 0
             FROM n WHERE i <= $count
         """.trimIndent())
+    }
+
+    private suspend fun blank(name: String, block: suspend (android.content.Context, RhythmDatabase) -> Unit) {
+        val root = temp.newFolder(name)
+        val target = object : ContextWrapper(context) {
+            override fun getApplicationContext() = this
+            override fun getFilesDir() = root.resolve("files").apply { mkdirs() }
+            override fun getCacheDir() = root.resolve("cache").apply { mkdirs() }
+            override fun getNoBackupFilesDir() = root.resolve("private").apply { mkdirs() }
+            override fun getSharedPreferences(key: String, mode: Int) = super.getSharedPreferences("${name}_$key", mode)
+        }
+        check(RestoreSession.directory(target).mkdir())
+        val db = Room.databaseBuilder(target, RhythmDatabase::class.java, root.resolve("original.db").absolutePath).build()
+        try {
+            block(target, db)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun coldRestoreReplayRollbackAndSecondInstallation() = runBlocking {
+        fixture { db ->
+            db.openHelper.writableDatabase.seed(5001)
+            seedPrivateData()
+            val prefs = context.getSharedPreferences("rhythm_preferences", 0)
+            prefs.edit().putBoolean("auto_play_on_launch", true).commit()
+            val copy = BackupRestoreManager(context, settings, db).exportSnapshot(temp.newFolder("out"), password, null) {
+                JsonObject().apply { addProperty("playing", true) }
+            }
+            val destination = temp.newFile("restored.rhythm-personal")
+            val uri = FileProvider.getUriForFile(app, "${app.packageName}.provider", destination)
+            suspend fun verify(session: RestoreSession) {
+                session.selected { scope, room ->
+                    assertEquals(5001, room.listeningStatsDao().getSpanCount())
+                    assertEquals(listOf("gone", "remote::9", "42"), room.playlistDao().getSongIdsForPlaylist("p"))
+                    assertEquals(listOf(9L), room.audioBookmarkDao().getAllBookmarks().map { it.id })
+                    val sql = room.openHelper.readableDatabase
+                    sql.query("SELECT rowid FROM songs_fts WHERE songs_fts MATCH 'Rock'").use { assertEquals(1, it.count) }
+                    sql.query("SELECT * FROM pending_scrobbles").use { assertEquals(0, it.count) }
+                    sql.query("SELECT * FROM offline_tracks").use { assertEquals(0, it.count) }
+                    sql.query("SELECT payload FROM personal_evidence WHERE store='room/pending_scrobbles'").use {
+                        assertEquals(1, it.count)
+                        assertTrue(it.moveToFirst())
+                        assertEquals(8, JSONObject(it.getString(0)).getInt("id"))
+                    }
+                    val restored = scope.getSharedPreferences("rhythm_preferences", 0)
+                    assertFalse(restored.contains("auto_play_on_launch"))
+                    assertEquals(9007199254740993L, restored.getLong("songs_played", -1))
+                    assertEquals(setOf("ي", "ی"), restored.getStringSet("unknown", null))
+                    for (key in listOf("saved_queue", "saved_original_queue", "favorite_songs")) {
+                        assertEquals(prefs.getString(key, null), restored.getString(key, null))
+                    }
+                    assertEquals(history, scope.filesDir.resolve("playback_history.json").readText())
+                    assertEquals(lyrics, scope.filesDir.resolve("lyrics/آواز.json").readText())
+                }
+            }
+            blank("first") { target, empty ->
+                // A fresh player initializes these even before the first import.
+                empty.openHelper.writableDatabase.execSQL("INSERT INTO playlists VALUES ('2','Recently Added',1,2,NULL)")
+                target.getSharedPreferences("rhythm_preferences", 0).edit().putString("favorite_songs", "[]").commit()
+                val sourceUri = FileProvider.getUriForFile(app, "${app.packageName}.provider", copy.file)
+                val active = RestoreSession(target, empty).use { session ->
+                    session.restore(sourceUri, password)
+                    session.state().active
+                }
+                RestoreSession(target, empty).use { session ->
+                    verify(session)
+                    session.restore(sourceUri, password)
+                    assertEquals(active, session.state().active)
+                    session.export(uri, password)
+                    verify(session)
+                    val again = replay(destination)
+                    verifyEvents(again.rows("room/listening_spans"), 5001)
+                    verifySlots(again.rows("room/playlist_songs"))
+                    assertEquals(lyrics, again.getValue("files/lyrics/آواز.json").toString("UTF-8"))
+                    session.restore(uri, password)
+                    assertEquals("overlap", session.state().checkpoint)
+                    assertEquals(active, session.state().active)
+                    val root = RestoreSession.directory(target).resolve(active!!.substringBefore(':'))
+                    root.resolve("files/lyrics/آواز.json").appendText("changed")
+                    assertTrue(runCatching { session.selected { _, _ -> } }.isFailure)
+                    session.rollback()
+                    assertEquals(null, session.state().active)
+                    assertEquals(0, empty.listeningStatsDao().getSpanCount())
+                }
+            }
+            blank("second") { target, empty ->
+                RestoreSession(target, empty).use { session ->
+                    session.restore(uri, password)
+                    verify(session)
+                }
+            }
+        }
+    }
+
+    @Test fun everyCommitCanBeInterruptedAndReopened() = runBlocking {
+        fixture { db ->
+            db.openHelper.writableDatabase.seed(2)
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("interrupt"), password, null) { null }
+            val original = copy.file.readBytes()
+            val checkpoints = mutableListOf<String>()
+            blank("control") { target, empty ->
+                RestoreSession(target, empty) { checkpoints.add(it) }.use { session ->
+                    session.restore(original.inputStream(), password)
+                    session.rollback()
+                }
+            }
+            assertTrue(checkpoints.containsAll(listOf("copied", "decoded/room/listening_spans", "room/listening_spans",
+                "verified", "protected", "active", "original")))
+            android.util.Log.i("RestoreTest", "Exercising ${checkpoints.size} interruption points")
+            for ((index, checkpoint) in checkpoints.withIndex()) {
+                blank("interrupt-$index") { target, empty ->
+                    var count = 0
+                    val result = runCatching {
+                        RestoreSession(target, empty) {
+                            if (count++ == index) throw java.io.IOException("ENOSPC at $it")
+                        }.use { session ->
+                            session.restore(original.inputStream(), password)
+                            session.rollback()
+                        }
+                    }
+                    assertEquals("ENOSPC at $checkpoint", result.exceptionOrNull()?.message)
+                    RestoreSession(target, empty).use { session ->
+                        assertEquals(checkpoint == "active", session.state().active != null)
+                        if (session.state().active != null) session.selected { _, room ->
+                            assertEquals(2, room.listeningStatsDao().getSpanCount())
+                        }
+                        assertEquals(0, empty.listeningStatsDao().getSpanCount())
+                        if (checkpoint == "verified" || checkpoint == "protected") {
+                            session.restore(original.inputStream(), password)
+                            assertEquals("active", session.state().checkpoint)
+                        }
+                    }
+                }
+            }
+            assertTrue(original.contentEquals(copy.file.readBytes()))
+        }
+    }
+
+    @Test fun missingPartialWrongSchemaDamagedAndEmptyAreDistinct() = runBlocking {
+        fixture { db ->
+            val manager = BackupRestoreManager(context, settings, db)
+            val dir = temp.newFolder("empty")
+            val empty = manager.exportSnapshot(dir, password, null) { null }
+            val original = empty.file.readBytes()
+            blank("errors") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    val missing = android.net.Uri.parse("content://example.invalid/revoked")
+                    assertTrue(runCatching { session.restore(missing, password) }.isFailure)
+                    val revoked = object : java.io.ByteArrayInputStream(original) {
+                        override fun read(b: ByteArray, off: Int, len: Int): Int {
+                            if (pos > 0) throw SecurityException("Synthetic permission revoked")
+                            return super.read(b, off, minOf(len, 32))
+                        }
+                    }
+                    assertTrue(runCatching { session.restore(revoked, password) }.exceptionOrNull() is SecurityException)
+                    assertTrue(runCatching { session.restore(original.inputStream(), "wrong") }.isFailure)
+                    val damaged = original.clone().apply { this[64] = (this[64].toInt() xor 1).toByte() }
+                    for (bad in listOf(byteArrayOf(), original.copyOf(72), damaged)) {
+                        assertTrue(runCatching { session.restore(bad.inputStream(), password) }.isFailure)
+                        assertEquals(null, session.state().active)
+                    }
+                    val partial = """{"backup_version":5,"preferences":{},"selected_sections":{"library_data":false}}"""
+                    session.restore(BackupArchive.createArchiveBytes(partial).inputStream(), "")
+                    assertEquals("legacy", session.state().checkpoint)
+                    assertEquals(null, session.state().active)
+                    val rows = replay(empty.file)
+                    for (fault in listOf("missing", "schema", "wrongType", "history", "grant", "keys", "fts")) {
+                        val bytes = ByteArrayOutputStream()
+                        val writer = ForkArchive.Writer(bytes, password)
+                        val manifest = empty.report.manifest.deepCopy()
+                        if (fault == "schema") manifest.addProperty("schema", "unknown")
+                        for ((path, data) in rows) {
+                            if (fault == "missing" && path == "room/artists") continue
+                            val line = when {
+                                fault == "wrongType" && path == "prefs/rhythm_preferences" ->
+                                    """{"key":"flag","type":"Boolean","value":1}"""
+                                fault == "grant" && path == "prefs/rhythm_preferences" ->
+                                    """{"key":"personal_playlist_sync_uri","type":"String","value":"content://invalid/tree"}"""
+                                fault == "keys" && path == "room/playlist_songs" ->
+                                    """{"_rowid":1,"playlistId":"missing","songId":"gone","orderIndex":0}"""
+                                fault == "fts" && path == "room/songs_fts" ->
+                                    """{"_rowid":1,"title":"unlinked","artist":"A","album":"B","albumArtist":null,"genre":null}"""
+                                else -> null
+                            }
+                            val mark = if (path.startsWith("prefs/")) manifest["cutoffMs"].asLong else 1L
+                            if (line != null) writer.entry(path, mark) { it.write("$line\n".toByteArray()); 1L }
+                            else writer.entry(path, empty.report.entries.getValue(path).highWater) {
+                                it.write(data.toByteArray())
+                                empty.report.entries.getValue(path).count
+                            }
+                        }
+                        if (fault == "history") {
+                            manifest["absent"].asJsonArray.remove(com.google.gson.JsonPrimitive("files/playback_history.json"))
+                            writer.entry("files/playback_history.json", 1) { it.write("[broken".toByteArray()); -1L }
+                        }
+                        writer.finish(manifest)
+                        assertTrue(fault, runCatching { session.restore(bytes.toByteArray().inputStream(), password) }.isFailure)
+                        assertEquals(null, session.state().active)
+                    }
+                    session.restore(original.inputStream(), password)
+                    session.selected { _, room -> assertEquals(0, room.listeningStatsDao().getSpanCount()) }
+                    val active = session.state().active!!
+                    val folder = RestoreSession.directory(target).resolve(active.substringBefore(':'))
+                    check(folder.resolve("library.db").renameTo(folder.resolve("damaged")))
+                    assertTrue(runCatching { session.selected { _, _ -> } }.isFailure)
+                    assertFalse(folder.resolve("library.db").exists())
+                    session.rollback()
+                }
+            }
+            blank("overlap") { target, previous ->
+                previous.openHelper.writableDatabase.seed(1)
+                RestoreSession(target, previous).use { session ->
+                    session.restore(original.inputStream(), password)
+                    assertEquals("overlap", session.state().checkpoint)
+                    assertEquals(null, session.state().active)
+                    assertEquals(1, previous.listeningStatsDao().getSpanCount())
+                    session.rollback()
+                }
+            }
+        }
+    }
+
+    @Test fun changedPreferenceBeforeSelectionCannotBecomeTheVerifiedBaseline() = runBlocking {
+        fixture { db ->
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("cutoff"), password, null) { null }
+            blank("changes") { target, previous ->
+                var injected = false
+                RestoreSession(target, previous) { stage ->
+                    if (!injected && stage == "prefs/rhythm_preferences") {
+                        val root = RestoreSession.directory(target).listFiles()!!.single { it.isDirectory }
+                        val prefs = target.getSharedPreferences("restore_${root.name}_rhythm_preferences", 0)
+                        assertTrue(prefs.edit().putBoolean("auto_play_on_launch", true).commit())
+                        injected = true
+                    }
+                }.use { session ->
+                    val result = runCatching { copy.file.inputStream().use { session.restore(it, password) } }
+                    assertTrue(injected)
+                    assertTrue(result.isFailure)
+                    assertEquals(null, session.state().active)
+                }
+            }
+        }
+    }
+
+    @Test fun step02ArchiveAndLegacySubsetsKeepTheirSourceIdentity() = runBlocking {
+        fixture { db ->
+            db.openHelper.writableDatabase.seed(1)
+            val manager = BackupRestoreManager(context, settings, db)
+            val snapshot = manager.exportSnapshot(temp.newFolder("compatibility"), password, null) { null }
+            val bytes = ByteArrayOutputStream()
+            val writer = ForkArchive.Writer(bytes, password)
+            for ((path, data) in replay(snapshot.file)) {
+                if (path == "room/personal_evidence") continue
+                val entry = snapshot.report.entries.getValue(path)
+                writer.entry(path, entry.highWater) { it.write(data.toByteArray()); entry.count }
+            }
+            writer.finish(snapshot.report.manifest.deepCopy().apply {
+                addProperty("roomVersion", 10)
+                addProperty("schema", "a04dce467dbde4c530973a377139b7e2")
+            })
+            blank("compat") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    session.restore(bytes.toByteArray().inputStream(), password)
+                    session.selected { _, restored ->
+                        val sql = restored.openHelper.readableDatabase
+                        assertEquals(11, sql.version)
+                        assertEquals(1, restored.listeningStatsDao().getSpanCount())
+                        sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
+                            assertTrue(it.moveToFirst())
+                            assertEquals(BackupArchive.sha256Hex(bytes.toByteArray()), it.getString(0))
+                            assertEquals(10, JSONObject(it.getString(1)).getInt("roomVersion"))
+                        }
+                    }
+                    val original = session.state().active
+                    val partial = manager.createBackupPayload(AppSettings.BackupRestoreSections(false, false, true), password)
+                    session.restore(BackupArchive.createArchiveBytes(partial).inputStream(), password)
+                    assertEquals("legacy", session.state().checkpoint)
+                    assertEquals(original, session.state().active)
+                    val root = RestoreSession.directory(target).resolve(session.state().pending!!)
+                    val review = JSONObject(root.resolve("legacy.json").readText())
+                    assertTrue(review.getJSONArray("missing").toString().contains("library_data"))
+                    assertEquals(1, review.getJSONObject("counts").getInt("listening_spans_data"))
+                    assertEquals(1, review.getJSONObject("rows").getJSONArray("listening_spans_data").length())
+                }
+            }
+        }
+    }
+
+    @Test fun repeatingLegacyImportCannotAppendBookmarksOrHistory() = runBlocking {
+        fixture { db ->
+            db.openHelper.writableDatabase.seed(2)
+            val manager = BackupRestoreManager(context, settings, db)
+            val payload = manager.createBackupPayload()
+            repeat(2) { manager.restoreFromBackupPayload(payload) }
+            assertEquals(2, db.listeningStatsDao().getSpanCount())
+            assertEquals(listOf(9L), db.audioBookmarkDao().getAllBookmarks().map { it.id })
+        }
+    }
+
+    @Test fun damagedLegacySectionCannotReplaceHistory() = runBlocking {
+        fixture { db ->
+            val file = File(context.filesDir, "playback_history.json").apply { writeText(history) }
+            val payload = """{"backup_version":5,"preferences":{},"playback_history":"[]","listening_spans_data":"[broken"}"""
+            val manager = BackupRestoreManager(context, settings, db)
+            val applied = manager.restoreFromBackupPayload(payload)
+            assertEquals(history, file.readText())
+            assertFalse(applied)
+        }
     }
 
     @Test fun officialExportFiltersSectionsAndCapsNewestSpans() = runBlocking {
@@ -376,7 +688,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(10, before.version)
+            assertEquals(11, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.activities
 
+import chromahub.rhythm.app.RhythmApplication
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -194,6 +195,10 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        if (RhythmApplication.recovering) {
+            setContent { chromahub.rhythm.app.shared.presentation.screens.settings.RestoreScreen() }
+            return
+        }
         enableEdgeToEdge()
 
         appSettings = AppSettings.getInstance(applicationContext) // AppSettings already initialized in Application
@@ -774,6 +779,7 @@ class MainActivity : AppCompatActivity() {
     
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (RhythmApplication.recovering) return
         setIntent(intent)
         // Handle the new intent
         handleIntent(intent)
@@ -1146,6 +1152,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (RhythmApplication.recovering) return
         try {
             val filter = IntentFilter().apply {
                 addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
@@ -1181,12 +1188,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (RhythmApplication.recovering) return
         Log.d(TAG, "MainActivity onResume: refreshing audio devices")
         musicViewModel.refreshAudioDevices()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (RhythmApplication.recovering) return
         if (hasFocus) {
             Log.d(TAG, "MainActivity onWindowFocusChanged(true): refreshing audio devices")
             musicViewModel.refreshAudioDevices()
@@ -1195,6 +1204,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (RhythmApplication.recovering) return
         try {
             unregisterReceiver(audioRoutingReceiver)
         } catch (_: Exception) {}
@@ -1205,6 +1215,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (RhythmApplication.recovering) return super.onDestroy()
         Log.d(TAG, "MainActivity onDestroy - cleaning up resources")
         musicViewModel.ensurePlaylistsSaved()
         

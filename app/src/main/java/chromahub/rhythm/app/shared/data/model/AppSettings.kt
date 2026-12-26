@@ -693,6 +693,29 @@ class AppSettings private constructor(context: Context) {
             }
         }
 
+        internal fun portableKey(key: String): Boolean {
+            // A portable archive cannot authorize work or establish readiness on this install.
+            when (key) {
+                KEY_SPOTIFY_CLIENT_SECRET, KEY_SPOTIFY_CLIENT_ID, "scrobble_librefm_session_key",
+                "scrobble_listenbrainz_token", "scrobble_maloja_token",
+                "playlist_sync_uri", "backup_location", "auto_backup_enabled", "last_backup_timestamp",
+                KEY_PLAYLIST_SYNC_URI, KEY_BACKUP_LOCATION, KEY_AUTO_BACKUP_ENABLED, KEY_LAST_BACKUP_TIMESTAMP,
+                KEY_ONBOARDING_COMPLETED, KEY_ONBOARDING_RESUME_STEP, KEY_INITIAL_MEDIA_SCAN_COMPLETED,
+                KEY_UPDATES_ENABLED, KEY_AUTO_CHECK_FOR_UPDATES, KEY_UPDATE_NOTIFICATIONS_ENABLED,
+                KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, KEY_UPDATE_CHANNEL, KEY_UPDATE_SOURCE,
+                KEY_UPDATE_CHECK_INTERVAL_HOURS -> return false
+            }
+            return !transientGuardKey(key)
+        }
+
+        private fun transientGuardKey(key: String): Boolean {
+            return key == KEY_RHYTHM_GUARD_TIMEOUT_UNTIL_MS ||
+                key == KEY_RHYTHM_GUARD_TIMEOUT_REASON ||
+                key == KEY_RHYTHM_GUARD_TIMEOUT_STARTED_AT_MS ||
+                key == KEY_RHYTHM_GUARD_TIMEOUT_COOLDOWN_UNTIL_MS ||
+                key == KEY_RHYTHM_GUARD_NEXT_ALLOWED_LIMIT_MINUTES
+        }
+
         fun defaultAllowedFormats(): Set<String> = setOf(
             "mp3", "flac", "ogg", "m4a", "opus", "opa", "wav", "aac", "alac", "aiff", "aif", "wma",
             "mka", "ac3", "ac4", "oga", "mid", "midi", "adts", "m4b", "eac", "eac3", "mhm", "mhm1",
@@ -4962,13 +4985,7 @@ class AppSettings private constructor(context: Context) {
             key == KEY_SONG_CUSTOM_LRC_FILES
     }
 
-    fun isRhythmGuardTransientRuntimeKey(key: String): Boolean {
-        return key == KEY_RHYTHM_GUARD_TIMEOUT_UNTIL_MS ||
-            key == KEY_RHYTHM_GUARD_TIMEOUT_REASON ||
-            key == KEY_RHYTHM_GUARD_TIMEOUT_STARTED_AT_MS ||
-            key == KEY_RHYTHM_GUARD_TIMEOUT_COOLDOWN_UNTIL_MS ||
-            key == KEY_RHYTHM_GUARD_NEXT_ALLOWED_LIMIT_MINUTES
-    }
+    fun isRhythmGuardTransientRuntimeKey(key: String) = transientGuardKey(key)
 
     fun isStatsAndRhythmGuardBackupKey(key: String): Boolean {
         if (isRhythmGuardTransientRuntimeKey(key)) {
@@ -5005,21 +5022,7 @@ class AppSettings private constructor(context: Context) {
         key: String,
         sections: BackupRestoreSections
     ): Boolean {
-        // A portable archive cannot authorize work or establish readiness on this install.
-        when (key) {
-            KEY_SPOTIFY_CLIENT_SECRET, KEY_SPOTIFY_CLIENT_ID, "scrobble_librefm_session_key",
-            "scrobble_listenbrainz_token", "scrobble_maloja_token",
-            "playlist_sync_uri", "backup_location", "auto_backup_enabled", "last_backup_timestamp",
-            KEY_PLAYLIST_SYNC_URI, KEY_BACKUP_LOCATION, KEY_AUTO_BACKUP_ENABLED, KEY_LAST_BACKUP_TIMESTAMP,
-            KEY_ONBOARDING_COMPLETED, KEY_ONBOARDING_RESUME_STEP, KEY_INITIAL_MEDIA_SCAN_COMPLETED,
-            KEY_UPDATES_ENABLED, KEY_AUTO_CHECK_FOR_UPDATES, KEY_UPDATE_NOTIFICATIONS_ENABLED,
-            KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, KEY_UPDATE_CHANNEL, KEY_UPDATE_SOURCE,
-            KEY_UPDATE_CHECK_INTERVAL_HOURS -> return false
-        }
-        if (isRhythmGuardTransientRuntimeKey(key)) {
-            return false
-        }
-
+        if (!portableKey(key)) return false
         return when {
             isLibraryBackupKey(key) -> sections.includeLibraryData
             isStatsAndRhythmGuardBackupKey(key) -> sections.includeStatsAndRhythmGuard
@@ -5298,6 +5301,7 @@ class AppSettings private constructor(context: Context) {
     /**
      * Restores app data from a backup JSON string
      */
+    @Deprecated("Use RestoreSession. The old in-place writer cannot provide atomic restore.", level = DeprecationLevel.ERROR)
     fun restoreFromBackup(
         backupJson: String,
         sections: BackupRestoreSections = BackupRestoreSections()

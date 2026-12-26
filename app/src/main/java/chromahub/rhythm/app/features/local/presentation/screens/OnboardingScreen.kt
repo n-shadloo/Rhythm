@@ -2104,18 +2104,10 @@ fun EnhancedBackupRestoreContent(
 
     LaunchedEffect(restoreResult) {
         when (val result = restoreResult) {
-            is MusicViewModel.RestoreResult.Queued -> {
-                Toast.makeText(context, context.getString(R.string.onboarding_restore_queued_scan), Toast.LENGTH_LONG).show()
-                musicViewModel.clearRestoreResult()
-            }
-            is MusicViewModel.RestoreResult.Success -> {
+            MusicViewModel.RestoreResult.Held -> {
                 backupStatusIsError = false
-                backupStatusMessage = if (result.wasQueued) {
-                    "Queued restore completed successfully! Please restart the app."
-                } else {
-                    context.getString(R.string.backup_restored_success)
-                }
-                showRestartHint = true
+                backupStatusMessage = context.getString(R.string.restore_legacy)
+                showRestartHint = false
                 musicViewModel.clearRestoreResult()
             }
             is MusicViewModel.RestoreResult.Failure -> {
@@ -2189,30 +2181,8 @@ fun EnhancedBackupRestoreContent(
         }
     }
 
-    val restoreFileLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.data?.let { uri ->
-                scope.launch {
-                    try {
-                        isRestoringFromFile = true
-                        HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
-                        val backupJson = context.contentResolver.openInputStream(uri)
-                            ?.use { chromahub.rhythm.app.core.domain.backup.BackupArchive.readPayload(it) }
-                        handleRestorePayload(backupJson)
-                    } catch (e: Exception) {
-                        backupStatusIsError = true
-                        backupStatusMessage = context.getString(R.string.backup_failed_to_restore_file, e.message ?: "")
-                        showRestartHint = false
-                    } finally {
-                        isRestoringFromFile = false
-                    }
-                }
-            } ?: run {
-                isRestoringFromFile = false
-            }
-        } else {
+    if (isRestoringFromFile) {
+        chromahub.rhythm.app.shared.presentation.screens.settings.RestoreDialog(musicViewModel) {
             isRestoringFromFile = false
         }
     }
@@ -2261,13 +2231,7 @@ fun EnhancedBackupRestoreContent(
     }
 
     fun launchRestoreFile() {
-        if (isBusy) return
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "application/json"
-            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain", "*/*"))
-        }
-        restoreFileLauncher.launch(intent)
+        if (!isBusy) isRestoringFromFile = true
     }
 
     if (isTablet) {
@@ -2604,7 +2568,7 @@ private fun BackupRestoreSettingsSection(
             Material3SettingsItem(
                 icon = RhythmIcons.FolderOpen,
                 title = { Text(context.getString(R.string.settings_restore_file)) },
-                description = { Text(context.getString(R.string.settings_restore_file_desc)) },
+                description = { Text(context.getString(R.string.restore_close_detail)) },
                 trailingContent = if (isRestoringFromFile) {
                     {
                         androidx.compose.material3.CircularProgressIndicator(

@@ -270,22 +270,11 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
 
     LaunchedEffect(restoreResult) {
         when (val result = restoreResult) {
-            is MusicViewModel.RestoreResult.Queued -> {
-                isPreparingRestore = false
-                Toast.makeText(context, context.getString(R.string.backup_restore_queued_message), Toast.LENGTH_LONG).show()
-                musicViewModel.clearRestoreResult()
-            }
-            is MusicViewModel.RestoreResult.Success -> {
+            MusicViewModel.RestoreResult.Held -> {
                 isPreparingRestore = false
                 resultSheetState = BackupRestoreResultState(
-                    title = if (result.wasQueued) context.getString(R.string.backup_restore_queued_completed_title) else context.getString(R.string.settings_restore_completed),
-                    message = if (result.wasQueued) {
-                        context.getString(R.string.backup_restore_queued_completed_message)
-                    } else {
-                        context.getString(R.string.backup_restore_completed_message, selectedSectionsSummary(restoreSections))
-                    },
-                    isError = false,
-                    requiresRestart = true
+                    context.getString(R.string.restore_review), context.getString(R.string.restore_legacy),
+                    isError = false, requiresRestart = false
                 )
                 musicViewModel.clearRestoreResult()
             }
@@ -422,40 +411,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
         }
     }
 
-    // File picker launcher for restore
-    val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            result.data?.data?.let { uri ->
-                scope.launch {
-                    try {
-                        isRestoringFromFile = true
-                        HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
-
-                        val inputStream = context.contentResolver.openInputStream(uri)
-                        val backupJson = inputStream?.use { BackupArchive.readPayload(it) }
-
-                        if (!backupJson.isNullOrEmpty()) {
-                            pendingRestorePayload = backupJson
-                            restoreSections = AppSettings.BackupRestoreSections()
-                            showRestoreSelectionSheet = true
-                        } else {
-                            showError(context.getString(R.string.backup_unable_to_read))
-                        }
-                    } catch (e: Exception) {
-                        showError(context.getString(R.string.backup_failed_to_restore_file, e.message))
-                    } finally {
-                        isRestoringFromFile = false
-                    }
-                }
-            } ?: run {
-                isRestoringFromFile = false
-            }
-        } else {
-            isRestoringFromFile = false
-        }
-    }
+    if (isRestoringFromFile) RestoreDialog(musicViewModel) { isRestoringFromFile = false }
 
     // Restore from clipboard logic
     fun restoreFromClipboard() {
@@ -774,20 +730,11 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                         SettingItem(
                             RhythmIcons.FolderOpen,
                             context.getString(R.string.settings_restore_file),
-                            context.getString(R.string.settings_restore_file_desc),
+                            context.getString(R.string.restore_close_detail),
                             onClick = {
                                 if (!isBusy) {
                                     HapticUtils.performHapticFeedback(context, haptics, HapticType.LIGHT)
                                     isRestoringFromFile = true
-                                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                                        addCategory(Intent.CATEGORY_OPENABLE)
-                                        type = "*/*"
-                                        putExtra(
-                                            Intent.EXTRA_MIME_TYPES,
-                                            arrayOf("application/json", "application/octet-stream", "text/plain")
-                                        )
-                                    }
-                                    filePickerLauncher.launch(intent)
                                 }
                             }
                         )

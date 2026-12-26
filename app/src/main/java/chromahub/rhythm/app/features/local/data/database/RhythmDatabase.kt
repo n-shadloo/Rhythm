@@ -22,6 +22,7 @@ import chromahub.rhythm.app.features.local.data.database.dao.SongDao
 import chromahub.rhythm.app.features.local.data.database.dao.TransitionRuleDao
 import chromahub.rhythm.app.features.local.data.database.entity.ArtistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.AudioBookmarkEntity
+import chromahub.rhythm.app.features.local.data.database.entity.ImportEvidence
 import chromahub.rhythm.app.features.local.data.database.entity.ListeningSpanEntity
 import chromahub.rhythm.app.features.local.data.database.entity.OfflineTrackEntity
 import chromahub.rhythm.app.features.local.data.database.entity.PendingScrobbleEntity
@@ -46,9 +47,10 @@ import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEn
         ListeningSpanEntity::class,
         SongEngagementEntity::class,
         OfflineTrackEntity::class,
-        PendingScrobbleEntity::class
+        PendingScrobbleEntity::class,
+        ImportEvidence::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = true
 )
 abstract class RhythmDatabase : RoomDatabase() {
@@ -321,6 +323,42 @@ abstract class RhythmDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE personal_evidence (
+                        archive TEXT NOT NULL, store TEXT NOT NULL, sourceKey TEXT NOT NULL,
+                        payload TEXT NOT NULL, PRIMARY KEY(archive, store, sourceKey)
+                    )
+                """.trimIndent())
+            }
+        }
+
+        // The upstream v10 FK migration drops orphans. Inventory them before
+        // taking that path from a pre-fork installation.
+        val MIGRATION_9_11 = object : Migration(9, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_10_11.migrate(db)
+                for ((table, missing) in mapOf(
+                    "playlist_songs" to "playlistId NOT IN (SELECT id FROM playlists)",
+                    "song_artists" to "songId NOT IN (SELECT id FROM songs)"
+                )) {
+                    db.query("SELECT rowid,* FROM $table WHERE $missing").use { rows ->
+                        while (rows.moveToNext()) {
+                            val data = org.json.JSONObject()
+                            for (i in 1 until rows.columnCount) {
+                                data.put(rows.getColumnName(i), if (rows.getType(i) == android.database.Cursor.FIELD_TYPE_INTEGER)
+                                    rows.getLong(i) else rows.getString(i))
+                            }
+                            db.execSQL("INSERT INTO personal_evidence VALUES ('local-v9',?,?,?)",
+                                arrayOf(table, rows.getString(0), data.toString()))
+                        }
+                    }
+                }
+                MIGRATION_9_10.migrate(db)
+            }
+        }
+
         fun getInstance(context: Context): RhythmDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -337,7 +375,9 @@ abstract class RhythmDatabase : RoomDatabase() {
                         MIGRATION_6_7,
                         MIGRATION_7_8,
                         MIGRATION_8_9,
-                        MIGRATION_9_10
+                        MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_9_11
                     )
                     .build()
                     .also { INSTANCE = it }

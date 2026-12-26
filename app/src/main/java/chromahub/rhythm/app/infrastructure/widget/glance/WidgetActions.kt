@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.infrastructure.widget.glance
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.Context
 import android.content.Intent
 import android.util.Log
@@ -65,6 +66,7 @@ class PlayPauseAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
+        if (RhythmApplication.recovering) return
         if (!hasActiveSongSnapshot(context)) {
             openRhythm(context)
             return
@@ -88,6 +90,7 @@ class SkipNextAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
+        if (RhythmApplication.recovering) return
         if (!hasActiveSongSnapshot(context)) {
             openRhythm(context)
             return
@@ -111,6 +114,7 @@ class SkipPreviousAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
+        if (RhythmApplication.recovering) return
         if (!hasActiveSongSnapshot(context)) {
             openRhythm(context)
             return
@@ -134,6 +138,7 @@ class ToggleFavoriteAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
+        if (RhythmApplication.recovering) return
         if (!hasActiveSongSnapshot(context)) {
             openRhythm(context)
             return
@@ -175,6 +180,7 @@ class ToggleShuffleAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
+        if (RhythmApplication.recovering) return
         if (!hasActiveSongSnapshot(context)) {
             openRhythm(context)
             return
@@ -211,6 +217,7 @@ class ToggleRepeatAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters
     ) {
+        if (RhythmApplication.recovering) return
         if (!hasActiveSongSnapshot(context)) {
             openRhythm(context)
             return

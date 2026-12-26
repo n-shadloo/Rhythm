@@ -139,6 +139,7 @@ object ForkArchive {
             var name: String? = null
             var size = 0L
             var lines = 0L
+            var lineBytes = 0
             var total = 0L
             val digest = MessageDigest.getInstance("SHA-256")
             while (true) {
@@ -154,14 +155,24 @@ object ForkArchive {
                         require(name !in entries)
                         size = 0
                         lines = 0
+                        lineBytes = 0
                     }
                     DATA -> {
                         total += data.size
                         require(total <= MAX_BYTES)
                         size += data.size
                         digest.update(data)
-                        lines += data.count { it == 10.toByte() }
-                        accept(requireNotNull(name), data)
+                        val store = requireNotNull(name)
+                        if (store.startsWith("room/") || store.startsWith("prefs/")) {
+                            for (byte in data) {
+                                if (byte == 10.toByte()) {
+                                    require(lineBytes > 0)
+                                    lines++
+                                    lineBytes = 0
+                                } else require(++lineBytes <= 16 * 1024 * 1024)
+                            }
+                        }
+                        accept(store, data)
                     }
                     END -> {
                         require(name != null && data.size == 48)
@@ -171,7 +182,7 @@ object ForkArchive {
                         val hash = digest.digest()
                         require(hash.contentEquals(data.copyOfRange(16, 48)))
                         when {
-                            name.startsWith("room/") || name.startsWith("prefs/") -> require(count == lines)
+                            name.startsWith("room/") || name.startsWith("prefs/") -> require(count == lines && lineBytes == 0)
                             name.startsWith("${SnapshotStores.EVIDENCE}/") -> {
                                 require(name == "${SnapshotStores.EVIDENCE}/${hash.hex()}.json" && count >= -1)
                             }
