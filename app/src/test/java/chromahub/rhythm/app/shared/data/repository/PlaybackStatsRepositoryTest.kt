@@ -178,4 +178,39 @@ class PlaybackStatsRepositoryTest {
         recordTestSong(repo, id = "valid_song", title = "Valid Song", durationMs = 30_000L, timestamp = 1_000_000L)
         assertEquals(listOf("valid_song"), repo.getRecentlyPlayedSongIds())
     }
+
+    @Test
+    fun durableHistoryIncludesOlderPlaysOutsideTheRecentsWindow() = runBlocking {
+        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
+        recordTestSong(repo, id = "deleted", timestamp = 10000L)
+        recordTestSong(repo, id = "current", timestamp = TimeUnit.DAYS.toMillis(100))
+        repo.flushPendingWrites()
+        val rows = org.json.JSONArray(testHistoryFile.readText())
+        assertEquals(2, rows.length())
+        assertEquals("deleted", rows.getJSONObject(0).getString("songId"))
+        assertEquals(listOf("current"), repo.getRecentlyPlayedSongIds())
+    }
+
+    @Test
+    fun pendingPlaybackDoesNotOverwritePriorRecoveryEvidence() = runBlocking {
+        testHistoryFile.writeText("[]")
+        val recovery = File(testHistoryFile.parentFile, "playback_history.json.tmp")
+        recovery.writeText("[malformed legacy evidence")
+        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
+        recordTestSong(repo, id = "new", timestamp = 10000L)
+        repo.flushPendingWrites()
+        assertEquals("[malformed legacy evidence", recovery.readText())
+    }
+
+    @Test
+    fun preservesUnrecognizedSourceFieldsBeforeAppending() = runBlocking {
+        val original = """[{"songId":"old","timestamp":1000,"durationMs":900,"future":9007199254740993}]"""
+        testHistoryFile.writeText(original)
+        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
+        recordTestSong(repo, id = "new", timestamp = 10000L)
+        repo.flushPendingWrites()
+        val raw = File(testHistoryFile.parentFile, "history_evidence").listFiles()!!.single()
+        assertEquals(original, raw.readText())
+        assertEquals(2, org.json.JSONArray(testHistoryFile.readText()).length())
+    }
 }

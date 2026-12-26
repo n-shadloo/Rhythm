@@ -8,6 +8,7 @@ package chromahub.rhythm.app.shared.data.repository
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
+import androidx.room.withTransaction
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.ListeningSpanEntity
 import chromahub.rhythm.app.features.local.data.database.entity.SongEngagementEntity
@@ -71,30 +72,29 @@ internal object PlaybackStatsRoomBridge {
 
     suspend fun backfillIfNeeded(
         context: Context,
-        eventsSnapshot: () -> List<PlaybackStatsRepository.PlaybackEvent>
+        database: RhythmDatabase,
+        eventsSnapshot: List<PlaybackStatsRepository.PlaybackEvent>
     ) {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         if (prefs.getBoolean(KEY_BACKFILL_COMPLETE, false)) return
 
-        runCatching {
-            val dao = RhythmDatabase.getInstance(appContext).listeningStatsDao()
+        database.withTransaction {
+            val dao = database.listeningStatsDao()
             if (dao.getSpanCount() == 0) {
-                val mapped = mapEventsToEntities(eventsSnapshot())
+                val mapped = mapEventsToEntities(eventsSnapshot)
                 if (mapped.spans.isNotEmpty()) {
                     mapped.spans.chunked(250).forEach { dao.insertSpans(it) }
                     mapped.engagements.chunked(250).forEach { dao.upsertEngagements(it) }
                     Log.i(TAG, "Backfilled ${mapped.spans.size} spans and ${mapped.engagements.size} engagements into Room")
                 }
             }
-            prefs.edit { putBoolean(KEY_BACKFILL_COMPLETE, true) }
-        }.onFailure {
-            Log.w(TAG, "Skipping stats backfill due to error", it)
         }
+        prefs.edit { putBoolean(KEY_BACKFILL_COMPLETE, true) }
     }
 
     suspend fun recordEvent(
-        context: Context,
+        database: RhythmDatabase,
         songId: String,
         title: String?,
         artist: String?,
@@ -104,21 +104,16 @@ internal object PlaybackStatsRoomBridge {
         endedAtMs: Long,
         durationMs: Long
     ) {
-        runCatching {
-            val dao = RhythmDatabase.getInstance(context.applicationContext).listeningStatsDao()
-            dao.recordListeningEvent(
-                songId = songId,
-                songTitle = title,
-                artist = artist,
-                album = album,
-                genre = genre,
-                startedAtMs = startedAtMs,
-                endedAtMs = endedAtMs,
-                durationMs = durationMs,
-                completed = durationMs >= 30_000L
-            )
-        }.onFailure {
-            Log.w(TAG, "Failed to mirror playback event to Room", it)
-        }
+        database.listeningStatsDao().recordListeningEvent(
+            songId = songId,
+            songTitle = title,
+            artist = artist,
+            album = album,
+            genre = genre,
+            startedAtMs = startedAtMs,
+            endedAtMs = endedAtMs,
+            durationMs = durationMs,
+            completed = durationMs >= 30_000L
+        )
     }
 }

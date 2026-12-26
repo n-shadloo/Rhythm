@@ -9,7 +9,11 @@ import android.content.Context
 import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.JsonElement
+import com.google.gson.Strictness
+import com.google.gson.stream.JsonToken
 import com.google.gson.reflect.TypeToken
+import chromahub.rhythm.app.core.domain.backup.sha256
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.util.GenreUtils
 import kotlinx.coroutines.CoroutineScope
@@ -20,8 +24,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -72,17 +79,23 @@ enum class StatsTimeRange(val displayName: String, val daysBack: Int) {
 class PlaybackStatsRepository internal constructor(
     context: Context,
     historyFileOverride: File? = null,
-    coroutineScopeOverride: CoroutineScope? = null
+    coroutineScopeOverride: CoroutineScope? = null,
+    private val mirror: RhythmDatabase? = if (historyFileOverride == null) RhythmDatabase.getInstance(context) else null
 ) {
     private val appContext = context.applicationContext
     private val gson = Gson()
     private val historyFile = historyFileOverride ?: File(appContext.filesDir, "playback_history.json")
-    private val mirrorToRoom = historyFileOverride == null
     private val memoryLock = Any()
     private val eventsType = object : TypeToken<MutableList<PlaybackEvent>>() {}.type
     
     private val ioScope = coroutineScopeOverride ?: CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private val saveChannel = Channel<List<PlaybackEvent>>(Channel.CONFLATED)
+    private val saveChannel = Channel<Unit>(Channel.CONFLATED)
+    private val writer = Mutex()
+    private val pendingMirror = ArrayDeque<PlaybackEvent>()
+    private var initialEvents: List<PlaybackEvent>? = null
+    private var preserveSource = false
+    private var dirty = false
+    private var revision = 0L
     
     @Volatile
     private var isLoaded = false
@@ -91,22 +104,56 @@ class PlaybackStatsRepository internal constructor(
     init {
         ioScope.launch {
             ensureLoadedFromDisk()
-            if (mirrorToRoom) {
-                PlaybackStatsRoomBridge.backfillIfNeeded(appContext) {
-                    synchronized(memoryLock) { inMemoryEvents.toList() }
+            saveChannel.trySend(Unit)
+            for (signal in saveChannel) {
+                try {
+                    writer.withLock { drainWrites() }
+                } catch (e: Exception) {
+                    Log.w("PlaybackStatsRepository", "Failed to persist history", e)
                 }
-            }
-            for (eventsToSave in saveChannel) {
-                writeEventsToDiskAtomic(eventsToSave)
             }
         }
     }
-    
+
+    // The signal may conflate, the events cannot. Serialize disk, backfill and
+    // mirror acknowledgements before allowing a snapshot to pin either store.
+    private suspend fun drainWrites() {
+        ensureLoadedFromDisk()
+        initialEvents?.let { initial ->
+            PlaybackStatsRoomBridge.backfillIfNeeded(appContext, checkNotNull(mirror), initial)
+            initialEvents = null
+        }
+        val (snapshot, pending, captured) = synchronized(memoryLock) {
+            if (!dirty) return
+            Triple(inMemoryEvents.toList(), pendingMirror.toList(), revision)
+        }
+        writeEventsToDiskAtomic(snapshot)
+        for (event in pending) {
+            PlaybackStatsRoomBridge.recordEvent(
+                checkNotNull(mirror), event.songId, event.songTitle, event.artistName, event.albumName,
+                event.genre, event.startMillis(), event.endMillis(), event.durationMs
+            )
+            synchronized(memoryLock) { pendingMirror.removeFirst() }
+        }
+        synchronized(memoryLock) {
+            dirty = revision != captured
+        }
+    }
+
+    internal fun hasPendingWrites() = synchronized(memoryLock) { dirty }
+
+    internal suspend fun <T> withWriterCutoff(capture: suspend () -> T): T = writer.withLock {
+        do {
+            drainWrites()
+        } while (hasPendingWrites())
+        capture()
+    }
+
     companion object {
         @Volatile
         private var instance: PlaybackStatsRepository? = null
         
-        // Keep 90 days of history
+        // The recent list has a 90-day window. Durable evidence has no age limit.
         private val MAX_HISTORY_AGE_MS = TimeUnit.DAYS.toMillis(90)
         
         // Maximum reasonable event duration (4 hours)
@@ -342,33 +389,16 @@ class PlaybackStatsRepository internal constructor(
             genre = genre
         )
         
-        val snapshot = synchronized(memoryLock) {
+        synchronized(memoryLock) {
             ensureLoadedFromDisk()
-            val cutoff = coercedTimestamp - MAX_HISTORY_AGE_MS
-            if (cutoff > 0) {
-                inMemoryEvents.removeAll { it.endMillis() < cutoff }
-            }
             inMemoryEvents += event
-            inMemoryEvents.toList()
+            if (mirror != null) pendingMirror += event
+            revision++
+            dirty = true
         }
-        saveChannel.trySend(snapshot)
-        if (mirrorToRoom) {
-            ioScope.launch {
-                PlaybackStatsRoomBridge.recordEvent(
-                    context = appContext,
-                    songId = songId,
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    genre = genre,
-                    startedAtMs = start,
-                    endedAtMs = coercedTimestamp,
-                    durationMs = coercedDuration
-                )
-            }
-        }
+        saveChannel.trySend(Unit)
     }
-    
+
     /**
      * Record playback with simple duration tracking (for simpler integration)
      */
@@ -718,9 +748,10 @@ class PlaybackStatsRepository internal constructor(
      */
     fun getRecentlyPlayedSongIds(limit: Int = 50): List<String> {
         val events = readEvents()
+        val cutoff = (events.maxOfOrNull { it.endMillis() } ?: 0L) - MAX_HISTORY_AGE_MS
         return events
             .asSequence()
-            .filter { it.songId.isNotBlank() }
+            .filter { it.songId.isNotBlank() && it.endMillis() >= cutoff }
             .sortedByDescending { it.endMillis() }
             .map { it.songId }
             .distinct()
@@ -782,24 +813,14 @@ class PlaybackStatsRepository internal constructor(
     fun clearHistory() {
         synchronized(memoryLock) {
             inMemoryEvents.clear()
+            revision++
+            dirty = true
             isLoaded = true
         }
         _statsSummary.value = null
-        ioScope.launch {
-            try {
-                if (historyFile.exists()) {
-                    historyFile.delete()
-                }
-                val tempFile = File(historyFile.parentFile, "${historyFile.name}.tmp")
-                if (tempFile.exists()) {
-                    tempFile.delete()
-                }
-            } catch (e: Exception) {
-                Log.w("PlaybackStatsRepository", "Failed to clear playback history files", e)
-            }
-        }
+        saveChannel.trySend(Unit)
     }
-    
+
     // Private helper methods
     
     private fun ensureLoadedFromDisk() {
@@ -809,6 +830,7 @@ class PlaybackStatsRepository internal constructor(
             val diskEvents = readEventsFromDisk()
             inMemoryEvents.clear()
             inMemoryEvents.addAll(diskEvents)
+            if (mirror != null) initialEvents = diskEvents
             isLoaded = true
         }
     }
@@ -845,47 +867,60 @@ class PlaybackStatsRepository internal constructor(
         if (!targetFile.exists()) {
             return mutableListOf()
         }
-        val raw = runCatching { targetFile.readText() }
-            .getOrNull()
-            ?.takeIf { it.isNotBlank() }
-            ?: return mutableListOf()
-        
-        return runCatching {
-            val element = gson.fromJson(raw, JsonElement::class.java)
-            if (element.isJsonArray) {
-                gson.fromJson<MutableList<PlaybackEvent>>(element, eventsType)
-            } else {
-                mutableListOf()
+        return try {
+            val events = mutableListOf<PlaybackEvent>()
+            gson.newJsonReader(targetFile.bufferedReader()).use { reader ->
+                reader.strictness = Strictness.STRICT
+                reader.beginArray()
+                while (reader.hasNext()) {
+                    val row = gson.fromJson<JsonElement>(reader, JsonElement::class.java)
+                    require(row.asJsonObject["songId"]?.isJsonPrimitive == true)
+                    val event = gson.fromJson(row, PlaybackEvent::class.java)
+                    if (targetFile == historyFile && !preserveSource && gson.toJsonTree(event) != row) {
+                        preserveSource = true
+                    }
+                    events += event
+                }
+                reader.endArray()
+                require(reader.peek() == JsonToken.END_DOCUMENT)
             }
-        }.getOrElse { mutableListOf() }
+            events
+        } catch (_: Exception) {
+            preserveSource = targetFile == historyFile
+            mutableListOf()
+        }
     }
-    
+
     private fun writeEventsToDiskAtomic(events: List<PlaybackEvent>) {
-        try {
-            val parent = historyFile.parentFile ?: return
-            if (!parent.exists()) {
-                parent.mkdirs()
+        val parent = requireNotNull(historyFile.parentFile)
+        check(parent.isDirectory || parent.mkdirs())
+        // Never reuse a legacy .tmp fallback as scratch or silently rewrite
+        // malformed/extended source records through the typed event model.
+        val temp = File(parent, "${historyFile.name}.writing")
+        temp.bufferedWriter().use { gson.toJson(events, eventsType, it) }
+        if (preserveSource) {
+            val evidence = File(parent, "history_evidence")
+            check(evidence.isDirectory || evidence.mkdirs())
+            val copy = File(parent, "${historyFile.name}.copy")
+            historyFile.copyTo(copy, overwrite = true)
+            val digest = historyFile.sha256()
+            check(copy.sha256() == digest)
+            val original = File(evidence, "$digest.json")
+            if (original.exists()) {
+                check(original.sha256() == digest)
+                copy.delete()
+            } else {
+                Files.move(copy.toPath(), original.toPath())
             }
-            val tempFile = File(parent, "${historyFile.name}.tmp")
-            tempFile.writeText(gson.toJson(events))
-            if (!tempFile.renameTo(historyFile)) {
-                tempFile.copyTo(historyFile, overwrite = true)
-                tempFile.delete()
-            }
-        } catch (e: Exception) {
-            Log.w("PlaybackStatsRepository", "Failed to persist playback history events", e)
+            preserveSource = false
         }
+        check(temp.renameTo(historyFile)) { "Could not commit history" }
     }
-    
-    suspend fun flushPendingWrites() {
-        val snapshot = synchronized(memoryLock) {
-            inMemoryEvents.toList()
-        }
-        withContext(Dispatchers.IO) {
-            writeEventsToDiskAtomic(snapshot)
-        }
+
+    suspend fun flushPendingWrites() = withContext(Dispatchers.IO) {
+        writer.withLock { drainWrites() }
     }
-    
+
     private fun mergeSongEvents(events: List<PlaybackEvent>): List<PlaybackSegment> {
         if (events.isEmpty()) return emptyList()
         
