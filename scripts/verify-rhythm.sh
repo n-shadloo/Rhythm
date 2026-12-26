@@ -19,6 +19,8 @@ rm -f app/build/test-results/test{Fdroid,Github}DebugUnitTest/TEST-*.xml \
     native-audio/build/test-results/testDebugUnitTest/TEST-*.xml \
     app/build/reports/lint-results-{fdroid,github}Debug.xml native-audio/build/reports/lint-results-debug.xml
 
+scripts/with-test-signing.sh --max-workers=4 :app:validateSigningFdroidRelease :app:validateSigningGithubRelease "${options[@]}"
+
 ./gradlew --max-workers=4 lint :app:test :native-audio:test \
     :app:assembleFdroidDebug :app:assembleGithubDebug \
     :app:assembleFdroidDebugAndroidTest :app:assembleGithubDebugAndroidTest \

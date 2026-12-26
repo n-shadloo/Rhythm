@@ -1,6 +1,10 @@
 // SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import org.gradle.api.configuration.BuildFeatures
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.cert.X509Certificate
 import java.util.Properties
 import com.android.build.api.variant.FilterConfiguration
 
@@ -25,6 +29,10 @@ ksp {
     arg("room.generateKotlin", "true")
 }
 
+interface SigningBuildFeatures {
+    @get:Inject val features: BuildFeatures
+}
+
 android {
     namespace = "chromahub.rhythm.app"
     compileSdk {
@@ -34,7 +42,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "chromahub.rhythm.app"
+        applicationId = "app.nima.rhythm"
         minSdk = 26
         targetSdk = 37
         
@@ -68,7 +76,6 @@ android {
     productFlavors {
         create("fdroid") {
             dimension = "distribution"
-            applicationId = "chromahub.rhythm.app"
             
             // F-Droid build: Enable all features (FOSS ethos)
             buildConfigField("boolean", "ENABLE_YOUTUBE_MUSIC", "true")
@@ -85,7 +92,6 @@ android {
         
         create("github") {
             dimension = "distribution"
-            applicationId = "chromahub.rhythm.app"
             
             // GitHub releases: Enable all features (same as F-Droid)
             buildConfigField("boolean", "ENABLE_YOUTUBE_MUSIC", "true")
@@ -101,19 +107,49 @@ android {
         }
     }
 
-    val signingProperties = getProperties(".config/keystore.properties")
-    val releaseSigning = if (signingProperties != null) {
-        signingConfigs.create("release") {
-            keyAlias = signingProperties.property("key_alias")
-            keyPassword = signingProperties.property("key_password")
-            storePassword = signingProperties.property("store_password")
-            storeFile = rootProject.file(signingProperties.property("store_file"))
-        }
-    } else {
-        signingConfigs.getByName("debug")
+    // Always configure signing. AGP otherwise emits an unsigned release when inputs are absent.
+    val testSigning = providers.environmentVariable("RHYTHM_TEST_SIGNING_PROPERTIES").orNull
+    val signingPath = testSigning ?: if (System.getenv("CI") == null && System.getenv("GITHUB_ACTIONS") == null) {
+        providers.environmentVariable("RHYTHM_SIGNING_PROPERTIES").orNull
+    } else null
+    val releaseKeys = signingPath?.let { path ->
+        runCatching {
+            require(!objects.newInstance<SigningBuildFeatures>().features.configurationCache.requested.getOrElse(false))
+            fun externalFile(value: String): File {
+                val file = File(value)
+                require(file.isAbsolute && !file.canonicalFile.toPath().startsWith(rootDir.canonicalFile.toPath()))
+                return file.canonicalFile
+            }
+            val props = Properties()
+            externalFile(path).inputStream().use { props.load(it) }
+            fun field(name: String) = props.getProperty(name).also { require(!it.isNullOrBlank()) }
+            val store = externalFile(field("store_file"))
+            val alias = field("key_alias")
+            val keys = KeyStore.getInstance(store, field("store_password").toCharArray())
+            require(keys.getKey(alias, field("key_password").toCharArray()) is java.security.PrivateKey)
+            val cert = keys.getCertificate(alias) as X509Certificate
+            val subject = cert.subjectX500Principal.name
+            require(!alias.equals("androiddebugkey", true) && !subject.contains("CN=Android Debug", true))
+            require((subject == "CN=Rhythm Test") == (testSigning != null))
+            val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
+            require(digest.toHexString().equals(field("certificate_sha256").replace(":", ""), true))
+            props
+        }.getOrNull()
     }
-
-    defaultConfig {
+    val releaseSigning = signingConfigs.create("release") {
+        storeFile = releaseKeys?.getProperty("store_file")?.let(::File) ?: file("missing-release-key")
+        storePassword = releaseKeys?.getProperty("store_password") ?: ""
+        keyAlias = releaseKeys?.getProperty("key_alias") ?: ""
+        keyPassword = releaseKeys?.getProperty("key_password") ?: ""
+    }
+    if (releaseKeys == null || providers.gradlePropertiesPrefixedBy("android.injected.signing.").get().isNotEmpty()) {
+        tasks.configureEach {
+            if (name.startsWith("validateSigning") && name.endsWith("Release")) {
+                doFirst {
+                    throw GradleException("Release signing requires valid external Rhythm credentials and --no-configuration-cache")
+                }
+            }
+        }
     }
 
     buildTypes {
@@ -138,13 +174,13 @@ android {
         debug {
             applicationIdSuffix = ".debug"
             versionNameSuffix = "-debug"
-            signingConfig = releaseSigning
         }
         // Required by the macrobenchmark module for baseline profile generation.
         // Mirrors release (fully minified + signed) so the profile reflects production.
         create("benchmark") {
             initWith(buildTypes.getByName("release"))
-            signingConfig = releaseSigning
+            applicationIdSuffix = ".benchmark"
+            signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += listOf("release")
             isDebuggable = false
         }
@@ -366,15 +402,3 @@ dependencies {
 composeCompiler {
     includeComposeMappingFile.set(false)
 }
-
-fun getProperties(fileName: String): Properties? {
-    val file = rootProject.file(fileName)
-    return if (file.exists()) {
-        Properties().also { properties ->
-            file.inputStream().use { properties.load(it) }
-        }
-    } else null
-}
-
-fun Properties.property(key: String) =
-    this.getProperty(key) ?: "$key missing"
