@@ -3937,6 +3937,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         fetchArtists: Boolean = true,
         fetchAlbumsAndSongs: Boolean = true
     ) = withContext(Dispatchers.IO) {
+        if (!appSettings.integrationsEnabled.value) return@withContext
         val context = getApplication<Application>()
         if (chromahub.rhythm.app.core.utils.NetworkUtils.isBackgroundDataRestricted(context)) {
             Log.d(TAG, "Network is metered or background data restricted, aborting internet artwork fetch")

@@ -134,6 +134,7 @@ internal class SnapshotCapture(
             add("excluded", JsonArray().apply {
                 add("credentials_and_sessions")
                 add("readiness_and_runtime_authority")
+                add("installation_setup_runs_and_local_work")
                 add("external_media_and_streaming_downloads")
                 add("prior_exports_and_rollback_copies")
                 add("derived_streaming_catalog_and_fetch_checkpoints")

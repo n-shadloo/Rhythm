@@ -2,8 +2,6 @@ package chromahub.rhythm.app.core.domain.backup
 
 import android.content.Context
 import android.net.Uri
-import androidx.room.Room
-import androidx.room.RoomDatabase
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.shared.data.model.AppSettings.BackupRestoreSections
 import com.google.gson.JsonArray
@@ -26,9 +24,7 @@ internal class RestoreSession(
     private val boundary: (String) -> Unit = {}
 ) : Closeable {
     private val directory = directory(context)
-    private val catalog = Room.databaseBuilder(context, RestoreCatalog::class.java,
-        directory.resolve("selection.db").absolutePath)
-        .setJournalMode(RoomDatabase.JournalMode.TRUNCATE).build()
+    internal val catalog = RestoreCatalog.open(context, directory)
     private val selection = catalog.selection()
 
     override fun close() = catalog.close()
@@ -84,6 +80,7 @@ internal class RestoreSession(
     }
 
     suspend fun restore(input: InputStream, password: String) = lock.withLock {
+        check(catalog.setup().run() == null)
         val scope = fresh()
         commit(state().copy(pending = scope.root.name, checkpoint = "copying"))
         val source = scope.root.resolve("source")
@@ -206,12 +203,23 @@ internal class RestoreSession(
                 live.file.delete()
             }
         }
-        commit(current.copy(active = null, pending = null, checkpoint = "original"))
+        val next = current.copy(active = null, pending = null, checkpoint = "original")
+        catalog.runInTransaction {
+            check(catalog.setup().run()?.published == null)
+            catalog.setup().clearJobs()
+            catalog.setup().reset()
+            selection.write(next)
+        }
+        check(state() == next)
+        boundary(next.checkpoint)
     }
 
     companion object {
         private val lock = Mutex()
-        fun directory(context: Context) = context.noBackupFilesDir.resolve("restore-v1")
+        fun directory(context: Context) = context.noBackupFilesDir.resolve(
+            if (context.applicationContext is chromahub.rhythm.app.RhythmApplication &&
+                chromahub.rhythm.app.RhythmApplication.installed) "review-v1" else "restore-v1"
+        )
     }
 }
 

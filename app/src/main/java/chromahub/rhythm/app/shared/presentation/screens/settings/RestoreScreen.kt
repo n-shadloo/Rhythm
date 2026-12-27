@@ -67,12 +67,12 @@ internal fun RestoreDialog(model: MusicViewModel, dismiss: () -> Unit) {
     )
 }
 
-private suspend fun RestoreSession.summary(context: Context): Pair<String, Boolean> {
+internal suspend fun RestoreSession.summary(context: Context, selectedMessage: Int = R.string.restore_selected): Pair<String, Boolean> {
     val state = state()
     val message = when (state.checkpoint) {
         "legacy" -> R.string.restore_legacy
         "overlap" -> R.string.restore_overlap
-        "active" -> R.string.restore_selected
+        "active" -> selectedMessage
         "original" -> R.string.restore_choose
         else -> R.string.restore_interrupted
     }

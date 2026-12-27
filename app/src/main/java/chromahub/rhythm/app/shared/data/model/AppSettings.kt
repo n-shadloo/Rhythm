@@ -119,7 +119,7 @@ enum class LyricsApiPriority(val displayName: String) {
 /**
  * Singleton class to manage all app settings using SharedPreferences
  */
-class AppSettings private constructor(context: Context) {
+class AppSettings internal constructor(context: Context, setup: Boolean = false) {
     companion object {
         private const val PREFS_NAME = "rhythm_preferences"
         
@@ -2405,8 +2405,8 @@ class AppSettings private constructor(context: Context) {
         migrateLegacyArtworkPreferenceIfNeeded()
         normalizeArtworkPreferenceStateIfNeeded()
 
-        // Defer non-critical WorkManager scheduling to background thread
-        Thread {
+        // Only the live settings singleton schedules recurring work.
+        if (!setup) Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             if (prefs.getBoolean(KEY_AUTO_BACKUP_ENABLED, false)) {
                 scheduleAutoBackup()

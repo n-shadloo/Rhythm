@@ -558,9 +558,12 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         const val UPDATE_CURRENT_ITEM_METADATA = QueueTimelinePolicy.CMD_UPDATE_CURRENT_ITEM_METADATA
     }
 
+    // A bound service created during setup never gains a player mid-lifecycle.
+    private val setupBlocked = RhythmApplication.recovering
+
     override fun onCreate() {
         super.onCreate()
-        if (RhythmApplication.recovering) return
+        if (setupBlocked) return
         instanceForWidgetAndLyricsOnly = this
         Log.d(TAG, "Service created")
 
@@ -2267,7 +2270,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private val SERVICE_SKIP_DEBOUNCE_MS = 400L
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (RhythmApplication.recovering) {
+        if (setupBlocked) {
             // A foreground start still needs acknowledgement before we stop.
             createNotificationChannel()
             startForegroundWithNotification(
@@ -2832,7 +2835,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     override fun onDestroy() {
-        if (RhythmApplication.recovering) return super.onDestroy()
+        if (setupBlocked) return super.onDestroy()
         instanceForWidgetAndLyricsOnly = null
         Log.d(TAG, "Service being destroyed")
 
@@ -2940,7 +2943,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         super.onDestroy()
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = mediaSession
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = if (setupBlocked) null else mediaSession
     
     @OptIn(UnstableApi::class)
     override fun onUpdateNotification(session: MediaSession, startInForegroundRequired: Boolean) {
@@ -4760,7 +4763,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
      * Implements the "stop playback on app close" setting.
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        if (RhythmApplication.recovering) return
+        if (setupBlocked) return
         val shouldStopPlayback = appSettings.stopPlaybackOnAppClose.value
         
         Log.d(TAG, "onTaskRemoved called - stopPlaybackOnAppClose: $shouldStopPlayback")
