@@ -4,6 +4,7 @@
  */
 
 package chromahub.rhythm.app.shared.presentation.components.bottomsheets
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.SheetAdaptiveType
 
 
@@ -17,7 +18,6 @@ import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
-import android.provider.MediaStore
 import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.widthIn
@@ -141,59 +141,6 @@ data class ExtendedSongInfo(
     val qualityCategory: String = "Unknown"
 )
 
-private fun resolveSongInfoArtworkUri(context: android.content.Context, song: Song): Uri? {
-    val currentArtworkUri = song.artworkUri
-
-    if (currentArtworkUri != null &&
-        !isMediaStoreAlbumArtworkUri(currentArtworkUri) &&
-        isUsableArtworkUri(currentArtworkUri)
-    ) {
-        return currentArtworkUri
-    }
-
-    val cachedLossless = MediaUtils.getCachedEmbeddedAlbumArtUri(
-        cacheDir = context.cacheDir,
-        songUri = song.uri,
-        lossless = true
-    )
-    if (cachedLossless != null) {
-        return cachedLossless
-    }
-
-    val cachedLossy = MediaUtils.getCachedEmbeddedAlbumArtUri(
-        cacheDir = context.cacheDir,
-        songUri = song.uri,
-        lossless = false
-    )
-    if (cachedLossy != null) {
-        return cachedLossy
-    }
-
-    val extractedEmbedded = MediaUtils.extractEmbeddedAlbumArt(
-        context = context,
-        songUri = song.uri,
-        cacheDir = context.cacheDir,
-        lossless = false
-    )
-    if (extractedEmbedded != null) {
-        return extractedEmbedded
-    }
-
-    return currentArtworkUri
-}
-
-private fun isMediaStoreAlbumArtworkUri(uri: Uri): Boolean {
-    val value = uri.toString().lowercase()
-    return value.startsWith("content://media/") && value.contains("/audio/albumart")
-}
-
-private fun isUsableArtworkUri(uri: Uri): Boolean {
-    return when (uri.scheme) {
-        "file", null -> uri.path?.let { File(it).exists() } == true
-        else -> true
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun SongInfoBottomSheet(
@@ -254,41 +201,11 @@ fun SongInfoBottomSheet(
     
     val isWhitelisted = song?.let { whitelistedSongs.contains(it.id) } ?: false
     
-    val initialFolderPath = remember(song?.id, song?.path, song?.uri) {
-        song?.path?.takeIf { it.isNotBlank() }?.let { File(it).parent }
-            ?: if (song?.uri?.scheme == "file") song.uri.path?.let { File(it).parent } else null
-    }
-    var folderPath by remember(song?.id) { mutableStateOf(initialFolderPath) }
-
+    var folderPath by remember(song?.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(song?.id, song?.uri, song?.path) {
-        val pathFromSong = song?.path?.takeIf { it.isNotBlank() }?.let { File(it).parent }
-            ?: if (song?.uri?.scheme == "file") song.uri.path?.let { File(it).parent } else null
-        if (pathFromSong != null) {
-            folderPath = pathFromSong
-        } else if (song != null && song.uri.scheme == "content") {
-            folderPath = withContext(Dispatchers.IO) {
-                try {
-                    val projection = arrayOf(MediaStore.Audio.Media.DATA)
-                    context.contentResolver.query(song.uri, projection, null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val dataIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                            if (dataIndex != -1) {
-                                val filePath = cursor.getString(dataIndex)
-                                if (!filePath.isNullOrBlank()) {
-                                    File(filePath).parent
-                                } else null
-                            } else null
-                        } else null
-                    }
-                } catch (e: Exception) {
-                    null
-                }
-            }
-        } else {
-            folderPath = null
-        }
+        folderPath = song?.let { CurrentAsset(context).resolve(it.id)?.path }?.let { File(it).parent }
     }
-    
+
     val isInBlacklistedFolder = folderPath?.let { currentPath ->
         StoragePathUtils.isPathInFolders(currentPath, blacklistedFolders)
     } ?: false
@@ -309,14 +226,16 @@ fun SongInfoBottomSheet(
 
     LaunchedEffect(displaySong.id, displaySong.uri, displaySong.artworkUri) {
         displayArtworkUri = withContext(Dispatchers.IO) {
-            resolveSongInfoArtworkUri(context, displaySong)
+            MediaUtils.previewArtwork(context, displaySong)
         }
     }
 
     LaunchedEffect(song.id) {
         isLoadingMetadata = true
         extendedInfo = withContext(Dispatchers.IO) {
-            MediaUtils.getExtendedSongInfo(context, song)
+            val current = if (song.uri.scheme in setOf("http", "https", "streaming") ||
+                song.id.startsWith("external_")) song else CurrentAsset(context).resolve(song.id)
+            current?.let { MediaUtils.getExtendedSongInfo(context, it) }
         }
         isLoadingMetadata = false
     }
@@ -1528,7 +1447,7 @@ private fun EditSongSheet(
 
     LaunchedEffect(song.id, song.artworkUri, song.uri) {
         resolvedSongArtworkUri = withContext(Dispatchers.IO) {
-            resolveSongInfoArtworkUri(context, song)
+            MediaUtils.previewArtwork(context, song)
         }
     }
     

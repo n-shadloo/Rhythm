@@ -32,6 +32,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.R
+import chromahub.rhythm.app.shared.presentation.screens.HistoryReview
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
@@ -99,6 +100,8 @@ internal fun RestoreScreen() {
     val password = remember { TextFieldState() }
     var message by remember { mutableStateOf("") }
     var ready by remember { mutableStateOf(false) }
+    var legacy by remember { mutableStateOf(false) }
+    var reviewing by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     fun run(exit: Boolean = false, operation: suspend RestoreSession.() -> Unit) {
@@ -109,7 +112,7 @@ internal fun RestoreScreen() {
                 val result = withContext(Dispatchers.IO) {
                     RestoreSession(context, RhythmDatabase.getInstance(context)).use {
                         it.operation()
-                        if (exit) null else it.summary(context)
+                        if (exit) null else it.summary(context) to (it.state().checkpoint == "legacy")
                     }
                 }
                 if (result == null) {
@@ -117,8 +120,9 @@ internal fun RestoreScreen() {
                     check(directory.renameTo(directory.resolveSibling("previous-${UUID.randomUUID()}")))
                     exitProcess(0)
                 }
-                message = result.first
-                ready = result.second
+                message = result.first.first
+                ready = result.first.second
+                legacy = result.second
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -154,6 +158,13 @@ internal fun RestoreScreen() {
                     label = { Text(stringResource(R.string.backup_passphrase_label)) })
                 Button(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) {
                     Text(stringResource(R.string.settings_restore_file))
+                }
+                if (legacy && !busy) {
+                    TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.history_review)) }
+                    if (reviewing) HistoryReview(
+                        load = { RestoreSession(context, RhythmDatabase.getInstance(context)).use { it.legacyHistory() } },
+                        dismiss = { reviewing = false }
+                    )
                 }
                 if (ready) {
                     Button(enabled = !busy && password.text.isNotBlank(), onClick = {

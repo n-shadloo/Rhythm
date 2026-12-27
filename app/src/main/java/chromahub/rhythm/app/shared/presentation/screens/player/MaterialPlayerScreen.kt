@@ -1795,7 +1795,7 @@ private fun MaterialPlayerMetadataAndDeviceModals(
             isStreamingMode = isStreamingMode,
             onDismiss = { uiState.showLyricsEditorDialog = false },
             onSave = { editedLyrics, timeOffset, format ->
-                musicViewModel.saveEditedLyrics(editedLyrics, timeOffset, format)
+                song?.let { musicViewModel.saveEditedLyrics(it.id, editedLyrics, timeOffset, format) }
             },
             onRefresh = {
                 musicViewModel.clearLyricsCacheAndRefetch()

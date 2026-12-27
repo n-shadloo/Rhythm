@@ -1,0 +1,209 @@
+package chromahub.rhythm.app.core.domain.scan
+
+import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
+import androidx.room.withTransaction
+import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
+import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
+import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
+import chromahub.rhythm.app.core.domain.backup.indexArtists
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
+import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
+import chromahub.rhythm.app.features.local.data.database.entity.Recording
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
+import chromahub.rhythm.app.features.local.data.database.entity.VolumeInventory
+import chromahub.rhythm.app.shared.data.model.AppSettings
+import chromahub.rhythm.app.shared.data.model.MediaScanMode
+import chromahub.rhythm.app.util.StoragePathUtils
+import java.util.UUID
+
+internal data class Candidate(val song: SongEntity, val asset: AssetEvidence)
+
+/** Require a second, independent continuity signal in the same installation and volume. */
+private fun AssetEvidence.continues(old: AssetEvidence): Boolean {
+    if (installation != old.installation || volume != old.volume || sha256 != old.sha256 ||
+        size != old.size || sha256.isBlank()) return false
+    val sameRow = namespace == old.namespace && epoch == old.epoch && alias == old.alias &&
+        generationAdded != null && generationAdded > 0 && generationAdded == old.generationAdded
+    return sameRow || (path != null && path == old.path) || (fileKey != null && fileKey == old.fileKey)
+}
+
+internal data class CatalogResult(val songs: List<SongEntity>, val report: ScanReport)
+
+internal suspend fun RhythmDatabase.publishInventory(
+    settings: AppSettings,
+    previous: Map<String, SongEntity>,
+    report: ScanReport,
+    candidates: List<Candidate>,
+    setup: Boolean,
+    generation: String
+): CatalogResult = withTransaction {
+    check(report.complete)
+    val dao = recordingDao()
+    check(songDao().storedSongs().associateBy { it.id } == previous) { "Catalog changed during inventory" }
+    val records = dao.recordings().associateBy { it.song.id }
+    val latest = dao.latest().associateBy { it.recordingId }
+    val byHash = latest.values.filter { records.getValue(it.recordingId).status != "deleted" }
+        .groupBy { it.asset.sha256 }
+    val matches = candidates.associateWith { candidate ->
+        byHash[candidate.asset.sha256].orEmpty().filter { candidate.asset.continues(it.asset) }
+    }
+    val claims = matches.values.flatten().groupingBy { it.recordingId }.eachCount()
+    val physicalClaims = candidates.mapNotNull { candidate ->
+        candidate.asset.fileKey?.let { candidate.asset.volume to it }
+    }.groupingBy { it }.eachCount()
+    // An in-place rewrite can leave DATE_ADDED from the previous contents.
+    val priorDates = latest.values.mapTo(hashSetOf()) {
+        Triple(it.asset.installation, it.asset.locator, it.asset.rawAdded)
+    }
+    val visible = mutableListOf<SongEntity>()
+    val additions = mutableListOf<Recording>()
+    val updates = mutableListOf<Recording>()
+    val bindings = mutableListOf<AssetBinding>()
+    val close = mutableSetOf<String>()
+    val unresolved = mutableSetOf<String>()
+    val conflicts = mutableSetOf<String>()
+    val seen = mutableSetOf<String>()
+    val excluded = report.observations.filterNot { it.eligible }.mapTo(hashSetOf()) { it.locator }
+    val filter = report.scope
+    val now = System.currentTimeMillis()
+    for ((candidate, possible) in matches) {
+        val (fresh, asset) = candidate
+        val binding = possible.singleOrNull()
+        val duplicateFile = asset.fileKey != null && physicalClaims[asset.volume to asset.fileKey] != 1
+        if (duplicateFile || (possible.isNotEmpty() && (binding == null || claims[binding.recordingId] != 1))) {
+            conflicts.addAll(possible.map { it.recordingId })
+            unresolved.add(asset.locator)
+            continue
+        }
+        val old = binding?.let { records.getValue(it.recordingId) }
+        val id = old?.song?.id ?: "local_${UUID.randomUUID()}"
+        if (id in filter.excludedSongs || (filter.mode == MediaScanMode.WHITELIST &&
+                id !in filter.includedSongs && !StoragePathUtils.isPathInFolders(asset.path, filter.includedFolders))) {
+            excluded.add(asset.locator)
+            continue
+        }
+        check(seen.add(id))
+        val last = previous[id] ?: old?.song
+        val reusedDate = Triple(asset.installation, asset.locator, asset.rawAdded) in priorDates
+        val art = fresh.artworkUri?.let { uri ->
+            if (uri.contains(".albumart/song/")) RhythmAlbumArtProvider.buildSongUri(
+                id, fresh.path, fresh.albumId, android.net.Uri.parse(fresh.uri),
+                settings.isLosslessArtworkActive.value
+            ).toString() else uri
+        }
+        val song = last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
+            dateAdded = old?.originalMs ?: 0L, albumId = fresh.albumId,
+            artworkUri = last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") }
+                ?: art)
+            ?: fresh.copy(id = id, artworkUri = art, dateAdded = if (reusedDate) 0L else fresh.dateAdded)
+        visible.add(song)
+        if (old == null) {
+            val added = song.dateAdded.takeIf { it > 0 }
+            additions.add(Recording(song, asset.rawAdded, added,
+                if (added != null) "mediastore_seconds" else "unknown", "active", 1, 1))
+        } else if (old.song != song || old.status != "active" || binding.asset != asset) {
+            updates.add(old.copy(song = song, status = "active", revision = old.revision + 1,
+                metadataRevision = old.metadataRevision + if (last != old.song) 1 else 0))
+        }
+        if (binding?.active != true || binding.asset != asset) {
+            if (binding?.active == true) close.add(id)
+            bindings.add(AssetBinding(id, (binding?.version ?: 0) + 1, asset, now, null, true))
+        }
+    }
+
+    for ((id, old) in records) {
+        if (id in seen || old.status == "deleted") continue
+        val binding = latest[id]
+        val state = when {
+            binding == null || id in conflicts -> "unresolved"
+            binding.asset.locator in excluded -> "excluded"
+            else -> "missing"
+        }
+        val last = previous[id] ?: old.song
+        if (binding?.active == true) close.add(id)
+        if (state != old.status || old.song != last) {
+            updates.add(old.copy(song = last, status = state, revision = old.revision + 1,
+                metadataRevision = old.metadataRevision + if (last != old.song) 1 else 0))
+        }
+    }
+    val local = previous.filterKeys { it in records }
+    if (setup) check(unresolved.isEmpty() && seen.containsAll(local.keys)) { "Unverified setup binding" }
+    check(updates.none { workDao().owner(it.song.id) != null }) { "Recording still reserved" }
+    close.forEach { dao.close(it, now) }
+    dao.insert(additions)
+    dao.update(updates)
+    dao.bind(bindings)
+    // Commit enrollment with publication. No gap between a visible change
+    // and a recoverable worker request, even if scheduling is interrupted.
+    val changed = (additions + updates).associateBy { it.song.id }
+    val targets = if (setup) dao.latest().filter { it.active == true } else bindings
+    for (binding in targets) {
+        val key = binding.recordingId
+        val record = changed[key] ?: records.getValue(key)
+        val source = binding.asset.installation
+        val id = "inventory/$source/$generation/$key/${binding.version}/${record.revision}"
+        RecordingJournal(this, source).enqueue(RecordingWork(id, "inventory", source, generation),
+            listOf(WorkSubject(id, key, record.revision, record.metadataRevision, binding.version)),
+            listOf(WorkEffect(id, "audio", binding.asset.sha256)))
+    }
+    val diff = LocalLibraryChangeTracker.computeIncrementalDiff(local, visible)
+    songDao().deleteByIds(diff.removedIds)
+    songDao().upsertAll(diff.toUpsert)
+    if (diff.hasChanges || updates.any { it.status == "active" }) indexArtists(this, settings, visible)
+    val observations = report.observations.map {
+        if (it.locator in excluded) it.copy(eligible = false) else it
+    }
+    val rows = observations.groupBy { it.volume }
+    dao.publish(report.volumes.map {
+        val volume = rows[it.volume].orEmpty()
+        VolumeInventory(it.volume, it.epoch, it.generation, volume.count { row -> row.source == "media" },
+            volume.count { row -> row.eligible }, now)
+    })
+    CatalogResult(visible, report.copy(observations = observations, unresolved = unresolved,
+        catalogRevision = dao.revision()))
+}
+
+/** Only a scan can insert, remove or rebind a song. Other writers must edit the version they read. */
+internal suspend fun RhythmDatabase.editCatalog(
+    settings: AppSettings,
+    expectedRevision: Long,
+    changes: List<SongEntity>
+): Boolean = withTransaction {
+    val dao = recordingDao()
+    if (changes.any { workDao().owner(it.id) != null }) return@withTransaction false
+    if (dao.revision() != expectedRevision) return@withTransaction false
+    val current = changes.map { it.id }.chunked(450).flatMap { dao.active(it) }.associateBy { it.song.id }
+    val updated = changes.map { next ->
+        val old = current[next.id] ?: return@withTransaction false
+        if (old.song.uri != next.uri || old.song.path != next.path ||
+            old.song.dateModified != next.dateModified || old.song.dateAdded != next.dateAdded) {
+            return@withTransaction false
+        }
+        old.copy(song = next, revision = old.revision + 1, metadataRevision = old.metadataRevision + 1)
+    }
+    dao.update(updated)
+    songDao().upsertAll(changes)
+    val artistsChanged = changes.any {
+        val before = current.getValue(it.id).song
+        before.artist != it.artist || before.albumArtist != it.albumArtist || before.album != it.album
+    }
+    if (artistsChanged) indexArtists(this, settings, songDao().getAllSongs())
+    true
+}
+
+/** Only a confirmed device deletion can retire the binding and its live memberships. */
+internal suspend fun RhythmDatabase.retireDeletedAsset(
+    settings: AppSettings, id: String, locator: String, version: Long
+): Boolean = withTransaction {
+    val dao = recordingDao()
+    if (workDao().owner(id) != null) return@withTransaction false
+    val record = dao.active(listOf(id)).singleOrNull() ?: return@withTransaction false
+    if (record.song.uri != locator || dao.binding(id)?.version != version) return@withTransaction false
+    dao.close(id, System.currentTimeMillis())
+    dao.update(listOf(record.copy(status = "deleted", revision = record.revision + 1)))
+    songDao().deleteByIds(listOf(id))
+    playlistDao().deleteSongFromAllPlaylists(id)
+    indexArtists(this, settings, songDao().getAllSongs())
+    true
+}

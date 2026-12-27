@@ -11,8 +11,12 @@ import chromahub.rhythm.app.core.domain.backup.BackupInspection
 import chromahub.rhythm.app.core.domain.backup.BackupRestoreManager
 import chromahub.rhythm.app.core.domain.backup.ForkArchive
 import chromahub.rhythm.app.core.domain.backup.RoomEvidence
+import chromahub.rhythm.app.core.domain.backup.SnapshotStores
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
+import chromahub.rhythm.app.shared.data.repository.HistoryTotal
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import chromahub.rhythm.app.core.domain.backup.checkHistory
 import chromahub.rhythm.app.shared.presentation.screens.settings.inspectDocument
 import com.google.gson.JsonObject
 import kotlinx.coroutines.CoroutineScope
@@ -99,6 +103,132 @@ class SnapshotAndroidTest {
             block(target, db)
         } finally {
             db.close()
+        }
+    }
+
+    @Test fun interruptedLongHistoryRebuildsDailyFromOriginalRows() = runBlocking {
+        fixture { db ->
+            val sql = db.openHelper.writableDatabase
+            val original = (1..5001).joinToString(",", "[", "]") { n ->
+                """{"songId":"deleted","timestamp":${1609459200000L + n * 3600000L},"durationMs":4000}"""
+            }
+            val historyFile = context.filesDir.resolve("playback_history.json")
+            historyFile.writeText(original)
+            val index = HistoryIndex(db)
+            suspend fun freeze() = index.freeze(context, 1700000000000L, "UTC")
+            sql.execSQL("""CREATE TRIGGER interrupt_index BEFORE INSERT ON personal_intervals
+                WHEN new.token='json/501' BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+            assertTrue(runCatching { freeze() }.isFailure)
+            assertTrue(db.historyDao().batches().isEmpty())
+            assertTrue(db.historyDao().rows("library").isEmpty())
+            sql.execSQL("DROP TRIGGER interrupt_index")
+            freeze()
+            historyFile.writeText("[]")
+            freeze()
+            val result = index.reports().single()
+            assertEquals(5001, result.occurrences.size)
+            assertEquals(5001, result.unresolved)
+            assertEquals(HistoryTotal(5001, 20004000), result.baseline)
+            assertTrue(result.daily().size > 90)
+            assertEquals(result.baseline.ms, result.daily("deleted").values.sumOf { it.ms })
+            assertEquals(0, db.listeningStatsDao().getSpanCount())
+            assertEquals("[]", historyFile.readText())
+            sql.execSQL("UPDATE personal_intervals SET declaredMs=10 WHERE token='json/5000'")
+            assertTrue(runCatching { index.reports() }.isFailure)
+            val rebuilt = chromahub.rhythm.app.shared.data.repository.compareHistory(
+                result.batch, db.historyDao().rows("library"))
+            assertEquals(result.intervals, rebuilt.intervals)
+            assertEquals(result.daily(), rebuilt.daily())
+        }
+    }
+
+    @Test fun unknownTimeDoesNotCreateAnEpochSpan() = runBlocking {
+        fixture { db ->
+            context.filesDir.resolve("playback_history.json").writeText(
+                """[{"songId":"gone","timestamp":null,"durationMs":4000}]""")
+            checkHistory(context, db)
+            assertEquals(0, db.listeningStatsDao().getSpanCount())
+            val report = HistoryIndex(db).reports().single()
+            assertEquals(null, report.intervals.single().endMs)
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("undated"), password, null) { null }
+            blank("unknown") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    copy.file.inputStream().use { session.restore(it, password) }
+                    session.selected { _, restored ->
+                        assertEquals(report, HistoryIndex(restored).reports().single())
+                        assertEquals(0, restored.listeningStatsDao().getSpanCount())
+                    }
+                }
+            }
+            assertEquals(0L, report.baseline.plays)
+            assertTrue(report.repairs.isEmpty())
+        }
+    }
+
+    @Test fun aggregateOnlyHistoryIsNeverReplacedByAShorterBackfill() = runBlocking {
+        fixture { db ->
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL("INSERT INTO song_engagements VALUES ('gone',1000,9007199254740993,10000,5)")
+            context.filesDir.resolve("playback_history.json").writeText(
+                """[{"songId":"gone","timestamp":10000,"durationMs":4000}]""")
+            checkHistory(context, db)
+            assertEquals(1000L, db.listeningStatsDao().getEngagement("gone")!!.playCount)
+            assertEquals(0, db.listeningStatsDao().getSpanCount())
+        }
+    }
+
+    @Test fun partialMirrorKeepsBothSourcesAndOriginalCounters() = runBlocking {
+        fixture { db ->
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL("INSERT INTO listening_spans VALUES(5,'gone',NULL,NULL,NULL,NULL,6000,10000,4000,0)")
+            sql.execSQL("INSERT INTO song_engagements VALUES('gone',1,4000,10000,0)")
+            val raw = """[{"songId":"gone","timestamp":10000,"durationMs":4000},
+                {"songId":"gone","timestamp":20000,"durationMs":4000,"extra":"kept"}]"""
+            context.filesDir.resolve("playback_history.json").writeText(raw)
+            checkHistory(context, db)
+            assertEquals(1, db.listeningStatsDao().getSpanCount())
+            assertEquals(1L, db.listeningStatsDao().getEngagement("gone")!!.playCount)
+            assertEquals(raw, context.filesDir.resolve("playback_history.json").readText())
+            val inventory = RoomEvidence.inspect(sql) { _, _ -> }
+            assertEquals(2L, inventory.counts["personal_occurrences"])
+            val index = HistoryIndex(db)
+            val preview = index.reports().single().repairs.single()
+            assertEquals(HistoryTotal(1, 4000), preview.before)
+            assertEquals(HistoryTotal(2, 8000), preview.proposed)
+            assertTrue(preview.missing.single().raw.contains("kept"))
+            sql.execSQL("""CREATE TRIGGER interrupt_review AFTER INSERT ON personal_history_reviews
+                BEGIN SELECT RAISE(ABORT, 'interrupted'); END""")
+            assertTrue(runCatching { index.decide(preview, "approve") }.isFailure)
+            assertEquals(preview, index.reports().single().repairs.single())
+            sql.execSQL("DROP TRIGGER interrupt_review")
+            index.decide(preview, "reject")
+            val rejected = index.reports().single()
+            assertEquals(1, rejected.reviewedMirror().size)
+            assertTrue(runCatching { index.decide(preview, "approve") }.isFailure)
+            index.decide(rejected.repairs.single(), "undo")
+            val next = index.reports().single().repairs.single()
+            repeat(2) { index.decide(next, "approve") }
+            val approved = index.reports().single()
+            assertEquals(2, approved.reviewedMirror().size)
+            assertEquals(3, db.historyDao().decisions("library").size)
+            assertEquals(1, db.listeningStatsDao().getSpanCount())
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("review"), password, null) { null }
+            blank("replay") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    repeat(2) {
+                        copy.file.inputStream().use { session.restore(it, password) }
+                        session.selected { _, restored ->
+                            assertEquals(approved, HistoryIndex(restored).reports().single())
+                            assertEquals(1, restored.listeningStatsDao().getSpanCount())
+                        }
+                    }
+                }
+            }
+            index.decide(approved.repairs.single(), "undo")
+            assertEquals(1, index.reports().single().reviewedMirror().size)
+            assertEquals(raw, context.filesDir.resolve("playback_history.json").readText())
         }
     }
 
@@ -337,7 +467,7 @@ class SnapshotAndroidTest {
             val bytes = ByteArrayOutputStream()
             val writer = ForkArchive.Writer(bytes, password)
             for ((path, data) in replay(snapshot.file)) {
-                if (path == "room/personal_evidence") continue
+                if (path.startsWith("room/personal_")) continue
                 val entry = snapshot.report.entries.getValue(path)
                 writer.entry(path, entry.highWater) { it.write(data.toByteArray()); entry.count }
             }
@@ -350,7 +480,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(11, sql.version)
+                        assertEquals(15, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -363,6 +493,7 @@ class SnapshotAndroidTest {
                     session.restore(BackupArchive.createArchiveBytes(partial).inputStream(), password)
                     assertEquals("legacy", session.state().checkpoint)
                     assertEquals(original, session.state().active)
+                    assertEquals(1, session.legacyHistory().single().roomOnly)
                     val root = RestoreSession.directory(target).resolve(session.state().pending!!)
                     val review = JSONObject(root.resolve("legacy.json").readText())
                     assertTrue(review.getJSONArray("missing").toString().contains("library_data"))
@@ -373,12 +504,56 @@ class SnapshotAndroidTest {
         }
     }
 
+    @Test fun fork11ReplayRetainsRawDatesAndHoldsUnverifiedBindings() = runBlocking {
+        fixture { db ->
+            val sql = db.openHelper.writableDatabase
+            sql.seed(1)
+            sql.execSQL("UPDATE songs SET uri='content://media/external/audio/media/42'")
+            sql.execSQL("INSERT INTO personal_evidence VALUES ('earlier','songs','42','original')")
+            val snapshot = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("fork11"), password, null) { null }
+            val bytes = ByteArrayOutputStream()
+            val writer = ForkArchive.Writer(bytes, password)
+            for ((path, data) in replay(snapshot.file)) {
+                if (path.startsWith("room/") && path.removePrefix("room/") !in SnapshotStores.tables(11)) continue
+                val entry = snapshot.report.entries.getValue(path)
+                writer.entry(path, entry.highWater) { it.write(data.toByteArray()); entry.count }
+            }
+            writer.finish(snapshot.report.manifest.deepCopy().apply {
+                addProperty("roomVersion", 11)
+                addProperty("schema", SnapshotStores.schemas.getValue(11))
+            })
+            blank("older") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    repeat(2) { session.restore(bytes.toByteArray().inputStream(), password) }
+                    session.selected { _, restored ->
+                        val recording = restored.recordingDao().recordings().single()
+                        assertEquals(1000000000L, recording.originalRaw)
+                        assertEquals(null, recording.originalMs)
+                        assertEquals("unresolved", recording.status)
+                        assertTrue(restored.recordingDao().history().isEmpty())
+                        assertTrue(restored.songDao().getAllSongs().isEmpty())
+                        assertEquals(1, restored.listeningStatsDao().getSpanCount())
+                        restored.openHelper.readableDatabase.query(
+                            "SELECT payload FROM personal_evidence WHERE archive='earlier'").use {
+                            check(it.moveToFirst())
+                            assertEquals("original", it.getString(0))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Test fun repeatingLegacyImportCannotAppendBookmarksOrHistory() = runBlocking {
         fixture { db ->
             db.openHelper.writableDatabase.seed(2)
             val manager = BackupRestoreManager(context, settings, db)
             val payload = manager.createBackupPayload()
-            repeat(2) { manager.restoreFromBackupPayload(payload) }
+            repeat(2) { assertTrue(manager.restoreFromBackupPayload(payload)) }
+            val report = HistoryIndex(db).reports().single()
+            assertEquals(2, report.roomOnly)
+            assertTrue(report.repairs.isEmpty())
             assertEquals(2, db.listeningStatsDao().getSpanCount())
             assertEquals(listOf(9L), db.audioBookmarkDao().getAllBookmarks().map { it.id })
         }
@@ -688,7 +863,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(11, before.version)
+            assertEquals(15, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

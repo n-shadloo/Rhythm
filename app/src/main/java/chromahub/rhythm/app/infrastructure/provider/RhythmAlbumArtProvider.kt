@@ -9,6 +9,7 @@
 
 package chromahub.rhythm.app.infrastructure.provider
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import chromahub.rhythm.app.RhythmApplication
 import android.content.ContentProvider
 import android.content.ContentResolver
@@ -58,6 +59,7 @@ class RhythmAlbumArtProvider : ContentProvider() {
             id: String,
             path: String? = null,
             albumId: String? = null,
+            source: Uri? = null,
             lossless: Boolean = false
         ): Uri {
             return Uri.Builder()
@@ -66,6 +68,7 @@ class RhythmAlbumArtProvider : ContentProvider() {
                 .appendPath("song")
                 .appendPath(id)
                 .apply {
+                    if (source?.authority == MediaStore.AUTHORITY) appendQueryParameter("source", source.toString())
                     if (!path.isNullOrBlank()) appendQueryParameter("songFile", path)
                     if (!albumId.isNullOrBlank()) appendQueryParameter("albumId", albumId)
                     appendQueryParameter("lossless", lossless.toString())
@@ -138,44 +141,28 @@ class RhythmAlbumArtProvider : ContentProvider() {
         if (RhythmApplication.recovering) return null
         signal?.throwIfCanceled()
 
-        val pathSegments = uri.pathSegments
-        if (pathSegments.isEmpty()) {
-            throw FileNotFoundException("Invalid artwork URI with empty path: $uri")
-        }
-
-        val type = pathSegments.firstOrNull() ?: ""
-        val targetId = pathSegments.getOrNull(1) ?: ""
-        val songFilePath = uri.getQueryParameter("songFile")
-        val albumId = uri.getQueryParameter("albumId")
-
-        val songUri = if (type == "song") {
-            targetId.toLongOrNull()?.let { idLong ->
-                ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, idLong)
-            } ?: Uri.EMPTY
-        } else {
-            Uri.EMPTY
-        }
-
-        val resolvedFilePath = if (!songFilePath.isNullOrBlank()) {
-            songFilePath
-        } else {
-            MediaUtils.resolveFilePathFromUri(appContext, songUri)
-        }
+        if (uri.pathSegments.size != 2 || uri.pathSegments.first() != "song") return null
+        val song = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            CurrentAsset(appContext).resolve(uri.pathSegments.last())
+        } ?: return null
+        val songUri = song.uri
+        val resolvedFilePath = song.path
+        val albumId = song.albumId.takeIf { songUri.authority == MediaStore.AUTHORITY }
 
         if (!resolvedFilePath.isNullOrBlank()) {
-            MediaUtils.openArtworkDiskCacheDescriptor(appContext.cacheDir, resolvedFilePath)?.let { afd ->
+            MediaUtils.openArtworkDiskCacheDescriptor(appContext.cacheDir, resolvedFilePath, song.id)?.let { afd ->
                 return afd
             }
         }
 
         signal?.throwIfCanceled()
 
-        val bytes = MediaUtils.extractRawEmbeddedArtworkBytes(appContext, songUri, resolvedFilePath)
+        val bytes = MediaUtils.extractRawEmbeddedArtworkBytes(appContext, songUri, resolvedFilePath, song.id)
 
         if (bytes != null && bytes.isNotEmpty()) {
             signal?.throwIfCanceled()
             if (!resolvedFilePath.isNullOrBlank()) {
-                MediaUtils.openArtworkDiskCacheDescriptor(appContext.cacheDir, resolvedFilePath)?.let { afd ->
+                MediaUtils.openArtworkDiskCacheDescriptor(appContext.cacheDir, resolvedFilePath, song.id)?.let { afd ->
                     return afd
                 }
             }
@@ -187,7 +174,7 @@ class RhythmAlbumArtProvider : ContentProvider() {
             val albumIdLong = albumId.toLongOrNull()
             if (albumIdLong != null) {
                 val mediaStoreAlbumArtUri = ContentUris.withAppendedId(
-                    "content://media/external/audio/albumart".toUri(),
+                    "content://media/${songUri.pathSegments.first()}/audio/albumart".toUri(),
                     albumIdLong
                 )
                 try {

@@ -10,7 +10,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.util.Log
 import java.io.File
 import java.util.Locale
@@ -22,192 +21,52 @@ import java.util.Locale
 object StoragePathUtils {
     private const val TAG = "StoragePathUtils"
 
-    /**
-     * Resolves an Android Storage Access Framework (SAF) tree URI into a local filesystem path.
-     * Handles external storage documents, downloads provider, media documents, SD cards, and raw URIs.
-     */
+    /** Only translate a granted tree on its own mounted volume. A document ID is not a path. */
     fun getPathFromTreeUri(context: Context, uri: Uri): String? {
-        try {
-            val authority = uri.authority ?: return null
-
-            if (authority == "com.android.externalstorage.documents") {
-                val docId = try {
-                    DocumentsContract.getTreeDocumentId(uri)
-                } catch (_: Exception) {
-                    try {
-                        DocumentsContract.getDocumentId(uri)
-                    } catch (_: Exception) {
-                        uri.lastPathSegment ?: ""
+        if (uri.scheme != "content" || !DocumentsContract.isTreeUri(uri)) return null
+        if (context.contentResolver.persistedUriPermissions.none { it.isReadPermission && it.uri == uri }) return null
+        return try {
+            val id = DocumentsContract.getTreeDocumentId(uri)
+            val primary = Environment.getExternalStorageDirectory()
+            val root: File
+            val relative: String
+            when (uri.authority) {
+                "com.android.externalstorage.documents" -> {
+                    if (':' !in id) return null
+                    val volume = id.substringBefore(':')
+                    relative = id.substringAfter(':')
+                    root = when (volume) {
+                        "primary" -> primary
+                        "home" -> File(primary, Environment.DIRECTORY_DOCUMENTS)
+                        else -> {
+                            val manager = context.getSystemService(android.os.storage.StorageManager::class.java)
+                            val mounted = manager.storageVolumes.singleOrNull {
+                                !it.isPrimary && it.uuid?.equals(volume, ignoreCase = true) == true
+                            } ?: return null
+                            if (Build.VERSION.SDK_INT >= 30) mounted.directory ?: return null
+                            else context.getExternalFilesDirs(null).filterNotNull()
+                                .singleOrNull { manager.getStorageVolume(it)?.uuid == mounted.uuid }
+                                ?.parentFile?.parentFile?.parentFile ?: return null
+                        }
                     }
                 }
-
-                if (docId.isNotEmpty()) {
-                    val colonIndex = docId.indexOf(':')
-                    val storageType = if (colonIndex != -1) docId.substring(0, colonIndex) else docId
-                    val relativePath = if (colonIndex != -1) {
-                        docId.substring(colonIndex + 1).trimStart('/')
-                    } else {
-                        ""
+                "com.android.providers.downloads.documents" -> {
+                    root = File(primary, Environment.DIRECTORY_DOWNLOADS)
+                    relative = when {
+                        id == "downloads" -> ""
+                        id.startsWith("raw:$root/") -> id.removePrefix("raw:$root/")
+                        else -> return null
                     }
-
-                    val basePath = if (storageType.equals("primary", ignoreCase = true) ||
-                        storageType.equals("home", ignoreCase = true)
-                    ) {
-                        try {
-                            Environment.getExternalStorageDirectory()?.absolutePath
-                        } catch (_: Exception) { null } ?: "/storage/emulated/0"
-                    } else {
-                        resolveRemovableStoragePath(context, storageType)
-                    }
-
-                    val fullPath = if (relativePath.isNotEmpty()) "$basePath/$relativePath" else basePath
-                    return sanitizeAndNormalizePath(fullPath)
                 }
+                else -> return null
             }
-
-            if (authority == "com.android.providers.downloads.documents") {
-                val docId = try {
-                    DocumentsContract.getTreeDocumentId(uri)
-                } catch (_: Exception) {
-                    try {
-                        DocumentsContract.getDocumentId(uri)
-                    } catch (_: Exception) {
-                        uri.lastPathSegment ?: ""
-                    }
-                }
-
-                val downloadsDir = try {
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)?.absolutePath
-                } catch (_: Exception) { null } ?: "/storage/emulated/0/Download"
-                if (docId.equals("downloads", ignoreCase = true)) {
-                    return sanitizeAndNormalizePath(downloadsDir)
-                }
-
-                if (docId.startsWith("raw:", ignoreCase = true)) {
-                    val rawPath = docId.substring(4)
-                    return sanitizeAndNormalizePath(rawPath)
-                }
-
-                if (docId.startsWith("msf:", ignoreCase = true)) {
-                    val resolved = queryDataColumn(context, uri)
-                    return if (!resolved.isNullOrBlank()) {
-                        sanitizeAndNormalizePath(resolved)
-                    } else {
-                        sanitizeAndNormalizePath(downloadsDir)
-                    }
-                }
-
-                val colonIndex = docId.indexOf(':')
-                if (colonIndex != -1) {
-                    val relPath = docId.substring(colonIndex + 1).trimStart('/')
-                    if (relPath.startsWith("/")) {
-                        return sanitizeAndNormalizePath(relPath)
-                    }
-                    return sanitizeAndNormalizePath("$downloadsDir/$relPath")
-                }
-
-                return sanitizeAndNormalizePath(downloadsDir)
-            }
-
-            if (authority == "com.android.providers.media.documents") {
-                val docId = try {
-                    DocumentsContract.getTreeDocumentId(uri)
-                } catch (_: Exception) {
-                    try {
-                        DocumentsContract.getDocumentId(uri)
-                    } catch (_: Exception) {
-                        uri.lastPathSegment ?: ""
-                    }
-                }
-
-                val musicDir = try {
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)?.absolutePath
-                } catch (_: Exception) { null } ?: "/storage/emulated/0/Music"
-
-                if (docId.contains("audio_root", ignoreCase = true) || docId.contains("music_root", ignoreCase = true)) {
-                    return sanitizeAndNormalizePath(musicDir)
-                }
-
-                val colonIndex = docId.indexOf(':')
-                if (colonIndex != -1) {
-                    val relPath = docId.substring(colonIndex + 1).trimStart('/')
-                    return sanitizeAndNormalizePath("$musicDir/$relPath")
-                }
-            }
-
-            val uriPath = uri.path
-            if (!uriPath.isNullOrBlank()) {
-                val decoded = Uri.decode(uriPath)
-                val rawMarker = "/tree/raw:"
-                val docRawMarker = "/document/raw:"
-                when {
-                    decoded.contains(rawMarker) -> {
-                        val path = decoded.substringAfter(rawMarker)
-                        return sanitizeAndNormalizePath(path)
-                    }
-                    decoded.contains(docRawMarker) -> {
-                        val path = decoded.substringAfter(docRawMarker)
-                        return sanitizeAndNormalizePath(path)
-                    }
-                    uri.scheme == "file" -> {
-                        return sanitizeAndNormalizePath(decoded)
-                    }
-                }
-            }
+            if (relative.isNotEmpty() && relative.split('/').any { it.isBlank() || it == "." || it == ".." }) return null
+            val path = File(root, relative)
+            path.absolutePath.takeIf { path.isDirectory && path.canonicalFile == path && sanitizeAndNormalizePath(it) == it }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to parse path from tree URI: $uri", e)
+            Log.w(TAG, "Unavailable directory grant", e)
+            null
         }
-
-        return null
-    }
-
-    /**
-     * Resolves the mount point of an external SD card or removable volume ID (e.g. 1234-5678 or disk ID).
-     */
-    private fun resolveRemovableStoragePath(context: Context, volumeId: String): String {
-        val directPath = File("/storage/$volumeId")
-        if (directPath.exists()) {
-            return directPath.absolutePath
-        }
-
-        try {
-            val externalDirs = context.getExternalFilesDirs(null)
-            for (dir in externalDirs) {
-                if (dir == null) continue
-                val full = dir.absolutePath
-                val idx = full.indexOf("/Android/data")
-                if (idx != -1) {
-                    val root = full.substring(0, idx)
-                    if (root.contains(volumeId, ignoreCase = true)) {
-                        return root
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error resolving external storage dirs", e)
-        }
-
-        return "/storage/$volumeId"
-    }
-
-    /**
-     * Queries the MediaStore DATA column for a given URI.
-     */
-    private fun queryDataColumn(context: Context, uri: Uri): String? {
-        val projection = arrayOf(MediaStore.MediaColumns.DATA)
-        try {
-            context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val colIndex = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
-                    if (colIndex >= 0) {
-                        return cursor.getString(colIndex)
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Failed to query _data column for uri: $uri", e)
-        }
-        return null
     }
 
     /**

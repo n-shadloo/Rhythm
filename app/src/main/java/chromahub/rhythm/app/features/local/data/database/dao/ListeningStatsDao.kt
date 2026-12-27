@@ -21,6 +21,9 @@ interface ListeningStatsDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSpans(spans: List<ListeningSpanEntity>)
 
+    @Query("SELECT * FROM listening_spans ORDER BY id")
+    suspend fun allSpans(): List<ListeningSpanEntity>
+
     @Query("SELECT COUNT(*) FROM listening_spans")
     suspend fun getSpanCount(): Int
 

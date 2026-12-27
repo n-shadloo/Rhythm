@@ -7,10 +7,20 @@ package chromahub.rhythm.app.features.local.data.database
 
 import android.content.Context
 import androidx.room.Database
+import chromahub.rhythm.app.features.local.data.database.dao.WorkDao
+import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
+import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
+import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
+import chromahub.rhythm.app.features.local.data.database.entity.LyricPart
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import chromahub.rhythm.app.core.domain.backup.SnapshotStores
+import chromahub.rhythm.app.features.local.data.database.dao.RecordingDao
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
+import chromahub.rhythm.app.features.local.data.database.entity.Recording
+import chromahub.rhythm.app.features.local.data.database.entity.VolumeInventory
 import chromahub.rhythm.app.features.local.data.database.dao.ArtistDao
 import chromahub.rhythm.app.features.local.data.database.dao.AudioBookmarkDao
 import chromahub.rhythm.app.features.local.data.database.dao.ListeningStatsDao
@@ -48,12 +58,32 @@ import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEn
         SongEngagementEntity::class,
         OfflineTrackEntity::class,
         PendingScrobbleEntity::class,
-        ImportEvidence::class
+        ImportEvidence::class,
+        Recording::class,
+        AssetBinding::class,
+        SavedLink::class,
+        Favorite::class,
+        PlaybackCheckpoint::class,
+        RecordingWork::class,
+        WorkSubject::class,
+        WorkEffect::class,
+        LyricPart::class,
+        HistoryBatch::class,
+        HistoryRow::class,
+        HistoryOccurrence::class,
+        HistoryInterval::class,
+        HistoryBalance::class,
+        HistoryDecision::class,
+        VolumeInventory::class
     ],
-    version = 11,
+    version = 15,
     exportSchema = true
 )
 abstract class RhythmDatabase : RoomDatabase() {
+    abstract fun historyDao(): HistoryDao
+    abstract fun workDao(): WorkDao
+    abstract fun savedStateDao(): SavedStateDao
+    abstract fun recordingDao(): RecordingDao
     abstract fun songDao(): SongDao
     abstract fun artistDao(): ArtistDao
     abstract fun songArtistDao(): SongArtistDao
@@ -359,6 +389,134 @@ abstract class RhythmDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // Room leaves user_version and the source hash unchanged through
+                // a chain. A future upstream v11 cannot stand in for fork v11.
+                SnapshotStores.schemas[db.version]?.let { expected ->
+                    db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                        check(it.moveToFirst() && it.getString(0) == expected) { "Unknown source schema" }
+                    }
+                }
+                db.execSQL("""
+                    CREATE TABLE personal_recordings (originalRaw INTEGER, originalMs INTEGER, dateSource TEXT NOT NULL,
+                        status TEXT NOT NULL, revision INTEGER NOT NULL, metadataRevision INTEGER NOT NULL, id TEXT NOT
+                        NULL, title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL, albumId TEXT NOT NULL,
+                        duration INTEGER NOT NULL, uri TEXT NOT NULL, artworkUri TEXT, trackNumber INTEGER NOT NULL,
+                        year INTEGER NOT NULL, genre TEXT, dateAdded INTEGER NOT NULL, dateModified INTEGER NOT NULL,
+                        albumArtist TEXT, bitrate INTEGER, sampleRate INTEGER, channels INTEGER, codec TEXT, discNumber
+                        INTEGER NOT NULL, path TEXT, PRIMARY KEY(id))
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE personal_bindings (recordingId TEXT NOT NULL, version INTEGER NOT NULL, validFrom
+                        INTEGER NOT NULL, validUntil INTEGER, active INTEGER, installation TEXT NOT NULL, namespace TEXT
+                        NOT NULL, volume TEXT NOT NULL, epoch TEXT NOT NULL, alias TEXT NOT NULL, locator TEXT NOT NULL,
+                        path TEXT, generationAdded INTEGER, generationModified INTEGER, size INTEGER NOT NULL,
+                        modifiedMs INTEGER NOT NULL, rawAdded INTEGER, fileKey TEXT, sha256 TEXT NOT NULL, PRIMARY
+                        KEY(recordingId, version), FOREIGN KEY(recordingId) REFERENCES personal_recordings(id) ON UPDATE
+                        NO ACTION ON DELETE RESTRICT )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX index_personal_bindings_recordingId_active ON personal_bindings (recordingId,
+                        active)
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX index_personal_bindings_installation_volume_fileKey_active ON
+                        personal_bindings (installation, volume, fileKey, active)
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX index_personal_bindings_installation_namespace_volume_locator_active ON
+                        personal_bindings (installation, namespace, volume, locator, active)
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE UNIQUE INDEX index_personal_bindings_installation_namespace_volume_epoch_alias_active ON
+                        personal_bindings (installation, namespace, volume, epoch, alias, active)
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE INDEX index_personal_bindings_sha256 ON personal_bindings (sha256)
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE personal_inventory (volume TEXT NOT NULL, epoch TEXT NOT NULL, generation INTEGER,
+                        rawCount INTEGER NOT NULL, eligibleCount INTEGER NOT NULL, scannedAt INTEGER NOT NULL, PRIMARY
+                        KEY(volume))
+                """.trimIndent())
+                seedLegacyRecordings(db)
+            }
+        }
+
+        // The old cache combined provider times, guesses and wall-clock fallbacks.
+        // Retain its raw evidence without asserting either date or file continuity.
+        internal fun seedLegacyRecordings(db: SupportSQLiteDatabase) {
+            val columns = """id,title,artist,album,albumId,duration,uri,artworkUri,trackNumber,year,
+                genre,dateAdded,dateModified,albumArtist,bitrate,sampleRate,channels,codec,discNumber,path"""
+            db.execSQL("""
+                INSERT INTO personal_recordings
+                    (originalRaw,originalMs,dateSource,status,revision,metadataRevision,$columns)
+                SELECT dateAdded,NULL,'legacy','unresolved',1,1,$columns FROM songs
+                WHERE (uri LIKE 'content://media/%' OR uri LIKE 'file://%')
+                  AND instr(id,'::') = 0 AND id NOT IN (SELECT id FROM personal_recordings)
+            """.trimIndent())
+        }
+
+        val MIGRATION_9_12 = object : Migration(9, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_9_11.migrate(db)
+                MIGRATION_11_12.migrate(db)
+            }
+        }
+
+        val MIGRATION_10_12 = object : Migration(10, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                MIGRATION_10_11.migrate(db)
+                MIGRATION_11_12.migrate(db)
+            }
+        }
+
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (db.version == 12) {
+                    db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                        check(it.moveToFirst() && it.getString(0) == SnapshotStores.schemas[12])
+                    }
+                }
+                db.execSQL("""CREATE TABLE personal_links (source TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                    songId TEXT, original TEXT NOT NULL, PRIMARY KEY(source, ordinal))""")
+                db.execSQL("""CREATE TABLE personal_favorites (songId TEXT NOT NULL PRIMARY KEY,
+                    ordinal INTEGER NOT NULL)""")
+                db.execSQL("""CREATE TABLE personal_checkpoint (slot INTEGER NOT NULL PRIMARY KEY,
+                    revision INTEGER NOT NULL, epoch INTEGER NOT NULL, payload TEXT)""")
+            }
+        }
+
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (db.version == 13) {
+                    db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                        check(it.moveToFirst() && it.getString(0) == SnapshotStores.schemas[13])
+                    }
+                }
+                db.execSQL("""CREATE TABLE personal_operations (id TEXT NOT NULL PRIMARY KEY,
+                    kind TEXT NOT NULL, installation TEXT NOT NULL, generation TEXT NOT NULL,
+                    state TEXT NOT NULL, consent TEXT, cancelled INTEGER NOT NULL)""")
+                db.execSQL("CREATE INDEX index_personal_operations_state_kind ON personal_operations(state, kind)")
+                db.execSQL("""CREATE TABLE personal_subjects (operation TEXT NOT NULL, subject TEXT NOT NULL,
+                    revision INTEGER NOT NULL, metadataRevision INTEGER NOT NULL, binding INTEGER NOT NULL,
+                    reserved INTEGER, PRIMARY KEY(operation, subject),
+                    FOREIGN KEY(operation) REFERENCES personal_operations(id))""")
+                db.execSQL("""CREATE UNIQUE INDEX index_personal_subjects_subject_reserved
+                    ON personal_subjects(subject, reserved)""")
+                db.execSQL("""CREATE TABLE personal_effects (operation TEXT NOT NULL, name TEXT NOT NULL,
+                    expected TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, observed TEXT,
+                    PRIMARY KEY(operation, name), FOREIGN KEY(operation) REFERENCES personal_operations(id))""")
+                db.execSQL("""CREATE TABLE personal_lyrics (recordingId TEXT NOT NULL, revision INTEGER NOT NULL,
+                    part INTEGER NOT NULL, timing TEXT NOT NULL, offsetMs INTEGER NOT NULL, digest TEXT NOT NULL,
+                    payload TEXT NOT NULL, PRIMARY KEY(recordingId, revision, part),
+                    FOREIGN KEY(recordingId) REFERENCES personal_recordings(id))""")
+            }
+        }
+
+        val MIGRATION_14_15: Migration = historyMigration
+
         fun getInstance(context: Context): RhythmDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: openLibrary(context).also { INSTANCE = it }
@@ -381,7 +539,13 @@ abstract class RhythmDatabase : RoomDatabase() {
                 MIGRATION_8_9,
                 MIGRATION_9_10,
                 MIGRATION_10_11,
-                MIGRATION_9_11
+                MIGRATION_9_11,
+                MIGRATION_9_12,
+                MIGRATION_10_12,
+                MIGRATION_11_12,
+                MIGRATION_12_13,
+                MIGRATION_13_14,
+                MIGRATION_14_15
             )
             .build()
     }

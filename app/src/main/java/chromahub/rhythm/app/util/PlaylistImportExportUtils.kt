@@ -5,12 +5,13 @@
 
 package chromahub.rhythm.app.util
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
+import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.util.Log
 import androidx.documentfile.provider.DocumentFile
-import chromahub.rhythm.app.core.domain.backup.BackupSongResolver
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
 import com.google.gson.Gson
@@ -30,49 +31,6 @@ class RhythmBackupDetectedException(val backupJson: String) : Exception("Rhythm 
  */
 object PlaylistImportExportUtils {
     private const val TAG = "PlaylistImportExport"
-    
-    /**
-     * Builds a map of file paths to songs by querying MediaStore.
-     * This is essential for M3U/PLS import since content URIs don't contain file paths.
-     */
-    private fun buildFilePathToSongMap(context: Context, availableSongs: List<Song>): Map<String, Song> {
-        val pathToSong = mutableMapOf<String, Song>()
-        val songIdToSong = availableSongs.associateBy { it.id }
-        
-        try {
-            val projection = arrayOf(
-                android.provider.MediaStore.Audio.Media._ID,
-                android.provider.MediaStore.Audio.Media.DATA
-            )
-            
-            context.contentResolver.query(
-                android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                null,
-                null,
-                null
-            )?.use { cursor ->
-                val idIndex = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media._ID)
-                val dataIndex = cursor.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATA)
-                
-                while (cursor.moveToNext()) {
-                    val id = cursor.getLong(idIndex).toString()
-                    val filePath = cursor.getString(dataIndex) ?: continue
-                    
-                    songIdToSong[id]?.let { song ->
-                        // Store both original path and lowercase version for case-insensitive matching
-                        pathToSong[filePath] = song
-                        pathToSong[filePath.lowercase()] = song
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error building file path map", e)
-        }
-        
-        Log.d(TAG, "Built file path map with ${pathToSong.size / 2} unique entries")
-        return pathToSong
-    }
     
     /**
      * Gets the directory path from the M3U file URI for resolving relative paths.
@@ -241,7 +199,7 @@ object PlaylistImportExportUtils {
      * `playlists_data` key.  Each song's URI is matched against [availableSongs] so that
      * only locally-present tracks are kept.
      */
-    fun importPlaylistsFromRhythmBackup(
+    suspend fun importPlaylistsFromRhythmBackup(
         context: Context,
         backupJson: String,
         availableSongs: List<Song>
@@ -257,11 +215,19 @@ object PlaylistImportExportUtils {
             val rawPlaylists: List<Playlist> = GsonUtils.gson.fromJson(playlistsData, type)
                 ?: return Result.failure(IllegalArgumentException("Failed to parse playlists from backup"))
 
-            val (restoredPlaylists, _) = BackupSongResolver.resolvePlaylists(
-                playlists = rawPlaylists,
-                availableSongs = availableSongs,
-                keepUnresolvedStreaming = false
-            )
+            val assets = CurrentAsset(context)
+            val available = availableSongs.associateBy { it.id }
+            val restoredPlaylists = rawPlaylists.map { playlist ->
+                val songs = playlist.songs.map { original ->
+                    when {
+                        !original.isCatalogItem() -> original
+                        original.id in available -> assets.resolve(original.id)
+                            ?: original.copy(uri = Uri.EMPTY, artworkUri = null, path = null)
+                        else -> original.copy(uri = Uri.EMPTY, artworkUri = null, path = null)
+                    }
+                }
+                playlist.copy(id = java.util.UUID.randomUUID().toString(), songs = songs)
+            }
 
             Log.d(TAG, "Imported ${restoredPlaylists.size} playlists from Rhythm backup")
             Result.success(restoredPlaylists)
@@ -278,7 +244,7 @@ object PlaylistImportExportUtils {
      * a [RhythmBackupDetectedException] is thrown so that the caller can redirect to
      * [importPlaylistsFromRhythmBackup] for batch import.
      */
-    fun importPlaylist(
+    suspend fun importPlaylist(
         context: Context,
         uri: Uri,
         availableSongs: List<Song>
@@ -300,7 +266,6 @@ object PlaylistImportExportUtils {
                 throw RhythmBackupDetectedException(trimmedContent)
             }
 
-            val filePathMap = buildFilePathToSongMap(context, availableSongs)
             val m3uDirectory = getM3uDirectoryPath(context, uri)
             
             Log.d(TAG, "Importing playlist: $fileName, M3U directory: $m3uDirectory")
@@ -319,23 +284,27 @@ object PlaylistImportExportUtils {
                 "json" -> importFromJson(content, availableSongs)
                 "m3u" -> {
                     val parsed = PlaylistSerializer.parseM3u(content)
-                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, filePathMap, m3uDirectory)
+                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, m3uDirectory)
                 }
                 "pls" -> {
                     val parsed = PlaylistSerializer.parsePls(content)
-                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, filePathMap, m3uDirectory)
+                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, m3uDirectory)
                 }
                 "xspf" -> {
                     val parsed = PlaylistSerializer.parseXspf(content)
-                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, filePathMap, m3uDirectory)
+                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, m3uDirectory)
                 }
                 "wpl" -> {
                     val parsed = PlaylistSerializer.parseWpl(content)
-                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, filePathMap, m3uDirectory)
+                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, m3uDirectory)
                 }
                 else -> return Result.failure(IllegalArgumentException("Unsupported or unrecognized file format"))
             }
             
+            val assets = CurrentAsset(context)
+            require(playlist.songs.all { !it.isCatalogItem() || assets.resolve(it.id)?.uri == it.uri }) {
+                "Playlist references an unavailable asset"
+            }
             Log.d(TAG, "Successfully imported playlist '${playlist.name}' with ${playlist.songs.size} songs")
             Result.success(playlist)
         } catch (e: RhythmBackupDetectedException) {
@@ -359,7 +328,7 @@ object PlaylistImportExportUtils {
                     artist = song.artist,
                     album = song.album,
                     duration = song.duration,
-                    filePath = song.uri.path,
+                    filePath = song.path,
                     uri = song.uri.toString(),
                     trackNumber = song.trackNumber,
                     year = song.year
@@ -375,15 +344,14 @@ object PlaylistImportExportUtils {
         name: String,
         entries: List<PlaylistSerializer.ParsedTrackEntry>,
         availableSongs: List<Song>,
-        filePathMap: Map<String, Song>,
         m3uDirectory: String?
     ): Playlist {
         val matchedSongs = PlaylistSerializer.resolveEntries(
             entries = entries,
             availableSongs = availableSongs,
-            extraFilePaths = filePathMap,
             baseDirectory = m3uDirectory
         )
+        require(matchedSongs.size == entries.distinctBy { it.location }.size) { "Unresolved playlist location" }
         return Playlist(
             id = System.currentTimeMillis().toString(),
             name = name,
@@ -400,46 +368,13 @@ object PlaylistImportExportUtils {
         val songsList = exportData.songs
         val playlistName = exportData.name.takeIf { !it.isNullOrBlank() } ?: "Imported Playlist"
         
-        val songMap = availableSongs.associateBy { it.uri.toString() }
-        val addedSongUris = mutableSetOf<String>()
-        val addedSongKeys = mutableSetOf<String>()
-        var skippedInvalid = false
-        
-        val matchedSongs = songsList.mapNotNull { entry ->
-            // Gson may inject LinkedTreeMap at runtime despite compile-time type
-            @Suppress("USELESS_IS_CHECK")
-            if (entry !is PlaylistSongEntry) {
-                if (!skippedInvalid) {
-                    Log.w(TAG, "Skipping invalid song entry (wrong type: ${entry.javaClass.simpleName}) — likely a ProGuard/Gson deserialization mismatch")
-                    skippedInvalid = true
-                }
-                return@mapNotNull null
-            }
-            val title = entry.title.trim()
-            val artist = entry.artist.trim()
-            val uriStr = entry.uri
-            
-            val songKey = "${title.lowercase()}_${artist.lowercase()}"
-            
-            if (addedSongUris.contains(uriStr) || addedSongKeys.contains(songKey)) {
-                Log.d(TAG, "Skipping duplicate song: $title by $artist")
-                return@mapNotNull null
-            }
-            
-            val matchedSong = songMap[uriStr] ?: 
-                availableSongs.find { 
-                    it.title.equals(title, ignoreCase = true) && 
-                    it.artist.equals(artist, ignoreCase = true) 
-                }
-            
-            matchedSong?.let {
-                addedSongUris.add(it.uri.toString())
-                addedSongKeys.add("${it.title.trim().lowercase()}_${it.artist.trim().lowercase()}")
-            }
-            
-            matchedSong
-        }
-        
+        val songMap = availableSongs.groupBy { it.uri.toString() }
+        val matchedSongs = songsList.map { entry ->
+            val song = requireNotNull(songMap[entry.uri]?.singleOrNull()) { "Unresolved playlist URI" }
+            require(entry.filePath.isNullOrBlank() || song.path == entry.filePath) { "Changed playlist location" }
+            song
+        }.distinctBy { it.id }
+
         return Playlist(
             id = System.currentTimeMillis().toString(),
             name = playlistName,
@@ -557,7 +492,7 @@ object PlaylistImportExportUtils {
                                 artist = song.artist,
                                 album = song.album,
                                 duration = song.duration,
-                                filePath = song.uri.path,
+                                filePath = song.path,
                                 uri = song.uri.toString(),
                                 trackNumber = song.trackNumber,
                                 year = song.year

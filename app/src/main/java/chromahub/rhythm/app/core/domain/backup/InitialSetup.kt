@@ -82,10 +82,15 @@ internal class InitialSetup(
         if (target != null) check(target.root.resolve("library.db").isFile)
         val db = target?.database() ?: original
         try {
+            work("history") {
+                checkHistory(scope, db, run.cutoff, run.zone)
+                "verified"
+            }
             val settings = AppSettings(scope, setup = true)
+            val generation = "${run.id}/$input"
             work("scan") {
                 MediaScanEngine(scope, db, settings).performScan(allowedFormats = settings.allowedFormats.value,
-                    minimumDuration = settings.minimumDuration.value, setup = true)
+                    minimumDuration = settings.minimumDuration.value, setup = true, generation = generation)
                 "verified"
             }
             val songs = db.songDao().getAllSongs().sortedBy { it.id }
@@ -99,7 +104,7 @@ internal class InitialSetup(
             check(jobs.values.filter { it.parent != null }.map { it.name }.toSet() == children.map { it.name }.toSet())
             for (song in songs) {
                 work("audio/${song.id}", song.title) {
-                    inspectAudio(scope, db, song)
+                    inspectAudio(scope, db, settings, song)
                     "verified"
                 }
                 work("art/${song.id}", song.title) {
@@ -130,10 +135,6 @@ internal class InitialSetup(
             }
             work("artists") {
                 indexArtists(db, settings, songs)
-                "verified"
-            }
-            work("history") {
-                checkHistory(scope, db)
                 "verified"
             }
             work("playlists") {
@@ -174,6 +175,7 @@ internal class InitialSetup(
             check(current == input)
             work("verify") { "verified" }
             currentCoroutineContext().ensureActive()
+            check(db.workDao().unfinished(generation) == 0)
             dao.publish(run, current, session.state().active)
             return checkNotNull(dao.admitted(token, run.source))
         } finally {
@@ -195,8 +197,8 @@ private suspend fun verifyPreservation(
             check(target.root.resolve(file.relativeTo(source.root).path).sha256() == file.sha256())
         }
     }
-    val songs = targetDb.songDao().getAllSongs().associateBy { it.id }
-    for (original in sourceDb.songDao().getAllSongs()) {
+    val songs = targetDb.songDao().storedSongs().associateBy { it.id }
+    for (original in sourceDb.songDao().storedSongs()) {
         val song = songs.getValue(original.id)
         // Setup can fill missing technical fields, never replace an edit.
         check(original.copy(
@@ -218,11 +220,27 @@ private suspend fun verifyPreservation(
     check(existing.all { actual[it.id] == it })
     val old = sourceDb.openHelper.readableDatabase
     val live = targetDb.openHelper.readableDatabase
-    for ((table, order) in SnapshotStores.tables(11)) {
+    // Setup may add recordings and refresh the scan baseline. It must retain
+    // every prior date, owner and historical locator without reassigning them.
+    val recordings = targetDb.recordingDao().recordings().associateBy { it.song.id }
+    for (before in sourceDb.recordingDao().recordings()) {
+        val after = recordings.getValue(before.song.id)
+        check(before.originalRaw == after.originalRaw && before.originalMs == after.originalMs &&
+            before.dateSource == after.dateSource && after.revision >= before.revision)
+    }
+    val targetBindings = targetDb.recordingDao().history().associateBy { it.recordingId to it.version }
+    for (before in sourceDb.recordingDao().history()) {
+        val after = targetBindings.getValue(before.recordingId to before.version)
+        check(before == after || (before.active == true && after.active == null &&
+            before.copy(active = null, validUntil = after.validUntil) == after))
+    }
+    for ((table, order) in SnapshotStores.tables(15)) {
+        val appendOnly = table !in SnapshotStores.tables(14) || table in setOf("personal_operations", "personal_subjects", "personal_effects")
+        if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue
-        val query = "SELECT * FROM $table ORDER BY $order"
+        val query = "SELECT * FROM $table ORDER BY " + if (appendOnly) "rowid" else order
         old.query(query).use { before ->
-            if (table == "listening_spans" && before.count == 0) return@use
+            if (table in setOf("listening_spans", "song_engagements") && before.count == 0) return@use
             live.query(query).use { after ->
                 while (before.moveToNext()) {
                     check(after.moveToNext())
@@ -231,7 +249,7 @@ private suspend fun verifyPreservation(
                             before.getString(column) == after.getString(column))
                     }
                 }
-                check(!after.moveToNext())
+                if (!appendOnly) check(!after.moveToNext())
             }
         }
     }

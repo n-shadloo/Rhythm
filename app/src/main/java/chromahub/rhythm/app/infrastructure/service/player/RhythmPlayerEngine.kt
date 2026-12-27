@@ -864,21 +864,7 @@ class RhythmPlayerEngine(
     /**
      * Extracts the active shuffle sequence of window indices from [player].
      */
-    fun extractShuffleIndices(player: Player = masterPlayer): IntArray? {
-        if (!player.shuffleModeEnabled || player.mediaItemCount <= 0) return null
-        val count = player.mediaItemCount
-        val shuffledIndices = IntArray(count)
-        val timeline = player.currentTimeline
-        var idx = 0
-        var windowIndex = timeline.getFirstWindowIndex(true)
-        val visited = BooleanArray(count)
-        while (windowIndex != C.INDEX_UNSET && windowIndex in visited.indices && !visited[windowIndex] && idx < count) {
-            shuffledIndices[idx++] = windowIndex
-            visited[windowIndex] = true
-            windowIndex = timeline.getNextWindowIndex(windowIndex, Player.REPEAT_MODE_OFF, true)
-        }
-        return if (idx == count) shuffledIndices else null
-    }
+    fun extractShuffleIndices(player: Player = masterPlayer): IntArray? = player.shuffleIndices()
 
     /**
      * Instantly finishes any active transition, snapping Player A to full volume
@@ -995,7 +981,8 @@ class RhythmPlayerEngine(
             ?: 0
 
         val incomingMediaId = incomingPlayer.currentMediaItem?.mediaId
-        val isSelfTransition = outgoingPlayer.currentMediaItem?.mediaId == incomingMediaId
+        val isSelfTransition = outgoingPlayer.currentMediaItem?.mediaId == incomingMediaId &&
+            outgoingPlayer.currentMediaItem?.occurrence == incomingPlayer.currentMediaItem?.occurrence
         if (incomingPlayer.mediaItemCount <= 1 && outgoingMediaItemCount > 1) {
             val fullQueue = (0 until outgoingMediaItemCount).map { outgoingPlayer.getMediaItemAt(it) }
             val incomingQueueIndex = when {

@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.infrastructure.service.player
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -38,7 +39,10 @@ object RhythmMediaDataSourceFactory {
      * Creates a [DataSource.Factory] backed by [UserTrustManager]-aware OkHttp,
      * [AudioCacheManager], and a `streaming://` URL resolver.
      */
-    fun createResolvingDataSourceFactory(context: Context): DataSource.Factory {
+    internal fun createResolvingDataSourceFactory(
+        context: Context,
+        assets: CurrentAsset = CurrentAsset(context)
+    ): DataSource.Factory {
         val appContext = context.applicationContext
         val okHttpClient = UserTrustManager.buildUserTrustingHttpClientBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -58,6 +62,14 @@ object RhythmMediaDataSourceFactory {
             baseDataSourceFactory,
             object : ResolvingDataSource.Resolver {
                 override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+                    val key = dataSpec.key
+                    if (key != null && key.startsWith(ASSET_KEY)) {
+                        val versioned = key.removePrefix(ASSET_KEY)
+                        val target = runBlocking {
+                            assets.resolve(versioned.substringAfter('/'), versioned.substringBefore('/').toLong())
+                        }
+                        if (target == null || target.uri != dataSpec.uri) throw java.io.IOException("Stale audio binding")
+                    }
                     if (dataSpec.uri.scheme == "streaming") {
                         val trackId = dataSpec.uri.lastPathSegment
                         if (!trackId.isNullOrBlank()) {
@@ -81,7 +93,10 @@ object RhythmMediaDataSourceFactory {
      * Creates a [DefaultMediaSourceFactory] configured with [createResolvingDataSourceFactory]
      * and extended extractor support (including uncompressed AIFF/AIFC PCM playback).
      */
-    fun createMediaSourceFactory(context: Context): DefaultMediaSourceFactory {
+    internal fun createMediaSourceFactory(
+        context: Context,
+        assets: CurrentAsset = CurrentAsset(context)
+    ): DefaultMediaSourceFactory {
         val baseExtractors = DefaultExtractorsFactory()
         val extractorsFactory = object : ExtractorsFactory {
             override fun createExtractors(): Array<Extractor> =
@@ -98,6 +113,6 @@ object RhythmMediaDataSourceFactory {
                     chromahub.rhythm.app.infrastructure.audio.codec.DsdMedia3Extractor()
         }
         return DefaultMediaSourceFactory(context.applicationContext, extractorsFactory)
-            .setDataSourceFactory(createResolvingDataSourceFactory(context))
+            .setDataSourceFactory(createResolvingDataSourceFactory(context, assets))
     }
 }

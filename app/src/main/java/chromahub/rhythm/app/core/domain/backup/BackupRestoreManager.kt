@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.content.Context
 import android.net.Uri
 import android.util.Log
@@ -196,6 +197,7 @@ class BackupRestoreManager(
             if (source.createNewFile()) source.outputStream().use { it.write(bytes); it.fd.sync() }
             check(source.sha256() == report.sourceSha256)
             quarantineLegacy(directory, report, sections)
+            if (sections.includeStatsAndRhythmGuard) HistoryIndex(database).archive(report)
             true
         } catch (e: CancellationException) {
             throw e
@@ -248,8 +250,8 @@ class BackupRestoreManager(
         trackNumber = 0,
         year = 0,
         genre = null,
-        dateAdded = System.currentTimeMillis(),
-        dateModified = System.currentTimeMillis(),
+        dateAdded = 0L,
+        dateModified = 0L,
         albumArtist = null,
         bitrate = null,
         sampleRate = null,

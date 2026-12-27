@@ -62,6 +62,15 @@ class PlaylistSerializerTest {
     }
 
     @Test
+    fun wrongVolumeDoesNotMatchEvenWithIdenticalMetadata() {
+        val entry = PlaylistSerializer.ParsedTrackEntry(
+            location = checkNotNull(trackB.path).replace("/storage/emulated/0", "/storage/CAFE-1234"),
+            title = trackB.title, artist = trackB.artist, album = trackB.album, durationMs = trackB.duration
+        )
+        assertEquals(emptyList<Song>(), PlaylistSerializer.resolveEntries(listOf(entry), listOf(trackB)))
+    }
+
+    @Test
     fun parseXspf_rejectsXxeDoctypePayloads() {
         val maliciousXspf = """
             <?xml version="1.0"?>

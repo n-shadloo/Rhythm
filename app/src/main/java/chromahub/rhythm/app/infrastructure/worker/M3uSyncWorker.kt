@@ -5,6 +5,8 @@
 
 package chromahub.rhythm.app.infrastructure.worker
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
+import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
 import android.content.Context
 import android.util.Log
 import androidx.core.net.toUri
@@ -61,11 +63,16 @@ class M3uSyncWorker(
             val db = RhythmDatabase.getInstance(applicationContext)
             val playlistDao = db.playlistDao()
             val playlists = playlistDao.getAllPlaylists()
-            var cachedSongs: List<Song>? = null
-            suspend fun getAvailableSongs(): List<Song> {
-                return cachedSongs ?: db.songDao().getAllSongs().map { it.toSong() }.also {
-                    cachedSongs = it
-                }
+            val assets = CurrentAsset(applicationContext, db)
+            val available = db.songDao().getAllSongs().map { it.toSong() } +
+                db.songDao().storedSongs().map { it.toSong() }.filterNot { it.isCatalogItem() }
+
+            suspend fun verified(song: Song) = !song.isCatalogItem() ||
+                assets.resolve(song.id)?.let { it.uri == song.uri && it.path == song.path } == true
+
+            suspend fun resolve(entries: List<PlaylistSerializer.ParsedTrackEntry>): List<Song>? {
+                val result = PlaylistSerializer.resolveEntries(entries, available)
+                return result.takeIf { it.size == entries.size && it.all { song -> verified(song) } }
             }
 
             val remoteDocsByKey = HashMap<String, DocumentFile>()
@@ -98,13 +105,18 @@ class M3uSyncWorker(
                     remoteExists = existingDoc != null
                 )
 
+                if (action == M3uSyncAction.IN_SYNC) return@forEach
+                val songs = playlistDao.getSongsForPlaylist(entity.id).map { it.toSong() }
+                if (songs.map { it.id } != playlistDao.getSongIdsForPlaylist(entity.id) ||
+                    songs.any { !verified(it) }) return@forEach
                 when (action) {
                     M3uSyncAction.IMPORT_FROM_DOCUMENT -> {
+                        if (entity.id == "1") return@forEach
                         val doc = existingDoc ?: return@forEach
                         val content = readDocumentText(doc) ?: return@forEach
                         val parsed = PlaylistSerializer.parseM3u(content)
-                        val resolved = PlaylistSerializer.resolveEntries(parsed.entries, getAvailableSongs())
-                        if (resolved.isNotEmpty() || parsed.entries.isEmpty()) {
+                        val resolved = resolve(parsed.entries) ?: return@forEach
+                        if (resolved.isNotEmpty()) {
                             val entries = resolved.mapIndexed { idx, song ->
                                 PlaylistSongEntity(
                                     playlistId = entity.id,
@@ -122,7 +134,6 @@ class M3uSyncWorker(
                     }
 
                     M3uSyncAction.EXPORT_TO_DOCUMENT -> {
-                        val songs = playlistDao.getSongsForPlaylist(entity.id).map { it.toSong() }
                         val model = Playlist(
                             id = entity.id,
                             name = entity.name,
@@ -160,7 +171,7 @@ class M3uSyncWorker(
                 val content = readDocumentText(doc) ?: return@forEach
                 val parsed = PlaylistSerializer.parseM3u(content)
                 if (parsed.entries.isEmpty()) return@forEach
-                val resolved = PlaylistSerializer.resolveEntries(parsed.entries, getAvailableSongs())
+                val resolved = resolve(parsed.entries) ?: return@forEach
                 if (resolved.isEmpty()) return@forEach
 
                 val now = doc.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()

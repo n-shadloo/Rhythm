@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.app.Application
 import android.content.Context
 import android.net.Uri
@@ -38,13 +39,19 @@ class LibraryMetadataManager(
     private val getCurrentSong: () -> Song?,
     private val updateCurrentSongMetadata: (Song) -> Unit,
     private val bulkUpdateSongs: (Map<String, Song>) -> Unit,
-    private val pausePlaybackForWrite: ((String) -> Pair<Long, Boolean>?)? = null,
-    private val resumePlaybackAfterWrite: ((String, Pair<Long, Boolean>?) -> Unit)? = null
+    private val pausePlaybackForWrite: ((String) -> Triple<String, Long, Boolean>?)? = null,
+    private val resumePlaybackAfterWrite: ((String, Triple<String, Long, Boolean>?) -> Unit)? = null
 ) {
 
     companion object {
         private const val TAG = "LibraryMetadataManager"
         private const val MAX_EDITABLE_LYRICS_CHARS = 200_000
+    }
+
+    private val assets by lazy { CurrentAsset(context) }
+
+    private suspend fun requireCurrent(song: Song) {
+        checkNotNull(assets.preview(song)) { "Song changed or unavailable. Refresh the library." }
     }
 
     private val _pendingWriteRequest = MutableStateFlow<PendingWriteRequest?>(null)
@@ -78,10 +85,11 @@ class LibraryMetadataManager(
         onPermissionRequired: ((PendingWriteRequest) -> Unit)? = null
     ) {
         scope.launch {
-            var playbackState: Pair<Long, Boolean>? = null
+            var playbackState: Triple<String, Long, Boolean>? = null
             try {
                 val appContext = context.applicationContext
 
+                requireCurrent(song)
                 val tempArtworkUri = if (artworkUri != null) {
                     if (artworkUri.scheme == "http" || artworkUri.scheme == "https") {
                         try {
@@ -150,6 +158,7 @@ class LibraryMetadataManager(
                     song.albumArtist
                 }
 
+                requireCurrent(song)
                 playbackState = withContext(Dispatchers.Main) {
                     pausePlaybackForWrite?.invoke(song.id)
                 }
@@ -369,6 +378,12 @@ class LibraryMetadataManager(
         
         val songId = pendingRequest.song.id
         scope.launch {
+            if (assets.preview(pendingRequest.song, pendingRequest.version) == null) {
+                _pendingWriteRequest.compareAndSet(pendingRequest, null)
+                MediaUtils.cleanupPendingWriteRequest(pendingRequest)
+                onError("Song changed or unavailable. Refresh the library.")
+                return@launch
+            }
             val playbackState = withContext(Dispatchers.Main) {
                 pausePlaybackForWrite?.invoke(songId)
             }
@@ -478,6 +493,10 @@ class LibraryMetadataManager(
     ) {
         scope.launch {
             val appContext = context.applicationContext
+            if (songs.any { assets.preview(it) == null }) {
+                onComplete(0, songs.size)
+                return@launch
+            }
 
             val tempArtworkUri = if (artworkUri != null && artworkUri.scheme == "content") {
                 try {
@@ -506,6 +525,7 @@ class LibraryMetadataManager(
 
             songs.forEachIndexed { index, song ->
                 try {
+                    requireCurrent(song)
                     val newArtist = artist ?: song.artist
                     val newAlbum = album ?: song.album
                     val newGenre = genre ?: (song.genre ?: "")
@@ -665,11 +685,11 @@ class LibraryMetadataManager(
             if (songsNeedingPermission.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     val contentResolver = appContext.contentResolver
-                    val resolvedUris = songsNeedingPermission.map { 
-                        MediaUtils.getSpecificVolumeUri(appContext, it.id.toLongOrNull() ?: 0L) ?: it.uri 
-                    }
-                    val pendingIntent = MediaStore.createWriteRequest(contentResolver, resolvedUris)
+                    check(songsNeedingPermission.size <= 500)
+                    val versions = songsNeedingPermission.associate { it.id to checkNotNull(assets.previewVersion(it)) }
+                    val pendingIntent = MediaStore.createWriteRequest(contentResolver, songsNeedingPermission.map { it.uri })
                     val pendingRequest = PendingBatchWriteRequest(
+                        versions = versions,
                         intentSender = pendingIntent.intentSender,
                         songs = songsNeedingPermission,
                         artist = artist,
@@ -715,12 +735,18 @@ class LibraryMetadataManager(
 
         scope.launch {
             val appContext = context.applicationContext
+            if (pendingRequest.songs.any { assets.preview(it, pendingRequest.versions.getValue(it.id)) == null }) {
+                _pendingBatchWriteRequest.value = null
+                onError("Batch changed or unavailable. Refresh the library.")
+                return@launch
+            }
             var successCount = 0
             var failCount = 0
             val updatedSongs = mutableMapOf<String, Song>()
 
             pendingRequest.songs.forEachIndexed { index, song ->
                 try {
+                    checkNotNull(assets.preview(song, pendingRequest.versions.getValue(song.id)))
                     val newArtist = pendingRequest.artist ?: song.artist
                     val newAlbum = pendingRequest.album ?: song.album
                     val newGenre = pendingRequest.genre ?: (song.genre ?: "")
@@ -867,6 +893,7 @@ class LibraryMetadataManager(
         scope.launch {
             try {
                 val appContext = context.applicationContext
+                requireCurrent(song)
                 val cachedUri = saveArtworkToCache(appContext, song, artworkUri)
                 if (cachedUri != null) {
                     persistArtworkOverrideUri(appContext, song.id, cachedUri)
@@ -945,6 +972,10 @@ class LibraryMetadataManager(
                 Log.w(TAG, "Cannot embed lyrics - no current song")
                 return@launch
             }
+            if (assets.preview(song) == null) {
+                withContext(Dispatchers.Main) { onError?.invoke("Song changed or unavailable. Refresh the library.") }
+                return@launch
+            }
             val songId = song.id
             val playbackState = withContext(Dispatchers.Main) {
                 pausePlaybackForWrite?.invoke(songId)
@@ -952,6 +983,7 @@ class LibraryMetadataManager(
             try {
                 val appContext = context
 
+                requireCurrent(song)
                 // Early format check — OGG Opus and other unsupported codecs cannot be tag-edited
                 val fileExtension = run {
                     val projection = arrayOf(android.provider.MediaStore.Audio.Media.DATA)
@@ -1063,6 +1095,12 @@ class LibraryMetadataManager(
         }
         val songId = pendingRequest.song.id
         scope.launch {
+            if (assets.preview(pendingRequest.song, pendingRequest.version) == null) {
+                _pendingLyricsWriteRequest.compareAndSet(pendingRequest, null)
+                MediaUtils.cleanupPendingLyricsWriteRequest(pendingRequest)
+                onError("Song changed or unavailable. Refresh the library.")
+                return@launch
+            }
             val playbackState = withContext(Dispatchers.Main) {
                 pausePlaybackForWrite?.invoke(songId)
             }

@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -11,6 +12,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.net.toUri
 import androidx.room.withTransaction
+import chromahub.rhythm.app.core.domain.scan.editCatalog
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.ArtistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
@@ -90,7 +92,8 @@ internal fun RestoreGeneration.copyLibrary(target: RestoreGeneration) {
     }
 }
 
-internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, song: SongEntity) {
+internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, settings: AppSettings, song: SongEntity) {
+    val revision = db.recordingDao().revision()
     val uri = song.uri.toUri()
     check(uri.authority == MediaStore.AUTHORITY && uri.scheme == "content")
     val format = AudioFormatDetector.detectFormat(context, uri)
@@ -107,7 +110,7 @@ internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, song: So
         sampleRate = song.sampleRate ?: format.sampleRateHz.takeIf { it > 0 } ?: -1,
         channels = song.channels ?: format.channelCount.takeIf { it > 0 } ?: -1,
         codec = song.codec ?: format.codec)
-    if (updated != song) db.songDao().upsertAll(listOf(updated))
+    if (updated != song) check(db.editCatalog(settings, revision, listOf(updated)))
     check(db.songDao().getSongById(song.id) == updated)
 }
 
@@ -159,7 +162,11 @@ internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, son
     settings.setArtistSeparatorCacheSignature("$enabled|${if (enabled) delimiters else ""}")
 }
 
-internal suspend fun checkHistory(context: Context, db: RhythmDatabase) {
+internal suspend fun checkHistory(
+    context: Context, db: RhythmDatabase, cutoff: Long = System.currentTimeMillis(),
+    zone: String = java.time.ZoneId.systemDefault().id
+) {
+    HistoryIndex(db).freeze(context, cutoff, zone)
     val history = File(context.filesDir, "playback_history.json")
     if (!history.exists()) {
         check(!File(context.filesDir, "playback_history.json.tmp").exists())
@@ -170,12 +177,8 @@ internal suspend fun checkHistory(context: Context, db: RhythmDatabase) {
     }
     check(events.all { it.songId.isNotBlank() })
     val before = db.listeningStatsDao().getSpanCount()
-    if (before == 0 && events.isNotEmpty()) {
-        check(db.listeningStatsDao().getAllEngagements().isEmpty())
-    }
-    PlaybackStatsRoomBridge.backfillIfNeeded(context, db, events)
-    val expected = if (before > 0) before else events.count { it.durationMs > 0 }
-    check(db.listeningStatsDao().getSpanCount() == expected)
+    val inserted = PlaybackStatsRoomBridge.backfillIfNeeded(context, db, events)
+    check(db.listeningStatsDao().getSpanCount() == before + inserted)
 }
 
 internal suspend fun preparePlaylists(db: RhythmDatabase, settings: AppSettings, cutoff: Long) {

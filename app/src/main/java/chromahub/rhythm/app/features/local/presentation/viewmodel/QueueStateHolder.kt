@@ -5,7 +5,6 @@
 
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
-import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.Song
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Manages the state of the playback queue, including original order preservation
  * for shuffle operations.
  */
-class QueueStateHolder(private val appSettings: AppSettings? = null) {
+class QueueStateHolder() {
 
     /**
      * The original queue order before shuffling.
@@ -43,7 +42,6 @@ class QueueStateHolder(private val appSettings: AppSettings? = null) {
      */
     fun setOriginalQueueOrder(songs: List<Song>) {
         _originalQueueOrder.value = songs.toList()
-        appSettings?.setSavedOriginalQueue(songs.map { it.id })
     }
 
     /**
@@ -52,7 +50,6 @@ class QueueStateHolder(private val appSettings: AppSettings? = null) {
     fun saveOriginalQueueState(songs: List<Song>, sourceName: String?) {
         setOriginalQueueOrder(songs)
         _currentQueueSourceName.value = sourceName
-        appSettings?.setSavedOriginalQueueSource(sourceName)
     }
 
     /**
@@ -70,7 +67,6 @@ class QueueStateHolder(private val appSettings: AppSettings? = null) {
     fun clearOriginalQueue() {
         _originalQueueOrder.value = emptyList()
         _currentQueueSourceName.value = null
-        appSettings?.clearSavedOriginalQueue()
     }
 
     /**
@@ -80,8 +76,12 @@ class QueueStateHolder(private val appSettings: AppSettings? = null) {
     fun getFilteredOriginalQueue(currentSongs: List<Song>): List<Song> {
         if (_originalQueueOrder.value.isEmpty()) return currentSongs
 
-        val currentIds = currentSongs.map { it.id }.toSet()
-        return _originalQueueOrder.value.filter { it.id in currentIds }
+        val counts = currentSongs.groupingBy { it.id }.eachCount().toMutableMap()
+        return _originalQueueOrder.value.filter {
+            val count = counts.getOrDefault(it.id, 0)
+            if (count > 0) counts[it.id] = count - 1
+            count > 0
+        }
     }
 
     /**

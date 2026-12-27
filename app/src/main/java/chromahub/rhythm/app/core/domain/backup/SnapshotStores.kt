@@ -8,7 +8,11 @@ internal object SnapshotStores {
     val schemas = mapOf(
         9 to "1a766bc20f966392233ab880e6a63ffb",
         10 to "a04dce467dbde4c530973a377139b7e2",
-        11 to "3140a398267ad4a22a7e03b9c590ffd7"
+        11 to "3140a398267ad4a22a7e03b9c590ffd7",
+        12 to "958037351b629bee9e4a7fadede25671",
+        13 to "efe9bc6029c529de1c5cc118f5411a9d",
+        14 to "92c92e4ba93616362ca482c8b34995ac",
+        15 to "26fd669a8b518f10c50e7b25e1e8b9b3"
     )
     val base = mapOf(
         "songs" to "id", "artists" to "id", "song_artists" to "songId,artistName,groupByAlbumArtist",
@@ -19,10 +23,35 @@ internal object SnapshotStores {
         "listening_spans" to "id", "song_engagements" to "songId", "offline_tracks" to "songId",
         "pending_scrobbles" to "id", "sqlite_sequence" to "name"
     )
-    fun tables(version: Int) = when (version) {
+    fun tables(version: Int): Map<String, String> = when (version) {
         9 -> base
         10 -> current
         11 -> current + ("personal_evidence" to "archive,store,sourceKey")
+        12 -> current + mapOf(
+            "personal_evidence" to "archive,store,sourceKey",
+            "personal_recordings" to "id",
+            "personal_bindings" to "recordingId,version",
+            "personal_inventory" to "volume"
+        )
+        13 -> tables(12) + mapOf(
+            "personal_links" to "source,ordinal",
+            "personal_favorites" to "ordinal,songId",
+            "personal_checkpoint" to "slot"
+        )
+        14 -> tables(13) + mapOf(
+            "personal_operations" to "id",
+            "personal_subjects" to "operation,subject",
+            "personal_effects" to "operation,name",
+            "personal_lyrics" to "recordingId,revision,part"
+        )
+        15 -> tables(14) + mapOf(
+            "personal_history" to "batch",
+            "personal_history_rows" to "batch,store,ordinal",
+            "personal_occurrences" to "batch,token",
+            "personal_intervals" to "batch,token,sequence",
+            "personal_balances" to "batch,store,ordinal,subject",
+            "personal_history_reviews" to "batch,proof,revision"
+        )
         else -> error("Unsupported Room version")
     }
     val preferences = listOf(
@@ -43,7 +72,7 @@ internal object SnapshotStores {
     fun validate(manifest: JsonObject, names: Set<String>) {
         require(manifest["version"].toString() == "1")
         val version = manifest["roomVersion"].toString().toInt()
-        require(version in 10..11 && manifest["schema"].asString == schemas[version])
+        require(version in 10..15 && manifest["schema"].asString == schemas[version])
         UUID.fromString(manifest["sourceId"].asString)
         UUID.fromString(manifest["backupId"].asString)
         require(manifest["cutoffMs"].asLong > 0 && manifest["zone"].asString.isNotBlank())

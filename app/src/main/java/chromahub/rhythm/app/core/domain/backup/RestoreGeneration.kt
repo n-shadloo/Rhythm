@@ -1,5 +1,7 @@
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.room.Room
@@ -98,7 +100,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         }
     }
 
-    fun build(report: ForkArchive.Report, archive: String, checkpoint: (String) -> Unit): String {
+    suspend fun build(report: ForkArchive.Report, archive: String, checkpoint: (String) -> Unit): String {
         val stores = SnapshotStores
         val version = report.manifest["roomVersion"].asInt
         val tables = stores.tables(version)
@@ -150,7 +152,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                     else -> error("Unknown preference type")
                 }
                 require(!sensitiveKey.containsMatchIn(key) && AppSettings.portableKey(key))
-                if (store in runtimeStores || runtimeKey.containsMatchIn(key)) {
+                if (store in runtimeStores || (key != "saved_playback_position" && runtimeKey.containsMatchIn(key))) {
                     hold(path, key, row.toString())
                 } else {
                     expected[key] = decoded
@@ -202,6 +204,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                 checkpoint(path)
             }
             room.runInTransaction {
+                if (version < 12) RhythmDatabase.seedLegacyRecordings(db)
                 for ((store, key, record) in held) {
                     db.execSQL("INSERT INTO personal_evidence VALUES (?,?,?,?)", arrayOf(archive, store, key, record))
                 }
@@ -209,7 +212,6 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             }
         }
         checkpoint("evidence")
-        val hash = seal()
         // Read the actual cold database independently, including all event
         // occurrences, every slot and derived FTS column. No aggregate tolerance.
         read { room ->
@@ -266,8 +268,61 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         for ((name, expected) in expectedPreferences) {
             check(getSharedPreferences(name, MODE_PRIVATE).all == expected) { "Staged preferences changed" }
         }
+        read { room ->
+            val db = room.openHelper.readableDatabase
+            db.query("""SELECT e.expected FROM personal_effects e JOIN personal_operations o
+                ON o.id=e.operation WHERE o.kind='review' AND e.state='verified'""").use { rows ->
+                while (rows.moveToNext()) {
+                    val digest = rows.getString(0)
+                    check(Regex("[0-9a-f]{64}").matches(digest))
+                    check(report.entries["files/lyrics/review-v1/$digest"]?.sha256 == digest)
+                }
+            }
+            db.query("""SELECT l.recordingId,l.revision,l.part,l.payload,l.digest,l.offsetMs,l.timing,e.observed
+                FROM personal_lyrics l LEFT JOIN personal_effects e
+                ON e.operation='edit/' || l.recordingId || '/' || l.revision AND e.name='lyrics'
+                ORDER BY l.recordingId,l.revision,l.part""").use { rows ->
+                var previous: Pair<String, Long>? = null
+                var part = 0
+                var expected = ""
+                var offset = 0
+                var timing = ""
+                val hash = MessageDigest.getInstance("SHA-256")
+                while (rows.moveToNext()) {
+                    val key = rows.getString(0) to rows.getLong(1)
+                    if (key != previous) {
+                        if (previous != null) check(hash.digest().hex() == expected)
+                        previous = key
+                        part = 0
+                        expected = rows.getString(4)
+                        offset = rows.getInt(5)
+                        timing = rows.getString(6)
+                    }
+                    check(rows.getInt(2) == part++ && rows.getString(4) == expected &&
+                        rows.getInt(5) == offset && rows.getString(6) == timing && rows.getString(7) == expected)
+                    hash.update(java.util.Base64.getDecoder().decode(rows.getString(3)))
+                }
+                if (previous != null) check(hash.digest().hex() == expected)
+            }
+        }
+        if (version >= 15) read { room ->
+            HistoryIndex(room).reports()
+        }
         checkpoint("compared")
-        return hash
+        // Compare the exact source first. Preserve its rows in the archive,
+        // but never inherit reservations or executable approvals, even locally.
+        read { room ->
+            room.runInTransaction {
+                val db = room.openHelper.writableDatabase
+                db.execSQL("UPDATE personal_subjects SET reserved=NULL WHERE reserved IS NOT NULL")
+                db.execSQL("""UPDATE personal_effects SET state='held'
+                    WHERE state IN ('queued','intent')""")
+                db.execSQL("""UPDATE personal_operations SET state='held', consent=NULL
+                    WHERE state IN ('queued','running','consent')""")
+                integrity(db)
+            }
+        }
+        return seal()
     }
 
     private fun validateHistory(file: File) {
@@ -276,7 +331,8 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             while (reader.hasNext()) {
                 val event = JsonParser.parseReader(reader).asJsonObject
                 require(event.getValueString("songId").isNotBlank())
-                require(event["timestamp"].toString().toLongOrNull() != null)
+                require(event.has("timestamp"))
+                require(event["timestamp"].isJsonNull || event["timestamp"].toString().toLongOrNull() != null)
                 require(event["durationMs"].toString().toLongOrNull() != null)
                 for (key in listOf("startTimestamp", "endTimestamp")) {
                     event[key]?.takeUnless { it.isJsonNull }?.let { require(it.toString().toLongOrNull() != null) }
@@ -331,6 +387,38 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             db.query("SELECT 1 FROM playlist_songs GROUP BY playlistId,orderIndex HAVING count(*)>1 OR orderIndex<0").use {
                 check(!it.moveToFirst())
             }
+            db.query("""SELECT 1 FROM personal_operations o WHERE
+                (o.kind='edit' AND NOT EXISTS (SELECT 1 FROM personal_subjects s
+                    JOIN personal_lyrics l ON s.subject=l.recordingId AND l.revision=o.generation
+                    WHERE s.operation=o.id AND l.part=0))
+                OR NOT EXISTS (SELECT 1 FROM personal_subjects WHERE operation=o.id)
+                OR NOT EXISTS (SELECT 1 FROM personal_effects WHERE operation=o.id)
+                OR EXISTS (SELECT 1 FROM personal_subjects s WHERE s.operation=o.id AND
+                    ((s.reserved IS NOT NULL) != (o.state='running') OR s.reserved!=1))
+                OR EXISTS (SELECT 1 FROM personal_effects e WHERE e.operation=o.id AND
+                    ((o.state='verified' AND e.state!='verified') OR
+                     (e.state='verified' AND e.observed IS NOT e.expected) OR
+                     (o.state IN ('held','cancelled','stale') AND e.state IN ('queued','intent'))))
+                LIMIT 1""").use { check(!it.moveToFirst()) }
+            db.query("SELECT slot,revision,epoch,payload FROM personal_checkpoint").use { rows ->
+                if (rows.moveToFirst()) {
+                    check(rows.count == 1 && rows.getLong(0) == 1L && rows.getLong(1) >= 0 && rows.getLong(2) >= 0)
+                    if (!rows.isNull(3)) SavedQueue.decode(rows.getString(3))
+                }
+            }
+            db.query("SELECT songId,ordinal FROM personal_favorites ORDER BY ordinal").use { rows ->
+                while (rows.moveToNext()) check(rows.getString(0).isNotBlank() && rows.getLong(1) == rows.position.toLong())
+            }
+            db.query("""SELECT 1 FROM personal_recordings r
+                LEFT JOIN personal_bindings b ON b.recordingId=r.id AND b.active=1
+                LEFT JOIN songs s ON s.id=r.id
+                WHERE (r.status='active') != (b.recordingId IS NOT NULL)
+                    OR (r.status='active' AND (s.id IS NULL OR b.locator != s.uri
+                        OR r.uri != s.uri OR s.dateAdded != COALESCE(r.originalMs, 0)))
+                LIMIT 1""").use { check(!it.moveToFirst()) }
+            db.query("""SELECT 1 FROM personal_bindings
+                WHERE (active IS NOT NULL AND active != 1) OR (active IS NULL) != (validUntil IS NOT NULL)
+                    OR length(sha256) != 64 OR version < 1 LIMIT 1""").use { check(!it.moveToFirst()) }
             db.execSQL("INSERT INTO songs_fts(songs_fts) VALUES('integrity-check')")
         }
     }

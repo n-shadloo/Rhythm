@@ -970,7 +970,7 @@ fun PlayerScreen(
             isStreamingMode = isStreamingMode,
             onDismiss = { showLyricsEditorDialog = false },
             onSave = { editedLyrics, timeOffset, format ->
-                musicViewModel.saveEditedLyrics(editedLyrics, timeOffset, format)
+                song?.let { musicViewModel.saveEditedLyrics(it.id, editedLyrics, timeOffset, format) }
             },
             onRefresh = {
                 musicViewModel.clearLyricsCacheAndRefetch()

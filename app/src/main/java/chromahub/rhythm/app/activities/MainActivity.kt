@@ -986,7 +986,8 @@ class MainActivity : AppCompatActivity() {
                 
                 // Extract metadata on a background thread
                 val song = withContext(Dispatchers.IO) {
-                    MediaUtils.extractMetadataFromUri(applicationContext, uri)
+                    MediaUtils.findSongInMediaStore(applicationContext, uri)
+                        ?: MediaUtils.extractMetadataFromUri(applicationContext, uri)
                 }
                 
                 Log.d(TAG, "Extracted song metadata: ${song.title} by ${song.artist} from ${song.album}")
@@ -1001,13 +1002,6 @@ class MainActivity : AppCompatActivity() {
                 
                 // Play the external file
                 musicViewModel.playExternalAudioFile(song)
-                
-                // Verify playback started with timeout
-                val playbackStarted = waitForPlaybackStart(timeoutMs = 3000)
-                if (!playbackStarted) {
-                    Log.w(TAG, "Playback didn't start, using fallback method")
-                    fallbackPlayExternalFile(uri)
-                }
                 
             } catch (e: Exception) {
                 Log.e(TAG, "Error processing external audio file", e)
@@ -1115,19 +1109,6 @@ class MainActivity : AppCompatActivity() {
             if (!musicViewModel.isServiceConnected() && now - lastConnectAttemptMs >= 1000L) {
                 musicViewModel.connectToMediaService()
                 lastConnectAttemptMs = now
-            }
-            delay(100)
-        }
-        return false
-    }
-    
-    private suspend fun waitForPlaybackStart(timeoutMs: Long): Boolean {
-        val startTime = System.currentTimeMillis()
-        delay(500) // Initial delay to let playback initialize
-        
-        while (System.currentTimeMillis() - startTime < timeoutMs) {
-            if (musicViewModel.isPlaying()) {
-                return true
             }
             delay(100)
         }

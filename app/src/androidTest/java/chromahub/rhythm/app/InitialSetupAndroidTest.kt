@@ -1,6 +1,31 @@
 package chromahub.rhythm.app
 
 import android.content.ContentValues
+import android.os.Bundle
+import androidx.media3.session.MediaSession
+import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionResult
+import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
+import chromahub.rhythm.app.infrastructure.service.player.RhythmMediaDataSourceFactory
+import chromahub.rhythm.app.infrastructure.service.player.queueItem
+import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
+import chromahub.rhythm.app.infrastructure.service.player.shuffleIndices
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.common.Player
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
+import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
+import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
+import chromahub.rhythm.app.infrastructure.service.player.PreloadController
+import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.infrastructure.service.player.ServiceQueue
+import chromahub.rhythm.app.infrastructure.service.player.occurrence
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import android.content.ContextWrapper
 import android.provider.MediaStore
 import androidx.room.testing.MigrationTestHelper
@@ -16,7 +41,10 @@ import chromahub.rhythm.app.core.domain.backup.SetupJob
 import chromahub.rhythm.app.core.domain.backup.SetupRun
 import chromahub.rhythm.app.core.domain.backup.SnapshotCapture
 import chromahub.rhythm.app.core.domain.backup.installedRun
+import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.shared.data.model.AppSettings
+import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,13 +215,15 @@ class InitialSetupAndroidTest {
 
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->
         InitialSetup(context, db, session, revision = { "local" }, lookup = { false }).start(true)
-        assertEquals("no-match", session.catalog.setup().jobs().single { it.name == "lyrics/$id" }.outcome)
+        val key = db.songDao().getAllSongs().single { it.uri.endsWith("/$id") }.id
+        assertTrue(key.startsWith("local_"))
+        assertEquals("no-match", session.catalog.setup().jobs().single { it.name == "lyrics/$key" }.outcome)
     }
 
     @Test fun offlineRequiresRetryAndCandidateRequiresExplicitKeep() = withAudio { db, session, id ->
         var calls = 0
         val setup = InitialSetup(context, db, session, revision = { "local" }, lookup = {
-            if (it.id != id) false else {
+            if (!it.uri.endsWith("/$id")) false else {
                 calls++
                 if (calls == 1) error("offline")
                 true
@@ -203,11 +233,215 @@ class InitialSetupAndroidTest {
         assertEquals(1, calls)
         assertNull(installedRun(context))
         check((runCatching { setup.start(true) }.exceptionOrNull() as SearchBlocked).candidate)
-        val job = "lyrics/$id"
+        val key = db.songDao().getAllSongs().single { it.uri.endsWith("/$id") }.id
+        val job = "lyrics/$key"
         assertNull(installedRun(context))
         setup.start(true, keep = job)
         assertEquals("kept", session.catalog.setup().jobs().single { it.name == job }.outcome)
         assertEquals(2, calls)
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun changedBytesAtSameLocatorCannotInheritHistory() = withAudio { db, _, row ->
+        val engine = MediaScanEngine(context, db, AppSettings(context, setup = true))
+        val before = engine.performScan().single { it.uri.lastPathSegment == row }
+        db.openHelper.writableDatabase.execSQL("INSERT INTO song_engagements VALUES (?,7,77,1,0)", arrayOf(before.id))
+        val assets = CurrentAsset(context, db)
+        assertEquals(before.id, assets.preview(before)?.id)
+        val item = db.resolveQueue(listOf(before.queueItem())).single()
+        val factory = RhythmMediaDataSourceFactory.createResolvingDataSourceFactory(app, assets)
+        fun readByte(): Int {
+            val source = factory.createDataSource()
+            try {
+                source.open(androidx.media3.datasource.DataSpec.Builder().setUri(before.uri)
+                    .setKey(checkNotNull(item.localConfiguration?.customCacheKey)).build())
+                return source.read(ByteArray(1), 0, 1)
+            } finally {
+                source.close()
+            }
+        }
+        assertEquals(1, readByte())
+        val file = java.io.File(checkNotNull(before.path))
+        val mtime = file.lastModified()
+        java.io.RandomAccessFile(file, "rw").use { it.seek(16043); it.write(1) }
+        check(file.setLastModified(mtime))
+        assertThrows(java.io.IOException::class.java) { readByte() }
+        assertNull(assets.forUri(before.uri))
+        assertNull(assets.preview(before))
+        val after = engine.performScan().single { it.uri.lastPathSegment == row }
+        assertFalse(before.id == after.id)
+        assertEquals(before.id, db.listeningStatsDao().getAllEngagements().single().songId)
+    }
+
+    @Test fun emptyWhitelistDoesNotDestroyOriginalDateOrEdits() = withAudio { db, _, row ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val before = engine.performScan().single { it.uri.lastPathSegment == row }
+        db.openHelper.writableDatabase.execSQL("UPDATE songs SET title='Edited' WHERE id=?", arrayOf(before.id))
+        settings.setMediaScanMode(MediaScanMode.WHITELIST)
+        assertTrue(engine.performScan(forceRefresh = true).isEmpty())
+        settings.setMediaScanMode(MediaScanMode.BLACKLIST)
+        val after = engine.performScan().single { it.uri.lastPathSegment == row }
+        assertEquals("Edited", after.title)
+        assertEquals(before.id, after.id)
+        assertEquals(before.dateAdded, after.dateAdded)
+    }
+
+    @Test fun realMediaStoreMoveKeepsTheRecordingAndOriginalDate() = withAudio { db, _, row ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val first = engine.performScan().single { it.uri.lastPathSegment == row }
+        check(context.contentResolver.update(first.uri, ContentValues().apply {
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/step05/")
+            put(MediaStore.Audio.Media.DISPLAY_NAME, "moved-${temp.root.name}.wav")
+        }, null, null) == 1)
+        val moved = engine.performScan().single { it.uri == first.uri }
+        assertTrue(moved.path!!.contains("/Music/step05/moved-"))
+        assertEquals(first.id, moved.id)
+        assertEquals(first.dateAdded, moved.dateAdded)
+        assertEquals(2, db.recordingDao().history().count { it.recordingId == first.id })
+        assertEquals(moved.id, engine.performScan().single { it.uri == first.uri }.id)
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun serviceRestoresExactPausedOccurrenceAndRebindsPreloadedQueue() = withAudio { db, _, row ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val song = engine.performScan().single { it.uri.lastPathSegment == row }
+        val library = SavedLibrary(context, settings, db)
+        val original = checkNotNull(SavedQueue.import(listOf(song.id, song.id, song.id),
+            listOf(song.id, song.id, song.id), 1, 313, "Synthetic", true, Player.REPEAT_MODE_ALL))
+        val queue = original.copy(traversal = original.slots.reversed().map { it.token })
+        checkNotNull(library.save(library.load(), queue, emptyList()))
+        withContext(Dispatchers.Main) {
+            val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+            val assets = CurrentAsset(context, db)
+            val factory = RhythmMediaDataSourceFactory.createMediaSourceFactory(app, assets)
+            val player = ExoPlayer.Builder(app).setMediaSourceFactory(factory).build()
+            var resets = 0
+            val service = ServiceQueue(context, scope, { player }, db, settings) { resets++ }
+            val command = SessionCommand(RESTORE_QUEUE, Bundle.EMPTY)
+            val callback = object : MediaSession.Callback {
+                override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo) =
+                    MediaSession.ConnectionResult.accept(
+                        MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(command).build(),
+                        MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
+                    )
+
+                override fun onCustomCommand(session: MediaSession, controller: MediaSession.ControllerInfo,
+                    customCommand: SessionCommand, args: Bundle) = service.restoreReply()
+            }
+            val session = MediaSession.Builder(app, player).setCallback(callback).setId("synthetic-rebind").build()
+            val future = androidx.media3.session.MediaController.Builder(app, session.token).buildAsync()
+            val controller = withContext(Dispatchers.IO) { future.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+            val preload = PreloadController(app, settings,
+                RhythmMediaDataSourceFactory.createMediaSourceFactory(app, assets))
+            suspend fun requestQueue(): Bundle {
+                val reply = controller.sendCustomCommand(command, Bundle.EMPTY)
+                val result = withContext(Dispatchers.IO) { reply.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+                assertEquals(SessionResult.RESULT_SUCCESS, result.resultCode)
+                return result.extras
+            }
+            try {
+                service.observe()
+                val ack = requestQueue()
+                assertTrue(ack.getBoolean("restored"))
+                assertEquals(queue.slots[1].token, ack.getString(OCCURRENCE))
+                assertEquals(1, player.currentMediaItemIndex)
+                assertEquals(313L, player.currentPosition)
+                assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
+                assertTrue(player.shuffleModeEnabled)
+                assertFalse(player.playWhenReady)
+                assertFalse(player.isPlaying)
+                withTimeout(6000) { while (controller.mediaItemCount != 3) delay(20) }
+                assertEquals(queue.slots[1].token, controller.currentMediaItem?.occurrence)
+                assertFalse(controller.playWhenReady)
+                assertEquals(313L, controller.currentPosition)
+                withTimeout(6000) { while (player.playbackState != Player.STATE_READY) delay(20) }
+                assertNull(player.playerError)
+                assertEquals(313L, player.currentPosition)
+                val before = List(3) { player.getMediaItemAt(it) }
+                preload.addOrUpdateQueue(before)
+                preload.setPlayingIndex(1)
+                assertTrue(preload.getPreloadedMediaSource(before[2]) != null)
+                player.seekTo(2, 427)
+                service.capture()
+                assertFalse(requestQueue().getBoolean("restored"))
+                assertEquals(2, player.currentMediaItemIndex)
+                assertEquals(427L, player.currentPosition)
+                withContext(Dispatchers.IO) {
+                    check(context.contentResolver.update(song.uri, ContentValues().apply {
+                        put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/step06/")
+                        put(MediaStore.Audio.Media.DISPLAY_NAME, "moved-${temp.root.name}.wav")
+                    }, null, null) == 1)
+                    val moved = engine.performScan().single { it.id == song.id }
+                    assertTrue(moved.path!!.contains("/Music/step06/"))
+                    assertNull(CurrentAsset(context, db).preview(song))
+                    assertEquals(moved.id, CurrentAsset(context, db).preview(moved)?.id)
+                }
+                withTimeout(6000) { while (resets < 2) delay(20) }
+                withTimeout(6000) { while (player.playbackState != Player.STATE_READY) delay(20) }
+                assertNull(player.playerError)
+                val after = List(3) { player.getMediaItemAt(it) }
+                preload.addOrUpdateQueue(after)
+                assertNull(preload.getPreloadedMediaSource(before[2]))
+                assertTrue(preload.getPreloadedMediaSource(after[2]) != null)
+                assertEquals(before.map { it.occurrence }, after.map { it.occurrence })
+                assertTrue(after.all { it.localConfiguration?.uri == song.uri })
+                assertTrue(after.all { it.localConfiguration?.customCacheKey?.endsWith("/2/${song.id}") == true })
+                assertFalse(player.playWhenReady)
+                assertEquals(2, player.currentMediaItemIndex)
+                assertEquals(427L, player.currentPosition)
+                withTimeout(6000) { while (controller.currentMediaItemIndex != 2) delay(20) }
+                assertEquals(queue.slots.map { it.token }, List(3) { controller.getMediaItemAt(it).occurrence })
+                assertEquals(427L, controller.currentPosition)
+                assertFalse(controller.playWhenReady)
+                assertEquals(listOf(2, 1, 0), player.shuffleIndices()?.toList())
+                player.shuffleModeEnabled = false
+                val firstToken = queue.slots.first().token
+                assertFalse(service.manualShuffle(firstToken, true, true))
+                assertEquals(427L, player.currentPosition)
+                player.seekTo(0, 123)
+                assertTrue(service.manualShuffle(firstToken, true, true))
+                assertEquals(firstToken, player.currentMediaItem?.occurrence)
+                assertEquals(123L, player.currentPosition)
+                assertTrue(service.manualShuffle(firstToken, false, true))
+                assertEquals(queue.original, List(3) { player.getMediaItemAt(it).occurrence })
+                assertEquals(123L, player.currentPosition)
+                assertFalse(player.playWhenReady)
+                player.seekTo(2, 427)
+                service.capture()
+                withTimeout(6000) {
+                    while (SavedQueue.decode(checkNotNull(library.load().payload)).index != 2) delay(20)
+                }
+                settings.setQueuePersistenceEnabled(false)
+                service.capture()
+                assertNull(library.load().payload)
+                service.restore()
+                assertEquals(427L, player.currentPosition)
+                assertFalse(player.isPlaying)
+            } finally {
+                scope.cancel()
+                controller.release()
+                session.release()
+                player.release()
+                preload.release()
+            }
+        }
+    }
+
+    @Test fun realVolumeReportsItsUnfilteredCount() = fixture { db, _ ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val count = checkNotNull(context.contentResolver.query(MediaStore.Audio.Media.getContentUri(volume),
+            arrayOf("_id"), null, null, null)).use { it.count }
+        engine.performScan()
+        val report = checkNotNull(engine.report.value)
+        assertTrue(report.complete)
+        assertEquals(count, db.recordingDao().inventory().single { it.volume == volume }.rawCount)
+        android.util.Log.i("RecordingTest", "Primary raw count=$count, complete=${report.complete}")
+        if (count == 0) assertTrue(report.observations.none { it.volume == volume })
     }
 
     private fun withAudio(block: suspend (RhythmDatabase, RestoreSession, String) -> Unit) = fixture { db, session ->

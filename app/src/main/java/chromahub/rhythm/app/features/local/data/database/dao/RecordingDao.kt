@@ -1,0 +1,84 @@
+package chromahub.rhythm.app.features.local.data.database.dao
+
+import androidx.room.Dao
+import androidx.room.Embedded
+import androidx.room.Insert
+import androidx.room.Query
+import androidx.room.Update
+import androidx.room.Upsert
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
+import chromahub.rhythm.app.features.local.data.database.entity.Recording
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
+import chromahub.rhythm.app.features.local.data.database.entity.VolumeInventory
+
+@Dao
+interface RecordingDao {
+    @Query("SELECT * FROM personal_bindings WHERE recordingId=:id AND active=1")
+    suspend fun binding(id: String): AssetBinding?
+
+    @Query("SELECT recordingId FROM personal_bindings WHERE locator=:uri AND active=1")
+    suspend fun owners(uri: String): List<String>
+
+    @Query("SELECT recordingId FROM personal_bindings WHERE path=:path AND active=1")
+    suspend fun ownersAtPath(path: String): List<String>
+
+    data class Playable(@Embedded val song: SongEntity, val version: Long)
+
+    @Query("""SELECT s.*,b.version FROM songs s JOIN personal_recordings r ON r.id=s.id
+        JOIN personal_bindings b ON b.recordingId=s.id AND b.active=1
+        WHERE r.status='active' AND s.id IN (:ids) AND s.uri=b.locator AND s.path IS b.path""")
+    suspend fun playableChunk(ids: List<String>): List<Playable>
+
+    suspend fun playable(ids: List<String>) = ids.chunked(450).flatMap { playableChunk(it) }
+
+    @Query("SELECT COALESCE(SUM(version), 0) FROM personal_bindings WHERE active=1")
+    fun bindingChanges(): kotlinx.coroutines.flow.Flow<Long>
+
+    @Query("SELECT COALESCE(SUM(revision), 0) FROM personal_recordings")
+    suspend fun revision(): Long
+
+    @Query("SELECT * FROM personal_recordings WHERE id IN (:ids) AND status='active'")
+    suspend fun active(ids: List<String>): List<Recording>
+
+    @Query("SELECT * FROM personal_recordings")
+    suspend fun recordings(): List<Recording>
+
+    @Query("SELECT * FROM personal_bindings ORDER BY recordingId,version")
+    suspend fun history(): List<AssetBinding>
+
+    @Query("""SELECT b.* FROM personal_bindings b JOIN
+        (SELECT recordingId, MAX(version) AS version FROM personal_bindings GROUP BY recordingId)
+        USING (recordingId, version)""")
+    suspend fun latest(): List<AssetBinding>
+
+    @Query("SELECT * FROM personal_inventory ORDER BY volume")
+    suspend fun inventory(): List<VolumeInventory>
+
+    @Upsert
+    suspend fun publish(volumes: List<VolumeInventory>)
+
+    @Insert
+    suspend fun insert(recordings: List<Recording>)
+
+    // The update statement never includes originalRaw, originalMs or dateSource.
+    data class Change(
+        @Embedded val song: SongEntity,
+        val status: String,
+        val revision: Long,
+        val metadataRevision: Long
+    )
+
+    @Update(entity = Recording::class)
+    suspend fun applyChanges(changes: List<Change>)
+
+    suspend fun update(recordings: List<Recording>) = applyChanges(recordings.map {
+        Change(it.song, it.status, it.revision, it.metadataRevision)
+    })
+
+    @Insert
+    suspend fun bind(bindings: List<AssetBinding>)
+
+    @Query("""UPDATE personal_bindings SET active=NULL, validUntil=:until
+        WHERE recordingId=:id AND active=1""")
+    suspend fun close(id: String, until: Long)
+}
