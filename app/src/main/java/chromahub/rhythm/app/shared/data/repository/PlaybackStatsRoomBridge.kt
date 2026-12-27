@@ -38,7 +38,9 @@ internal object PlaybackStatsRoomBridge {
         for (event in events) {
             if (event.songId.isBlank() || event.durationMs <= 0L) continue
             val started = event.startMillis()
-            val ended = maxOf(started, event.endMillis())
+            val ended = event.endMillis()
+            // A missing primitive timestamp decodes to zero. Retain it as undated evidence only.
+            if (started < 0 || ended <= started) continue
             spans.add(
                 ListeningSpanEntity(
                     songId = event.songId,
@@ -74,23 +76,26 @@ internal object PlaybackStatsRoomBridge {
         context: Context,
         database: RhythmDatabase,
         eventsSnapshot: List<PlaybackStatsRepository.PlaybackEvent>
-    ) {
+    ): Int {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        if (prefs.getBoolean(KEY_BACKFILL_COMPLETE, false)) return
+        if (prefs.getBoolean(KEY_BACKFILL_COMPLETE, false)) return 0
 
-        database.withTransaction {
+        val inserted = database.withTransaction {
             val dao = database.listeningStatsDao()
-            if (dao.getSpanCount() == 0) {
+            // Aggregate-only history can outlive every individual span.
+            if (dao.getSpanCount() == 0 && dao.getAllEngagements().isEmpty()) {
                 val mapped = mapEventsToEntities(eventsSnapshot)
                 if (mapped.spans.isNotEmpty()) {
                     mapped.spans.chunked(250).forEach { dao.insertSpans(it) }
                     mapped.engagements.chunked(250).forEach { dao.upsertEngagements(it) }
                     Log.i(TAG, "Backfilled ${mapped.spans.size} spans and ${mapped.engagements.size} engagements into Room")
                 }
-            }
+                mapped.spans.size
+            } else 0
         }
         prefs.edit { putBoolean(KEY_BACKFILL_COMPLETE, true) }
+        return inserted
     }
 
     suspend fun recordEvent(

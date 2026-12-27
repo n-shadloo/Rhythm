@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.content.Context
 import android.net.Uri
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
@@ -48,7 +49,7 @@ internal class RestoreSession(
         return scope
     }
 
-    private fun stage(scope: RestoreGeneration, password: String): Pair<String, ForkArchive.Report> {
+    private suspend fun stage(scope: RestoreGeneration, password: String): Pair<String, ForkArchive.Report> {
         val input = scope.root.resolve("source")
         val sha = input.sha256()
         val report = scope.decode(input, password, boundary)
@@ -102,6 +103,7 @@ internal class RestoreSession(
         if (!source.inputStream().buffered().use(ForkArchive::isSnapshot)) {
             val legacy = source.inputStream().use { BackupInspection.inspect(it, password) }
             quarantineLegacy(scope.root, legacy)
+            scope.read { HistoryIndex(it).archive(legacy) }
             commit(old.copy(checkpoint = "legacy"))
             return@withLock
         }
@@ -126,9 +128,20 @@ internal class RestoreSession(
         commit(RestoreState(active = ref, rescue = previous, checkpoint = "active"))
     }
 
+    suspend fun legacyHistory() = lock.withLock {
+        val current = state()
+        check(current.checkpoint == "legacy")
+        val root = directory.resolve(UUID.fromString(current.pending!!).toString())
+        check(root.resolve("library.db").isFile)
+        val expected = "archive/${root.resolve("source").sha256()}"
+        RestoreGeneration(context, root).read { db ->
+            HistoryIndex(db).reports().also { check(it.single().batch.batch == expected && it.single().repairs.isEmpty()) }
+        }
+    }
+
     private fun overlaps(previous: RestoreGeneration, incoming: ForkArchive.Report): Boolean {
         val stores = SnapshotStores
-        val substantive = stores.tables(14).keys - setOf("sqlite_sequence", "songs_fts")
+        val substantive = stores.tables(15).keys - setOf("sqlite_sequence", "songs_fts")
         for (table in substantive) {
             val file = previous.root.resolve("room/$table")
             if (file.length() == 0L || file.sha256() == incoming.entries["room/$table"]?.sha256) continue
@@ -172,7 +185,7 @@ internal class RestoreSession(
         val ref = checkNotNull(current.active)
         val scope = verified(ref)
         scope.read { db ->
-            check(db.openHelper.readableDatabase.version == 14)
+            check(db.openHelper.readableDatabase.version == 15)
             block(scope, db)
         }.also { verified(ref) }
     }

@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -161,7 +162,11 @@ internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, son
     settings.setArtistSeparatorCacheSignature("$enabled|${if (enabled) delimiters else ""}")
 }
 
-internal suspend fun checkHistory(context: Context, db: RhythmDatabase) {
+internal suspend fun checkHistory(
+    context: Context, db: RhythmDatabase, cutoff: Long = System.currentTimeMillis(),
+    zone: String = java.time.ZoneId.systemDefault().id
+) {
+    HistoryIndex(db).freeze(context, cutoff, zone)
     val history = File(context.filesDir, "playback_history.json")
     if (!history.exists()) {
         check(!File(context.filesDir, "playback_history.json.tmp").exists())
@@ -172,12 +177,8 @@ internal suspend fun checkHistory(context: Context, db: RhythmDatabase) {
     }
     check(events.all { it.songId.isNotBlank() })
     val before = db.listeningStatsDao().getSpanCount()
-    if (before == 0 && events.isNotEmpty()) {
-        check(db.listeningStatsDao().getAllEngagements().isEmpty())
-    }
-    PlaybackStatsRoomBridge.backfillIfNeeded(context, db, events)
-    val expected = if (before > 0) before else events.count { it.durationMs > 0 }
-    check(db.listeningStatsDao().getSpanCount() == expected)
+    val inserted = PlaybackStatsRoomBridge.backfillIfNeeded(context, db, events)
+    check(db.listeningStatsDao().getSpanCount() == before + inserted)
 }
 
 internal suspend fun preparePlaylists(db: RhythmDatabase, settings: AppSettings, cutoff: Long) {

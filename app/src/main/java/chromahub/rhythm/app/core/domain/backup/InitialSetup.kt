@@ -82,6 +82,10 @@ internal class InitialSetup(
         if (target != null) check(target.root.resolve("library.db").isFile)
         val db = target?.database() ?: original
         try {
+            work("history") {
+                checkHistory(scope, db, run.cutoff, run.zone)
+                "verified"
+            }
             val settings = AppSettings(scope, setup = true)
             val generation = "${run.id}/$input"
             work("scan") {
@@ -131,10 +135,6 @@ internal class InitialSetup(
             }
             work("artists") {
                 indexArtists(db, settings, songs)
-                "verified"
-            }
-            work("history") {
-                checkHistory(scope, db)
                 "verified"
             }
             work("playlists") {
@@ -234,13 +234,13 @@ private suspend fun verifyPreservation(
         check(before == after || (before.active == true && after.active == null &&
             before.copy(active = null, validUntil = after.validUntil) == after))
     }
-    for ((table, order) in SnapshotStores.tables(14)) {
-        val appendOnly = table in setOf("personal_operations", "personal_subjects", "personal_effects")
+    for ((table, order) in SnapshotStores.tables(15)) {
+        val appendOnly = table !in SnapshotStores.tables(14) || table in setOf("personal_operations", "personal_subjects", "personal_effects")
         if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue
         val query = "SELECT * FROM $table ORDER BY " + if (appendOnly) "rowid" else order
         old.query(query).use { before ->
-            if (table == "listening_spans" && before.count == 0) return@use
+            if (table in setOf("listening_spans", "song_engagements") && before.count == 0) return@use
             live.query(query).use { after ->
                 while (before.moveToNext()) {
                     check(after.moveToNext())

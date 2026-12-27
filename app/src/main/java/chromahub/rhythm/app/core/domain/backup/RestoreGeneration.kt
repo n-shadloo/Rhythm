@@ -1,6 +1,7 @@
 package chromahub.rhythm.app.core.domain.backup
 
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.room.Room
@@ -99,7 +100,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         }
     }
 
-    fun build(report: ForkArchive.Report, archive: String, checkpoint: (String) -> Unit): String {
+    suspend fun build(report: ForkArchive.Report, archive: String, checkpoint: (String) -> Unit): String {
         val stores = SnapshotStores
         val version = report.manifest["roomVersion"].asInt
         val tables = stores.tables(version)
@@ -304,6 +305,9 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                 if (previous != null) check(hash.digest().hex() == expected)
             }
         }
+        if (version >= 15) read { room ->
+            HistoryIndex(room).reports()
+        }
         checkpoint("compared")
         // Compare the exact source first. Preserve its rows in the archive,
         // but never inherit reservations or executable approvals, even locally.
@@ -327,7 +331,8 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             while (reader.hasNext()) {
                 val event = JsonParser.parseReader(reader).asJsonObject
                 require(event.getValueString("songId").isNotBlank())
-                require(event["timestamp"].toString().toLongOrNull() != null)
+                require(event.has("timestamp"))
+                require(event["timestamp"].isJsonNull || event["timestamp"].toString().toLongOrNull() != null)
                 require(event["durationMs"].toString().toLongOrNull() != null)
                 for (key in listOf("startTimestamp", "endTimestamp")) {
                     event[key]?.takeUnless { it.isJsonNull }?.let { require(it.toString().toLongOrNull() != null) }

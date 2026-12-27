@@ -11,7 +11,8 @@ internal object SnapshotStores {
         11 to "3140a398267ad4a22a7e03b9c590ffd7",
         12 to "958037351b629bee9e4a7fadede25671",
         13 to "efe9bc6029c529de1c5cc118f5411a9d",
-        14 to "92c92e4ba93616362ca482c8b34995ac"
+        14 to "92c92e4ba93616362ca482c8b34995ac",
+        15 to "26fd669a8b518f10c50e7b25e1e8b9b3"
     )
     val base = mapOf(
         "songs" to "id", "artists" to "id", "song_artists" to "songId,artistName,groupByAlbumArtist",
@@ -43,6 +44,14 @@ internal object SnapshotStores {
             "personal_effects" to "operation,name",
             "personal_lyrics" to "recordingId,revision,part"
         )
+        15 -> tables(14) + mapOf(
+            "personal_history" to "batch",
+            "personal_history_rows" to "batch,store,ordinal",
+            "personal_occurrences" to "batch,token",
+            "personal_intervals" to "batch,token,sequence",
+            "personal_balances" to "batch,store,ordinal,subject",
+            "personal_history_reviews" to "batch,proof,revision"
+        )
         else -> error("Unsupported Room version")
     }
     val preferences = listOf(
@@ -63,7 +72,7 @@ internal object SnapshotStores {
     fun validate(manifest: JsonObject, names: Set<String>) {
         require(manifest["version"].toString() == "1")
         val version = manifest["roomVersion"].toString().toInt()
-        require(version in 10..14 && manifest["schema"].asString == schemas[version])
+        require(version in 10..15 && manifest["schema"].asString == schemas[version])
         UUID.fromString(manifest["sourceId"].asString)
         UUID.fromString(manifest["backupId"].asString)
         require(manifest["cutoffMs"].asLong > 0 && manifest["zone"].asString.isNotBlank())

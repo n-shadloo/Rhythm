@@ -68,12 +68,19 @@ import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEn
         WorkSubject::class,
         WorkEffect::class,
         LyricPart::class,
+        HistoryBatch::class,
+        HistoryRow::class,
+        HistoryOccurrence::class,
+        HistoryInterval::class,
+        HistoryBalance::class,
+        HistoryDecision::class,
         VolumeInventory::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 abstract class RhythmDatabase : RoomDatabase() {
+    abstract fun historyDao(): HistoryDao
     abstract fun workDao(): WorkDao
     abstract fun savedStateDao(): SavedStateDao
     abstract fun recordingDao(): RecordingDao
@@ -508,6 +515,8 @@ abstract class RhythmDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15: Migration = historyMigration
+
         fun getInstance(context: Context): RhythmDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: openLibrary(context).also { INSTANCE = it }
@@ -535,7 +544,8 @@ abstract class RhythmDatabase : RoomDatabase() {
                 MIGRATION_10_12,
                 MIGRATION_11_12,
                 MIGRATION_12_13,
-                MIGRATION_13_14
+                MIGRATION_13_14,
+                MIGRATION_14_15
             )
             .build()
     }

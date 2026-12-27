@@ -116,9 +116,10 @@ class RhythmDatabaseMigrationAndroidTest {
 
     @Test fun directAndChainedRecordingUpgradesRetainEvidenceAndSearch() {
         val routes = with(RhythmDatabase) {
-            listOf(listOf(MIGRATION_9_12), listOf(MIGRATION_10_12), listOf(MIGRATION_11_12),
+            (listOf(listOf(MIGRATION_9_12), listOf(MIGRATION_10_12), listOf(MIGRATION_11_12),
                 listOf(MIGRATION_9_11, MIGRATION_11_12), listOf(MIGRATION_10_11, MIGRATION_11_12), emptyList())
-                .map { it + MIGRATION_12_13 + MIGRATION_13_14 } + listOf(listOf(MIGRATION_13_14))
+                .map { it + MIGRATION_12_13 + MIGRATION_13_14 } + listOf(listOf(MIGRATION_13_14), emptyList()))
+                .map { it + MIGRATION_14_15 }
         }
         for ((index, route) in routes.withIndex()) {
             val start = route.first().startVersion
@@ -132,7 +133,7 @@ class RhythmDatabaseMigrationAndroidTest {
                 if (start == 9) db.execSQL("INSERT INTO playlist_songs VALUES ('orphan','8',1)")
                 else db.execSQL("INSERT INTO song_engagements VALUES ('7',4,5,6,7)")
             }
-            helper.runMigrationsAndValidate(name, 14, true, *route.toTypedArray()).use { db ->
+            helper.runMigrationsAndValidate(name, 15, true, *route.toTypedArray()).use { db ->
                 RhythmDatabase.seedLegacyRecordings(db)
                 db.query("SELECT * FROM personal_recordings").use {
                     assertEquals(1, it.count)
@@ -149,7 +150,8 @@ class RhythmDatabaseMigrationAndroidTest {
                 assertEquals(0L, counts["personal_favorites"])
                 assertEquals(0L, counts["personal_links"])
                 assertEquals(0L, counts["personal_checkpoint"])
-                for (table in listOf("operations", "subjects", "effects", "lyrics")) {
+                for (table in listOf("operations", "subjects", "effects", "lyrics", "history",
+                    "history_rows", "occurrences", "intervals", "balances", "history_reviews")) {
                     assertEquals(0L, counts["personal_$table"])
                 }
                 assertEquals(1L, counts[if (start == 9) "personal_evidence" else "song_engagements"])
@@ -163,6 +165,11 @@ class RhythmDatabaseMigrationAndroidTest {
                     AND namespace='media' AND volume='v' AND epoch='e' AND alias='7' AND active=1""").use {
                     check(it.moveToFirst())
                     assertTrue(it.getString(3).contains("alias_active"))
+                }
+                db.query("""EXPLAIN QUERY PLAN SELECT token FROM personal_occurrences
+                    WHERE recordingId='gone' AND timestamp>=0""").use {
+                    check(it.moveToFirst())
+                    assertTrue(it.getString(3).contains("recordingId_timestamp"))
                 }
                 fun hits(word: String) = db.query("SELECT docid FROM songs_fts WHERE songs_fts MATCH ?", arrayOf(word)).use { it.count }
                 assertEquals(1, hits("Edited"))
