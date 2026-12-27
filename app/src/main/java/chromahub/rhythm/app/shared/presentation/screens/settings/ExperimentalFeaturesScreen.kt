@@ -125,8 +125,6 @@ import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShap
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShapes
 import chromahub.rhythm.app.shared.presentation.components.common.buildSplashBackdropShapes
 import chromahub.rhythm.app.shared.presentation.components.common.SplashBackgroundOrbs
-import chromahub.rhythm.app.shared.presentation.viewmodel.AppUpdaterViewModel
-import chromahub.rhythm.app.shared.presentation.viewmodel.rememberAppUpdaterViewModel
 import chromahub.rhythm.app.shared.presentation.viewmodel.rememberMusicViewModel
 import chromahub.rhythm.app.shared.presentation.viewmodel.AppVersion
 import chromahub.rhythm.app.ui.theme.getFontPreviewStyle
@@ -203,8 +201,6 @@ fun LabsSettingsScreen(
     
     val forcePlayerCompactMode by appSettings.forcePlayerCompactMode.collectAsState()
     
-    val updaterViewModel: AppUpdaterViewModel = rememberAppUpdaterViewModel()
-    val latestVersion by updaterViewModel.latestVersion.collectAsState()
 
     var showRestartDialog by remember { mutableStateOf(false) }
     var restartDialogMessage by remember { mutableStateOf("") }
@@ -262,9 +258,15 @@ fun LabsSettingsScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
                 )
             } catch (e: Exception) {
-                Log.w("ExperimentalFeatures", "Failed to persist URI permission for $treeUri", e)
+                Log.w("ExperimentalFeatures", "Failed to persist playlist folder permission")
+                Toast.makeText(context, R.string.exp_m3u8_sync_disabled, Toast.LENGTH_SHORT).show()
+                return@rememberLauncherForActivityResult
             }
             appSettings.setPlaylistSyncUri(treeUri.toString())
+            if (appSettings.playlistSyncUri.value == null) {
+                Toast.makeText(context, R.string.exp_m3u8_sync_disabled, Toast.LENGTH_SHORT).show()
+                return@rememberLauncherForActivityResult
+            }
             chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.enqueue(context)
             Toast.makeText(context, R.string.exp_m3u8_sync_enabled, Toast.LENGTH_SHORT).show()
         }
@@ -486,9 +488,9 @@ fun LabsSettingsScreen(
                         ),
                         SettingItem(
                             icon = MaterialSymbolIcon("history"),
-                            title = stringResource(R.string.exp_undo_restore),
+                            title = stringResource(R.string.restore_review),
                             description = if (hasSafetyRollback) {
-                                stringResource(R.string.exp_rollback_available)
+                                stringResource(R.string.restore_legacy)
                             } else {
                                 stringResource(R.string.exp_rollback_none)
                             },
@@ -496,7 +498,6 @@ fun LabsSettingsScreen(
                                 if (hasSafetyRollback) {
                                     musicViewModel.restoreLastSafetyRollback()
                                     rollbackRefreshCounter++
-                                    Toast.makeText(context, R.string.exp_rollback_restored, Toast.LENGTH_SHORT).show()
                                 }
                             },
                             enabled = hasSafetyRollback,

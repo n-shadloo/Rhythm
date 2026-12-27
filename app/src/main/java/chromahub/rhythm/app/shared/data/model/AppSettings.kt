@@ -25,7 +25,6 @@ import chromahub.rhythm.app.util.StoragePathUtils
 import chromahub.rhythm.app.worker.BackupWorker
 import chromahub.rhythm.app.worker.RhythmPulseNotificationWorker
 import chromahub.rhythm.app.worker.UpdateNotificationWorker
-import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.core.domain.library.LibraryTabPolicy
 import java.io.File
 import java.util.Date // Import Date for timestamp
@@ -120,7 +119,7 @@ enum class LyricsApiPriority(val displayName: String) {
 /**
  * Singleton class to manage all app settings using SharedPreferences
  */
-class AppSettings private constructor(context: Context) {
+class AppSettings internal constructor(context: Context, setup: Boolean = false) {
     companion object {
         private const val PREFS_NAME = "rhythm_preferences"
         
@@ -457,10 +456,10 @@ class AppSettings private constructor(context: Context) {
         // Playlist Playback Behavior
         
         // Backup and Restore
-        private const val KEY_LAST_BACKUP_TIMESTAMP = "last_backup_timestamp"
-        private const val KEY_AUTO_BACKUP_ENABLED = "auto_backup_enabled"
-        private const val KEY_BACKUP_LOCATION = "backup_location"
-        private const val KEY_PLAYLIST_SYNC_URI = "playlist_sync_uri"
+        private const val KEY_LAST_BACKUP_TIMESTAMP = "personal_last_backup_timestamp"
+        private const val KEY_AUTO_BACKUP_ENABLED = "personal_auto_backup_enabled"
+        private const val KEY_BACKUP_LOCATION = "personal_backup_location"
+        private const val KEY_PLAYLIST_SYNC_URI = "personal_playlist_sync_uri"
         
         // Sleep Timer
         private const val KEY_SLEEP_TIMER_ACTIVE = "sleep_timer_active"
@@ -692,6 +691,29 @@ class AppSettings private constructor(context: Context) {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: AppSettings(context.applicationContext).also { INSTANCE = it }
             }
+        }
+
+        internal fun portableKey(key: String): Boolean {
+            // A portable archive cannot authorize work or establish readiness on this install.
+            when (key) {
+                KEY_SPOTIFY_CLIENT_SECRET, KEY_SPOTIFY_CLIENT_ID, "scrobble_librefm_session_key",
+                "scrobble_listenbrainz_token", "scrobble_maloja_token",
+                "playlist_sync_uri", "backup_location", "auto_backup_enabled", "last_backup_timestamp",
+                KEY_PLAYLIST_SYNC_URI, KEY_BACKUP_LOCATION, KEY_AUTO_BACKUP_ENABLED, KEY_LAST_BACKUP_TIMESTAMP,
+                KEY_ONBOARDING_COMPLETED, KEY_ONBOARDING_RESUME_STEP, KEY_INITIAL_MEDIA_SCAN_COMPLETED,
+                KEY_UPDATES_ENABLED, KEY_AUTO_CHECK_FOR_UPDATES, KEY_UPDATE_NOTIFICATIONS_ENABLED,
+                KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, KEY_UPDATE_CHANNEL, KEY_UPDATE_SOURCE,
+                KEY_UPDATE_CHECK_INTERVAL_HOURS -> return false
+            }
+            return !transientGuardKey(key)
+        }
+
+        private fun transientGuardKey(key: String): Boolean {
+            return key == KEY_RHYTHM_GUARD_TIMEOUT_UNTIL_MS ||
+                key == KEY_RHYTHM_GUARD_TIMEOUT_REASON ||
+                key == KEY_RHYTHM_GUARD_TIMEOUT_STARTED_AT_MS ||
+                key == KEY_RHYTHM_GUARD_TIMEOUT_COOLDOWN_UNTIL_MS ||
+                key == KEY_RHYTHM_GUARD_NEXT_ALLOWED_LIMIT_MINUTES
         }
 
         fun defaultAllowedFormats(): Set<String> = setOf(
@@ -2007,8 +2029,8 @@ class AppSettings private constructor(context: Context) {
     )
     val embeddedArtworkExtractionLosslessStatus: StateFlow<Boolean> = _embeddedArtworkExtractionLosslessStatus.asStateFlow()
 
-    // App Updater Settings
-private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CHECK_FOR_UPDATES, BuildConfig.FLAVOR != "fdroid"))
+    // Upstream controls cannot be enabled by saved preferences or a restored archive.
+    private val _autoCheckForUpdates = MutableStateFlow(false)
     val autoCheckForUpdates: StateFlow<Boolean> = _autoCheckForUpdates.asStateFlow()
     
     private val _updateChannel = MutableStateFlow(prefs.getString(KEY_UPDATE_CHANNEL, "stable") ?: "stable")
@@ -2017,13 +2039,13 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     private val _updateSource = MutableStateFlow(prefs.getString(KEY_UPDATE_SOURCE, "installed") ?: "installed")
     val updateSource: StateFlow<String> = _updateSource.asStateFlow()
     
-    private val _updatesEnabled = MutableStateFlow(prefs.getBoolean(KEY_UPDATES_ENABLED, BuildConfig.FLAVOR != "fdroid"))
+    private val _updatesEnabled = MutableStateFlow(false)
     val updatesEnabled: StateFlow<Boolean> = _updatesEnabled.asStateFlow()
     
-    private val _updateNotificationsEnabled = MutableStateFlow(prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS_ENABLED, BuildConfig.FLAVOR != "fdroid"))
+    private val _updateNotificationsEnabled = MutableStateFlow(false)
     val updateNotificationsEnabled: StateFlow<Boolean> = _updateNotificationsEnabled.asStateFlow()
 
-    private val _updateStatusNotificationsEnabled = MutableStateFlow(prefs.getBoolean(KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, false))
+    private val _updateStatusNotificationsEnabled = MutableStateFlow(false)
     val updateStatusNotificationsEnabled: StateFlow<Boolean> = _updateStatusNotificationsEnabled.asStateFlow()
 
     // Media Scan Mode
@@ -2347,7 +2369,9 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     private val _backupLocation = MutableStateFlow(prefs.getString(KEY_BACKUP_LOCATION, null))
     val backupLocation: StateFlow<String?> = _backupLocation.asStateFlow()
 
-    private val _playlistSyncUri = MutableStateFlow(prefs.getString(KEY_PLAYLIST_SYNC_URI, null))
+    private val _playlistSyncUri = MutableStateFlow(
+        prefs.getString(KEY_PLAYLIST_SYNC_URI, null)?.takeIf { hasPlaylistGrant(it.toUri()) }
+    )
     val playlistSyncUri: StateFlow<String?> = _playlistSyncUri.asStateFlow()
     
     // Media Scan Tracking
@@ -2381,20 +2405,13 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         migrateLegacyArtworkPreferenceIfNeeded()
         normalizeArtworkPreferenceStateIfNeeded()
 
-        // Defer non-critical WorkManager scheduling to background thread
-        Thread {
+        // Only the live settings singleton schedules recurring work.
+        if (!setup) Thread {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             if (prefs.getBoolean(KEY_AUTO_BACKUP_ENABLED, false)) {
                 scheduleAutoBackup()
             }
-            if (prefs.getBoolean(KEY_UPDATES_ENABLED, false) &&
-                prefs.getBoolean(KEY_AUTO_CHECK_FOR_UPDATES, false) &&
-                (
-                    prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS_ENABLED, false) ||
-                        prefs.getBoolean(KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, false)
-                    )) {
-                scheduleUpdateNotificationWorker()
-            }
+            cancelUpdateNotificationWorker()
             if (prefs.getBoolean(KEY_RHYTHM_PULSE_NOTIFICATIONS_ENABLED, false)) {
                 scheduleRhythmPulseNotificationWorker()
             }
@@ -4296,16 +4313,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     }
 
     // App Updater Settings Methods
-    fun setAutoCheckForUpdates(enable: Boolean) {
-        prefs.edit { putBoolean(KEY_AUTO_CHECK_FOR_UPDATES, enable) }
-        _autoCheckForUpdates.value = enable
-
-        if (shouldRunUpdateNotificationWorker()) {
-            scheduleUpdateNotificationWorker()
-        } else {
-            cancelUpdateNotificationWorker()
-        }
-    }
+    fun setAutoCheckForUpdates(enable: Boolean) = Unit
 
     fun setUpdateChannel(channel: String) {
         prefs.edit { putString(KEY_UPDATE_CHANNEL, channel) }
@@ -4317,40 +4325,11 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _updateSource.value = source
     }
 
-    fun setUpdatesEnabled(enable: Boolean) {
-        prefs.edit { putBoolean(KEY_UPDATES_ENABLED, enable) }
-        _updatesEnabled.value = enable
-        
-        // Update WorkManager scheduling based on new state
-        if (shouldRunUpdateNotificationWorker()) {
-            scheduleUpdateNotificationWorker()
-        } else {
-            cancelUpdateNotificationWorker()
-        }
-    }
+    fun setUpdatesEnabled(enable: Boolean) = Unit
 
-    fun setUpdateNotificationsEnabled(enable: Boolean) {
-        prefs.edit { putBoolean(KEY_UPDATE_NOTIFICATIONS_ENABLED, enable) }
-        _updateNotificationsEnabled.value = enable
-        
-        // Update WorkManager scheduling
-        if (shouldRunUpdateNotificationWorker()) {
-            scheduleUpdateNotificationWorker()
-        } else {
-            cancelUpdateNotificationWorker()
-        }
-    }
+    fun setUpdateNotificationsEnabled(enable: Boolean) = Unit
 
-    fun setUpdateStatusNotificationsEnabled(enable: Boolean) {
-        prefs.edit { putBoolean(KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, enable) }
-        _updateStatusNotificationsEnabled.value = enable
-
-        if (shouldRunUpdateNotificationWorker()) {
-            scheduleUpdateNotificationWorker()
-        } else {
-            cancelUpdateNotificationWorker()
-        }
-    }
+    fun setUpdateStatusNotificationsEnabled(enable: Boolean) = Unit
 
     fun setMediaScanMode(mode: MediaScanMode) {
         val changed = _mediaScanMode.value != mode
@@ -4378,10 +4357,6 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     fun setUpdateCheckIntervalHours(hours: Int) {
         prefs.edit { putInt(KEY_UPDATE_CHECK_INTERVAL_HOURS, hours) }
         _updateCheckIntervalHours.value = hours
-
-        if (shouldRunUpdateNotificationWorker()) {
-            scheduleUpdateNotificationWorker()
-        }
     }
 
     // Beta Program Methods
@@ -4913,38 +4888,6 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         }
     }
     
-    /**
-     * Schedule periodic update notification checks using WorkManager
-     * This implements a webhook-style system using smart polling
-     */
-    private fun shouldRunUpdateNotificationWorker(): Boolean {
-        return _updatesEnabled.value &&
-            _autoCheckForUpdates.value &&
-            (_updateNotificationsEnabled.value || _updateStatusNotificationsEnabled.value)
-    }
-
-    private fun scheduleUpdateNotificationWorker() {
-        try {
-            // Get the check interval from settings (default 6 hours)
-            val intervalHours = _updateCheckIntervalHours.value.toLong()
-            
-            val workRequest = PeriodicWorkRequestBuilder<chromahub.rhythm.app.worker.UpdateNotificationWorker>(
-                intervalHours, TimeUnit.HOURS,
-                30, TimeUnit.MINUTES // Flex interval
-            ).build()
-            
-            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
-                chromahub.rhythm.app.worker.UpdateNotificationWorker.WORK_NAME,
-                ExistingPeriodicWorkPolicy.UPDATE, // Update if interval changes
-                workRequest
-            )
-            
-            Log.d("AppSettings", "Update notification worker scheduled: checks every $intervalHours hours")
-        } catch (e: Exception) {
-            Log.e("AppSettings", "Failed to schedule update notification worker", e)
-        }
-    }
-
     private fun scheduleRhythmPulseNotificationWorker() {
         try {
             val intervalHours = _rhythmPulseNotificationIntervalHours.value.toLong().coerceIn(6L, 72L)
@@ -4980,30 +4923,23 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
      */
     private fun cancelUpdateNotificationWorker() {
         try {
-            WorkManager.getInstance(context).cancelUniqueWork(
-                chromahub.rhythm.app.worker.UpdateNotificationWorker.WORK_NAME
-            )
+            val work = WorkManager.getInstance(context)
+            work.cancelUniqueWork(UpdateNotificationWorker.WORK_NAME)
+            // WorkManager tags even non-unique immediate requests with the worker class name.
+            work.cancelAllWorkByTag(UpdateNotificationWorker::class.java.name)
+            context.getSharedPreferences("app_updater_downloads", Context.MODE_PRIVATE).edit { clear() }
+            val notifications = context.getSystemService(android.app.NotificationManager::class.java)
+            for (channel in listOf("app_updates", "app_update_status", "update_download_progress")) {
+                notifications.deleteNotificationChannel(channel)
+            }
             Log.d("AppSettings", "Update notification worker cancelled")
         } catch (e: Exception) {
             Log.e("AppSettings", "Failed to cancel update notification worker", e)
         }
     }
     
-    /**
-     * Trigger an immediate update check (useful for testing)
-     */
-    fun triggerImmediateUpdateCheck() {
-        try {
-            val workRequest = OneTimeWorkRequestBuilder<chromahub.rhythm.app.worker.UpdateNotificationWorker>()
-                .build()
-            
-            WorkManager.getInstance(context).enqueue(workRequest)
-            Log.d("AppSettings", "Immediate update check triggered")
-        } catch (e: Exception) {
-            Log.e("AppSettings", "Failed to trigger immediate update check", e)
-        }
-    }
-    
+    fun triggerImmediateUpdateCheck() = cancelUpdateNotificationWorker()
+
     fun setBackupLocation(location: String?) {
         if (location == null) {
             prefs.edit { remove(KEY_BACKUP_LOCATION) }
@@ -5013,8 +4949,13 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _backupLocation.value = location
     }
 
+    fun hasPlaylistGrant(tree: Uri): Boolean =
+        context.contentResolver.persistedUriPermissions.any {
+            it.uri == tree && it.isReadPermission && it.isWritePermission
+        }
+
     fun setPlaylistSyncUri(uri: String?) {
-        if (uri.isNullOrBlank()) {
+        if (uri.isNullOrBlank() || !hasPlaylistGrant(uri.toUri())) {
             prefs.edit { remove(KEY_PLAYLIST_SYNC_URI) }
             _playlistSyncUri.value = null
         } else {
@@ -5044,13 +4985,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             key == KEY_SONG_CUSTOM_LRC_FILES
     }
 
-    fun isRhythmGuardTransientRuntimeKey(key: String): Boolean {
-        return key == KEY_RHYTHM_GUARD_TIMEOUT_UNTIL_MS ||
-            key == KEY_RHYTHM_GUARD_TIMEOUT_REASON ||
-            key == KEY_RHYTHM_GUARD_TIMEOUT_STARTED_AT_MS ||
-            key == KEY_RHYTHM_GUARD_TIMEOUT_COOLDOWN_UNTIL_MS ||
-            key == KEY_RHYTHM_GUARD_NEXT_ALLOWED_LIMIT_MINUTES
-    }
+    fun isRhythmGuardTransientRuntimeKey(key: String) = transientGuardKey(key)
 
     fun isStatsAndRhythmGuardBackupKey(key: String): Boolean {
         if (isRhythmGuardTransientRuntimeKey(key)) {
@@ -5087,10 +5022,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         key: String,
         sections: BackupRestoreSections
     ): Boolean {
-        if (isRhythmGuardTransientRuntimeKey(key)) {
-            return false
-        }
-
+        if (!portableKey(key)) return false
         return when {
             isLibraryBackupKey(key) -> sections.includeLibraryData
             isStatsAndRhythmGuardBackupKey(key) -> sections.includeStatsAndRhythmGuard
@@ -5369,6 +5301,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
     /**
      * Restores app data from a backup JSON string
      */
+    @Deprecated("Use RestoreSession. The old in-place writer cannot provide atomic restore.", level = DeprecationLevel.ERROR)
     fun restoreFromBackup(
         backupJson: String,
         sections: BackupRestoreSections = BackupRestoreSections()
@@ -5591,6 +5524,7 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
             
             }
             
+            if (sections.includeGeneralSettings || sections.includeLibraryData) setPlaylistSyncUri(null)
             // Refresh all StateFlows to reflect the restored data
             refreshAllStateFlows()
             clearRhythmGuardListeningTimeout()
@@ -5963,24 +5897,15 @@ private val _autoCheckForUpdates = MutableStateFlow(prefs.getBoolean(KEY_AUTO_CH
         _externalPlayerAutoCloseOnFinish.value = prefs.getBoolean(KEY_EXTERNAL_PLAYER_AUTO_CLOSE_ON_FINISH, false)
         
         // App Updates
-        _autoCheckForUpdates.value = prefs.getBoolean(KEY_AUTO_CHECK_FOR_UPDATES, BuildConfig.FLAVOR != "fdroid")
         _updateChannel.value = prefs.getString(KEY_UPDATE_CHANNEL, "stable") ?: "stable"
         _updateSource.value = prefs.getString(KEY_UPDATE_SOURCE, "installed") ?: "installed"
-        _updatesEnabled.value = prefs.getBoolean(KEY_UPDATES_ENABLED, BuildConfig.FLAVOR != "fdroid")
-        _updateNotificationsEnabled.value = prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS_ENABLED, BuildConfig.FLAVOR != "fdroid")
-        _updateStatusNotificationsEnabled.value = prefs.getBoolean(KEY_UPDATE_STATUS_NOTIFICATIONS_ENABLED, false)
         _mediaScanMode.value = MediaScanMode.fromValue(prefs.getString(KEY_MEDIA_SCAN_MODE, "blacklist") ?: "blacklist")
         _includeHiddenWhitelistedMedia.value = prefs.getBoolean(KEY_INCLUDE_HIDDEN_WHITELISTED_MEDIA, true)
         _manualLibraryScanOnly.value = prefs.getBoolean(KEY_MANUAL_LIBRARY_SCAN_ONLY, false)
         _updateCheckIntervalHours.value = prefs.getInt(KEY_UPDATE_CHECK_INTERVAL_HOURS, 6)
         
-        // Re-schedule update notification worker if settings changed
-        if (shouldRunUpdateNotificationWorker()) {
-            scheduleUpdateNotificationWorker()
-        } else {
-            cancelUpdateNotificationWorker()
-        }
-        
+        cancelUpdateNotificationWorker()
+
         // Beta Program
         _hasShownBetaPopup.value = prefs.getBoolean(KEY_HAS_SHOWN_BETA_POPUP, false)
         

@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.infrastructure.widget.glance
 
+import chromahub.rhythm.app.RhythmApplication
 import android.annotation.SuppressLint
 import android.content.Context
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -60,6 +61,7 @@ class RhythmStatsWidget : GlanceAppWidget() {
     override val stateDefinition: GlanceStateDefinition<*> = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
+        if (RhythmApplication.recovering) return
         val appSettings = try {
             chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(context)
         } catch (e: Exception) {

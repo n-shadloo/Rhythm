@@ -99,7 +99,7 @@ class TourPlanBuilderTest {
     }
 
     @Test
-    fun `complete keeps every legacy topic`() {
+    fun `complete omits upstream updates`() {
         val plan = steps(path = TourPath.COMPLETE)
         listOf(
             OnboardingStep.AUDIO_PLAYBACK,
@@ -109,7 +109,6 @@ class TourPlanBuilderTest {
             OnboardingStep.LIBRARY_SETUP,
             OnboardingStep.WIDGETS,
             OnboardingStep.INTEGRATIONS,
-            OnboardingStep.UPDATER,
             OnboardingStep.BACKUP_RESTORE,
             OnboardingStep.RHYTHM_STATS,
             OnboardingStep.SETUP_FINISHED
@@ -210,13 +209,13 @@ class TourPlanBuilderTest {
     }
 
     @Test
-    fun `paused updates surface the updater`() {
+    fun `paused and beta settings cannot surface the upstream updater`() {
         assertFalse(steps().contains(OnboardingStep.UPDATER))
-        assertTrue(
+        assertFalse(
             steps(signals = defaultSignals(updatesEnabled = false))
                 .contains(OnboardingStep.UPDATER)
         )
-        assertTrue(
+        assertFalse(
             steps(signals = defaultSignals(updateChannel = "beta"))
                 .contains(OnboardingStep.UPDATER)
         )

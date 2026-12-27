@@ -20,6 +20,7 @@ import android.media.audiofx.AudioEffect
 import android.net.Uri
 import android.provider.MediaStore
 import android.util.Log
+import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.infrastructure.service.player.MissingLocalMediaClassifier
 import chromahub.rhythm.app.shared.data.model.AutoEQDatabase
 import chromahub.rhythm.app.shared.data.model.AutoEQProfile
@@ -77,7 +78,9 @@ import chromahub.rhythm.app.util.ImageUtils
 import chromahub.rhythm.app.util.ColorExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
+import com.google.gson.JsonObject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
@@ -134,22 +137,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     sealed class RestoreResult {
         object Idle : RestoreResult()
-        object Queued : RestoreResult()
-        data class Success(val wasQueued: Boolean) : RestoreResult()
+        object Held : RestoreResult()
         data class Failure(val errorMessage: String) : RestoreResult()
     }
 
-    data class QueuedRestore(
-        val backupJson: String,
-        val sections: AppSettings.BackupRestoreSections,
-        val passphrase: String? = null,
-        val onResult: (Boolean) -> Unit
-    )
-
     private val _restoreResult = MutableStateFlow<RestoreResult>(RestoreResult.Idle)
     val restoreResult: StateFlow<RestoreResult> = _restoreResult.asStateFlow()
-
-    private var pendingRestore: QueuedRestore? = null
 
     fun clearRestoreResult() {
         _restoreResult.value = RestoreResult.Idle
@@ -391,13 +384,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val favoriteChangeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
-                "chromahub.rhythm.app.action.FAVORITE_CHANGED" -> {
+                "${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED" -> {
                     Log.d(TAG, "Received favorite change notification from service")
                     // Refresh favorite songs and playlists from settings
                     refreshFavoriteSongs()
                     loadSavedPlaylists()
                 }
-                "chromahub.rhythm.app.action.WIDGET_TOGGLE_FAVORITE" -> {
+                "${BuildConfig.APPLICATION_ID}.action.WIDGET_TOGGLE_FAVORITE" -> {
                     Log.d(TAG, "Received favorite toggle from widget")
                     // Toggle favorite for current song
                     _currentSong.value?.let { song ->
@@ -1437,8 +1430,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         
         // Register broadcast receiver for favorite changes from service and widget
         val filter = IntentFilter().apply {
-            addAction("chromahub.rhythm.app.action.FAVORITE_CHANGED")
-            addAction("chromahub.rhythm.app.action.WIDGET_TOGGLE_FAVORITE")
+            addAction("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED")
+            addAction("${BuildConfig.APPLICATION_ID}.action.WIDGET_TOGGLE_FAVORITE")
             addAction(MediaPlaybackService.ACTION_SHUFFLE_STATE_CHANGED)
             addAction(MediaPlaybackService.BROADCAST_SLEEP_TIMER_STATUS)
         }
@@ -2725,22 +2718,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 _isMediaScanning.value = false // Hide media scan loader
                 _isLibraryRefreshing.value = false // Reset pull-to-refresh state
                 
-                // Process pending restore if queued
-                val queued = pendingRestore
-                if (queued != null) {
-                    pendingRestore = null
-                    Log.d(TAG, "Executing queued restore operation...")
-                    val success = repository.backupRestoreManager.restoreFromBackupPayload(
-                        queued.backupJson,
-                        queued.sections,
-                        queued.passphrase
-                    )
-                    if (success) {
-                        reloadPlaylistsFromSettings()
-                    }
-                    queued.onResult(success)
-                }
-                
                 // Ensure MediaScanLoader doesn't get stuck by dispatching a completion event
                 // This is a safety measure for cases where the StateFlow updates might not trigger UI properly
                 try {
@@ -3354,6 +3331,29 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         metadataManagerHelper.cancelPendingBatchMetadataWrite()
     }
     
+    private val pendingPlays = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
+
+    suspend fun exportSnapshot(destination: Uri, passphrase: String) = withContext(Dispatchers.IO) {
+        pendingPlays.toList().joinAll()
+        if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
+        repository.backupRestoreManager.exportSnapshot(destination, passphrase, playbackStatsRepository) {
+            withContext(Dispatchers.Main.immediate) {
+                check(pendingPlays.isEmpty() && !playbackStatsRepository.hasPendingWrites() &&
+                    savedPlaylistRevision == playlistRevision.get()) {
+                    "Playback or playlist changed during snapshot"
+                }
+                // Evidence of the open occurrence, never a finalized play or scrobble.
+                currentPlaybackSongId?.let { id ->
+                    JsonObject().apply {
+                        addProperty("songId", id)
+                        addProperty("elapsedMs", calculateActualPlaybackTime())
+                        addProperty("playing", isCurrentlyPlaying)
+                    }
+                }
+            }
+        }
+    }
+
     suspend fun createBackupPayload(
         sections: AppSettings.BackupRestoreSections = AppSettings.BackupRestoreSections(),
         passphrase: String? = null
@@ -3364,79 +3364,46 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun hasSafetyRollbackSnapshot(): Boolean = repository.backupRestoreManager.hasSafetySnapshot()
 
-    fun restoreLastSafetyRollback() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val success = repository.backupRestoreManager.restoreLastSafetySnapshot()
-            withContext(Dispatchers.Main) {
-                if (success) {
-                    reloadPlaylistsFromSettings()
-                    _restoreResult.value = RestoreResult.Success(wasQueued = false)
-                } else {
-                    _restoreResult.value = RestoreResult.Failure("No valid pre-restore safety snapshot available")
+    suspend fun prepareRestore(): Boolean {
+        fun idle() = !_isLibraryRefreshing.value && !_isMediaScanning.value &&
+            !_isPlaying.value && !isCurrentlyPlaying && mediaController?.playWhenReady != true
+        if (!idle()) return false
+        return withContext(Dispatchers.IO) {
+            pendingPlays.toList().joinAll()
+            if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
+            playbackStatsRepository.withWriterCutoff {
+                val app = getApplication<Application>()
+                for (name in chromahub.rhythm.app.core.domain.backup.SnapshotStores.preferences) {
+                    if (!app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit()) return@withWriterCutoff false
+                }
+                withContext(Dispatchers.Main.immediate) {
+                    idle() && pendingPlays.isEmpty() && !playbackStatsRepository.hasPendingWrites() &&
+                        savedPlaylistRevision == playlistRevision.get() &&
+                        chromahub.rhythm.app.core.domain.backup.RestoreSession.directory(app).mkdir()
                 }
             }
         }
     }
 
-    /**
-     * Restores app data from a backup JSON string. If a media scan is active,
-     * the restore is queued until the scan finishes.
-     */
+    fun restoreLastSafetyRollback() {
+        viewModelScope.launch(Dispatchers.IO) {
+            reportLegacy(repository.backupRestoreManager.restoreLastSafetySnapshot())
+        }
+    }
+
     fun restoreFromBackup(
         backupJson: String,
         sections: AppSettings.BackupRestoreSections = AppSettings.BackupRestoreSections(),
         passphrase: String? = null
     ) {
-        if (_isLibraryRefreshing.value || _isMediaScanning.value) {
-            Log.d(TAG, "Media scan is active. Queueing backup restore.")
-            pendingRestore = QueuedRestore(backupJson, sections, passphrase) { success ->
-                if (success) {
-                    _restoreResult.value = RestoreResult.Success(wasQueued = true)
-                } else {
-                    _restoreResult.value = RestoreResult.Failure("Invalid backup format, wrong passphrase, or corrupted data")
-                }
-            }
-            _restoreResult.value = RestoreResult.Queued
-        } else {
-            Log.d(TAG, "No active scan. Applying non-blocking atomic backup restore.")
-            viewModelScope.launch(Dispatchers.IO) {
-                val success = repository.backupRestoreManager.restoreFromBackupPayload(backupJson, sections, passphrase)
-                withContext(Dispatchers.Main) {
-                    if (success) {
-                        reloadPlaylistsFromSettings()
-                        _restoreResult.value = RestoreResult.Success(wasQueued = false)
-                    } else {
-                        _restoreResult.value = RestoreResult.Failure("Invalid backup format, wrong passphrase, or corrupted data")
-                    }
-                }
-            }
+        viewModelScope.launch(Dispatchers.IO) {
+            reportLegacy(repository.backupRestoreManager.restoreFromBackupPayload(backupJson, sections, passphrase))
         }
     }
 
-    /**
-     * Reloads playlists and favorite songs from settings after a backup restore
-     */
-    fun reloadPlaylistsFromSettings() {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                Log.d(TAG, "Reloading playlists from settings after restore...")
-                loadSavedPlaylistsInternal()
-                val favoriteSongsJson = appSettings.favoriteSongs.value
-                val favoritesSet: Set<String> = if (!favoriteSongsJson.isNullOrBlank()) {
-                    val type = object : TypeToken<Set<String>>() {}.type
-                    GsonUtils.gson.fromJson(favoriteSongsJson, type) ?: emptySet()
-                } else {
-                    emptySet()
-                }
-                withContext(Dispatchers.Main) {
-                    _favoriteSongs.value = favoritesSet
-                }
-                syncLikedPlaylistWithFavorites(favoritesSet)
-                Log.d(TAG, "Playlists successfully reloaded and synced from settings")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error reloading playlists from settings", e)
-            }
-        }
+    private fun reportLegacy(held: Boolean) {
+        _restoreResult.value = if (held) RestoreResult.Held
+        else RestoreResult.Failure(getApplication<Application>().getString(R.string.snapshot_error))
     }
 
     /**
@@ -3537,7 +3504,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
             runBlocking(Dispatchers.IO) {
-                savePlaylistsToRoom(_playlists.value)
+                savePlaylistsToRoom()
             }
             saveFavoriteSongs()
             Log.d(TAG, "Playlists and favorites explicitly saved to storage")
@@ -3843,6 +3810,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private val playlistRevision = java.util.concurrent.atomic.AtomicLong()
+    @Volatile private var savedPlaylistRevision = 0L
     private val playlistSaveChannel = Channel<Unit>(Channel.CONFLATED)
     private var playlistSaveWorkerJob: Job? = null
     private val explicitlyDeletedPlaylistIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
@@ -3851,12 +3820,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         if (playlistSaveWorkerJob?.isActive == true) return
         playlistSaveWorkerJob = viewModelScope.launch(Dispatchers.IO) {
             for (signal in playlistSaveChannel) {
-                savePlaylistsToRoom(_playlists.value)
+                savePlaylistsToRoom()
             }
         }
     }
 
     private fun savePlaylists(immediate: Boolean = false) {
+        playlistRevision.incrementAndGet()
         ensurePlaylistSaveWorker()
         if (immediate) {
             playlistSaveChannel.trySend(Unit)
@@ -3868,16 +3838,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private suspend fun savePlaylistsToRoom(currentPlaylists: List<Playlist> = _playlists.value) {
+    private suspend fun savePlaylistsToRoom() {
         if (!isPlaylistsLoaded) {
             Log.w(TAG, "Skipping savePlaylistsToRoom — playlists have not finished loading yet")
             return
         }
-        if (currentPlaylists.isEmpty()) {
-            Log.w(TAG, "Skipping savePlaylistsToRoom — currentPlaylists list is empty")
-            return
-        }
         playlistLock.withLock {
+            val revision = playlistRevision.get()
+            val currentPlaylists = _playlists.value
+            if (currentPlaylists.isEmpty()) {
+                Log.w(TAG, "Skipping savePlaylistsToRoom — currentPlaylists list is empty")
+                return
+            }
             try {
                 val roomDb = RhythmDatabase.getInstance(getApplication())
                 val playlistDao = repository.playlistDao
@@ -3937,6 +3909,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 }
+                savedPlaylistRevision = revision
                 Log.d(TAG, "Successfully saved ${currentPlaylists.size} playlists to Room")
                 if (!appSettings.playlistSyncUri.value.isNullOrBlank()) {
                     chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.enqueue(getApplication())
@@ -3964,6 +3937,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         fetchArtists: Boolean = true,
         fetchAlbumsAndSongs: Boolean = true
     ) = withContext(Dispatchers.IO) {
+        if (!appSettings.integrationsEnabled.value) return@withContext
         val context = getApplication<Application>()
         if (chromahub.rhythm.app.core.utils.NetworkUtils.isBackgroundDataRestricted(context)) {
             Log.d(TAG, "Network is metered or background data restricted, aborting internet artwork fetch")
@@ -5834,7 +5808,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val song = _songs.value.find { it.id == songId } ?: _recentlyPlayed.value.find { it.id == songId }
                 if (song != null) {
                     Log.d(TAG, "Finalizing playback for '${song.title}': ${actualDuration}ms actual listening time")
-                    viewModelScope.launch(Dispatchers.IO) {
+                    val play = viewModelScope.launch(Dispatchers.IO) {
                         try {
                             playbackStatsRepository.recordPlayback(
                                 song = song,
@@ -5858,6 +5832,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             Log.w(TAG, "Failed to record playback or update dynamic playlists on playback finalized", e)
                         }
                     }
+                    pendingPlays.add(play)
+                    play.invokeOnCompletion { pendingPlays.remove(play) }
                 } else {
                     Log.d(TAG, "Song not found for finalization: $songId")
                 }
@@ -7096,7 +7072,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     
     private fun notifyMediaServiceFavoriteChange() {
         // Send broadcast to notify MediaPlaybackService about favorite state change
-        val intent = Intent("chromahub.rhythm.app.action.FAVORITE_CHANGED").apply {
+        val intent = Intent("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED").apply {
             setPackage(getApplication<Application>().packageName)
         }
         getApplication<Application>().sendBroadcast(intent)

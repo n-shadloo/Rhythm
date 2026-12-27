@@ -1,0 +1,60 @@
+package chromahub.rhythm.app.core.domain.backup
+
+import com.google.gson.JsonObject
+import java.util.UUID
+
+/** Logical stores, keyed by exported Room schema identity. FTS internals are derived. */
+internal object SnapshotStores {
+    val schemas = mapOf(
+        9 to "1a766bc20f966392233ab880e6a63ffb",
+        10 to "a04dce467dbde4c530973a377139b7e2",
+        11 to "3140a398267ad4a22a7e03b9c590ffd7"
+    )
+    val base = mapOf(
+        "songs" to "id", "artists" to "id", "song_artists" to "songId,artistName,groupByAlbumArtist",
+        "playlists" to "id", "playlist_songs" to "playlistId,orderIndex,songId"
+    )
+    val current = base + mapOf(
+        "songs_fts" to "rowid", "audio_bookmarks" to "id", "transition_rules" to "id",
+        "listening_spans" to "id", "song_engagements" to "songId", "offline_tracks" to "songId",
+        "pending_scrobbles" to "id", "sqlite_sequence" to "name"
+    )
+    fun tables(version: Int) = when (version) {
+        9 -> base
+        10 -> current
+        11 -> current + ("personal_evidence" to "archive,store,sourceKey")
+        else -> error("Unsupported Room version")
+    }
+    val preferences = listOf(
+        "rhythm_preferences", "song_date_added_cache", "genre_cache", "artwork_overrides",
+        "library_scan_metadata", "rhythm_stats_db_bridge", "widget_prefs", "rhythm_user_preferences",
+        "rhythm_viper_audio_settings"
+    )
+    val attachments = listOf(
+        "files/lyrics", "files/custom_artwork", "files/artist_images", "files/playlist_images",
+        "files/custom_fonts", "files/embedded_artwork", "cache/embedded_artwork", "cache/rhythm_art_l2"
+    )
+    const val HISTORY = "files/playback_history.json"
+    const val BOUNDARY = "recorder/boundary"
+    const val EVIDENCE = "files/history_evidence"
+    val history = listOf(HISTORY, "$HISTORY.tmp", "$HISTORY.writing")
+    val optional = history + BOUNDARY + EVIDENCE + attachments
+
+    fun validate(manifest: JsonObject, names: Set<String>) {
+        require(manifest["version"].toString() == "1")
+        val version = manifest["roomVersion"].toString().toInt()
+        require(version in 10..11 && manifest["schema"].asString == schemas[version])
+        UUID.fromString(manifest["sourceId"].asString)
+        UUID.fromString(manifest["backupId"].asString)
+        require(manifest["cutoffMs"].asLong > 0 && manifest["zone"].asString.isNotBlank())
+        val required = tables(version).keys.map { "room/$it" } + preferences.map { "prefs/$it" }
+        require(names.containsAll(required))
+        val absent = manifest["absent"].asJsonArray.map { it.asString }.toSet()
+        require(absent == optional.filter { root -> names.none { it == root || it.startsWith("$root/") } }.toSet())
+        require(names.all { name ->
+            name in required || name in history || name == BOUNDARY ||
+                name.startsWith("$EVIDENCE/") || attachments.any { name.startsWith("$it/") }
+        })
+        require(manifest["excluded"].isJsonArray && manifest["gaps"].isJsonArray)
+    }
+}

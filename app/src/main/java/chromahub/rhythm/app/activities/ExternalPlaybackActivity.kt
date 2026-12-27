@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.activities
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -118,6 +119,7 @@ class ExternalPlaybackActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (RhythmApplication.recovering) return finish()
         enableEdgeToEdge()
 
         val appSettings = chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(this)
@@ -208,6 +210,7 @@ class ExternalPlaybackActivity : ComponentActivity() {
     
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (RhythmApplication.recovering) return
         setIntent(intent)
         musicViewModel.suppressStartupAutoPlay()
         val appSettings = chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(this)
@@ -218,6 +221,7 @@ class ExternalPlaybackActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        if (RhythmApplication.recovering) return super.onDestroy()
         playbackRequestJob?.cancel()
         val appSettings = chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(this)
         val preview = previewController

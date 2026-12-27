@@ -71,7 +71,6 @@ fun NotificationsSettingsScreen(onBackClick: () -> Unit) {
     val libraryOperationsNotificationsEnabled by appSettings.libraryOperationsNotificationsEnabled.collectAsState()
     val sleepTimerNotificationsEnabled by appSettings.sleepTimerNotificationsEnabled.collectAsState()
     val streamingNotificationsEnabled by appSettings.streamingNotificationsEnabled.collectAsState()
-    val updateNotificationsEnabled by appSettings.updateNotificationsEnabled.collectAsState()
     val rhythmGuardAlertNotificationsEnabled by appSettings.rhythmGuardAlertNotificationsEnabled.collectAsState()
     val rhythmGuardTimerNotificationsEnabled by appSettings.rhythmGuardTimerNotificationsEnabled.collectAsState()
     val rhythmPulseNotificationsEnabled by appSettings.rhythmPulseNotificationsEnabled.collectAsState()
@@ -150,21 +149,6 @@ fun NotificationsSettingsScreen(onBackClick: () -> Unit) {
                         stringResource(R.string.notifications_cloud_sync_alerts_desc),
                         toggleState = streamingNotificationsEnabled,
                         onToggleChange = { appSettings.setStreamingNotificationsEnabled(it) }
-                    )
-                )
-            ),
-            SettingGroup(
-                title = stringResource(R.string.settings_notifications_updates_group),
-                items = listOf(
-                    SettingItem(
-                        RhythmIcons.Update,
-                        stringResource(R.string.settings_notifications_updates_group),
-                        stringResource(R.string.settings_update_notifications_merged_desc),
-                        toggleState = updateNotificationsEnabled,
-                        onToggleChange = {
-                            appSettings.setUpdateNotificationsEnabled(it)
-                            appSettings.setUpdateStatusNotificationsEnabled(it)
-                        }
                     )
                 )
             ),

@@ -5,6 +5,11 @@
 
 package chromahub.rhythm.app
 
+import chromahub.rhythm.app.core.domain.backup.RestoreGeneration
+import chromahub.rhythm.app.core.domain.backup.SetupRun
+import chromahub.rhythm.app.core.domain.backup.SnapshotStores
+import chromahub.rhythm.app.core.domain.backup.installedRun
+import kotlinx.coroutines.runBlocking
 import android.app.Activity
 import android.app.Application
 import android.content.ComponentCallbacks2
@@ -51,6 +56,13 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     companion object {
         private const val TAG = "RhythmApplication"
 
+        // Pinned once, before providers, workers or application singletons.
+        @Volatile
+        var recovering = true
+            private set
+        internal var installed = false
+            private set
+
         
         // Static reference to the application instance
         // Using a static reference is safe for Application class
@@ -69,18 +81,53 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     private var anrWatchdog: ANRWatchdog? = null
     private var previousLaunchSession: chromahub.rhythm.app.util.diagnostics.SessionMarker.PreviousSession? = null
 
+    private var library: RestoreGeneration? = null
+
+    override fun getFilesDir() = library?.filesDir ?: super.getFilesDir()
+    override fun getCacheDir() = library?.cacheDir ?: super.getCacheDir()
+    override fun getSharedPreferences(name: String?, mode: Int) =
+        if (name != null && library != null && name in SnapshotStores.preferences)
+            library!!.getSharedPreferences(name, mode) else super.getSharedPreferences(name, mode)
+
+    override fun getDatabasePath(name: String) =
+        if (name == "rhythm_database" && library != null) library!!.root.resolve("library.db")
+        else super.getDatabasePath(name)
+
+    private fun select(run: SetupRun) {
+        if (run.source != null) {
+            library = RestoreGeneration(baseContext, noBackupFilesDir.resolve("restore-v1/${run.id}"))
+        }
+        installed = true
+    }
+
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
-        previousLaunchSession = chromahub.rhythm.app.util.diagnostics.SessionMarker.markLaunch(
-            context = base,
-            versionName = BuildConfig.VERSION_NAME
+        // Resolve only the local publication before providers or WorkManager
+        // can initialize. Missing, unreadable or migrated v1 state fails closed.
+        val run = try {
+            runBlocking(Dispatchers.IO) { installedRun(base) }
+        } catch (_: Exception) { null } ?: return
+        select(run)
+        recovering = !java.nio.file.Files.notExists(noBackupFilesDir.resolve("review-v1").toPath())
+        if (!recovering) previousLaunchSession = chromahub.rhythm.app.util.diagnostics.SessionMarker.markLaunch(
+            context = this, versionName = BuildConfig.VERSION_NAME
         )
     }
-    
+
     override fun onCreate() {
         super.onCreate()
-        
         instance = this
+        if (!recovering) initializePlayer()
+    }
+
+    internal fun admit(run: SetupRun) {
+        check(!installed && run.published != null)
+        select(run)
+        initializePlayer()
+        recovering = false
+    }
+
+    private fun initializePlayer() {
         registerActivityForegroundTracker()
         
         Log.d(TAG, "═══════════════════════════════════════════════════")
@@ -316,6 +363,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (recovering) return
         
         val levelName = when {
             level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN -> "UI_HIDDEN"

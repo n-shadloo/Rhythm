@@ -25,7 +25,7 @@ object LibraryScanPolicy {
         if (manualScanOnly) {
             return cachedSongCount == 0 && lastScanTimestampMs <= 0L
         }
-        return cachedSongCount == 0 || isStale
+        return (cachedSongCount == 0 && lastScanTimestampMs <= 0L) || isStale
     }
 
     /**

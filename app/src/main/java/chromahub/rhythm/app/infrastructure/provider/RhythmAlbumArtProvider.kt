@@ -9,6 +9,7 @@
 
 package chromahub.rhythm.app.infrastructure.provider
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.ContentProvider
 import android.content.ContentResolver
 import android.content.ContentUris
@@ -134,6 +135,7 @@ class RhythmAlbumArtProvider : ContentProvider() {
         signal: CancellationSignal?
     ): AssetFileDescriptor? {
         val appContext = context?.applicationContext ?: return null
+        if (RhythmApplication.recovering) return null
         signal?.throwIfCanceled()
 
         val pathSegments = uri.pathSegments

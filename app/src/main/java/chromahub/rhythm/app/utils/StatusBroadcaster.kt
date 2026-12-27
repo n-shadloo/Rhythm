@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.util.Log
+import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.shared.data.model.Song
 
 /**
@@ -57,7 +58,7 @@ class StatusBroadcaster(private val context: Context) {
         const val EXTRA_LIST_POSITION = "ListPosition"
 
         private const val DEFAULT_BLUETOOTH_LYRIC_LINE = "No lyrics"
-        private const val DEFAULT_PACKAGE_NAME = "chromahub.rhythm.app"
+        private const val DEFAULT_PACKAGE_NAME = BuildConfig.APPLICATION_ID
 
         internal val KNOWN_COMPATIBLE_RECEIVER_PACKAGES = listOf(
             "org.kustom.widget",

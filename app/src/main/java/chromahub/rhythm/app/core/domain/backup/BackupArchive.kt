@@ -8,8 +8,11 @@ package chromahub.rhythm.app.core.domain.backup
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.zip.ZipEntry
@@ -18,8 +21,7 @@ import java.util.zip.ZipOutputStream
 
 /**
  * Handles portable `.rhythm` ZIP backup containers (`manifest.json` + `backup.json` with
- * SHA-256 payload digest verification) while remaining 100% backward-compatible with raw JSON
- * and encrypted v1 envelope payloads.
+ * SHA-256 verification), bounded raw JSON and encrypted v1 envelopes.
  */
 object BackupArchive {
 
@@ -28,16 +30,7 @@ object BackupArchive {
     private const val ARCHIVE_VERSION = 1
     private const val ARCHIVE_FORMAT = "rhythm_backup_zip"
 
-    fun sha256Hex(bytes: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-        return buildString(digest.size * 2) {
-            for (b in digest) {
-                val hex = (b.toInt() and 0xFF).toString(16)
-                if (hex.length == 1) append('0')
-                append(hex)
-            }
-        }
-    }
+    fun sha256Hex(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
 
     fun isZipArchive(bytes: ByteArray): Boolean {
         return bytes.size >= 4 &&
@@ -77,58 +70,86 @@ object BackupArchive {
         return out.toByteArray()
     }
 
-    fun readPayload(rawBytes: ByteArray): String {
-        if (!isZipArchive(rawBytes)) {
-            return String(rawBytes, StandardCharsets.UTF_8)
+    internal const val MAX_INPUT = 16 * 1024 * 1024
+
+    internal fun boundedBytes(input: InputStream, limit: Int = MAX_INPUT): ByteArray {
+        val bytes = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) return bytes.toByteArray()
+            require(n > 0 && n <= limit - bytes.size()) { "Backup exceeds inspection limit" }
+            bytes.write(buffer, 0, n)
         }
+    }
 
-        var manifestJson: String? = null
-        val entries = HashMap<String, ByteArray>(4)
+    fun readPayload(inputStream: InputStream): String = readPayload(boundedBytes(inputStream))
 
+    fun readPayload(rawBytes: ByteArray): String = unpack(rawBytes).first
+
+    internal fun unpack(rawBytes: ByteArray): Pair<String, String?> {
+        require(rawBytes.size <= MAX_INPUT)
+        if (!isZipArchive(rawBytes)) return rawBytes.decodeToString(throwOnInvalidSequence = true) to null
+
+        // ZipInputStream alone accepts a missing or contradictory central directory.
+        // The official writer emits two flat entries and no ZIP64, comments or split disks.
+        val bytes = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
+        fun short(at: Int) = bytes.getShort(at).toInt() and 0xffff
+        val end = bytes.limit() - 22
+        require(end >= 0 && bytes.getInt(end) == 0x06054b50 && bytes.getInt(end + 4) == 0)
+        require(short(end + 8) == 2 && short(end + 10) == 2 && short(end + 20) == 0)
+        var directory = bytes.getInt(end + 16)
+        require(directory in 0 until end && bytes.getInt(end + 12) == end - directory)
+        val entries = mutableMapOf<String, ByteArray>()
+        var local = 0
         ZipInputStream(ByteArrayInputStream(rawBytes)).use { zip ->
-            while (true) {
-                val entry = zip.nextEntry ?: break
+            repeat(2) {
+                require(bytes.getInt(directory) == 0x02014b50 && bytes.getInt(directory + 42) == local)
+                val entry = requireNotNull(zip.nextEntry)
                 val name = entry.name
-                if (!entry.isDirectory && isSafeSingleSegmentEntry(name)) {
-                    entries[name] = zip.readBytes()
+                require(name in setOf(MANIFEST_ENTRY, PAYLOAD_ENTRY) && name !in entries)
+                require(short(directory + 28) == name.length && short(local + 26) == name.length)
+                require(rawBytes.decodeToString(directory + 46, directory + 46 + name.length) == name)
+                val limit = if (name == MANIFEST_ENTRY) 64 * 1024 else MAX_INPUT
+                entries[name] = boundedBytes(zip, limit)
+                require(bytes.getInt(directory + 16) == entry.crc.toInt())
+                require(bytes.getInt(directory + 20).toLong() == entry.compressedSize)
+                require(bytes.getInt(directory + 24).toLong() == entry.size)
+                require(short(directory + 10) == entry.method && short(directory + 8) == short(local + 6))
+                local += 30 + name.length + short(local + 28) + entry.compressedSize.toInt()
+                if (short(directory + 8) and 8 != 0) {
+                    local += if (bytes.getInt(local) == 0x08074b50) 16 else 12
                 }
-                zip.closeEntry()
+                directory += 46 + name.length + short(directory + 30) + short(directory + 32)
             }
         }
-
-        manifestJson = entries[MANIFEST_ENTRY]?.let { String(it, StandardCharsets.UTF_8) }
-            ?: throw SecurityException("Backup archive missing $MANIFEST_ENTRY")
-
-        val manifest = JSONObject(manifestJson)
-        val payloadEntryName = manifest.optString("payload_entry", PAYLOAD_ENTRY)
-        if (!isSafeSingleSegmentEntry(payloadEntryName)) {
-            throw SecurityException("Unsafe payload entry path: $payloadEntryName")
-        }
-
-        val payloadBytes = entries[payloadEntryName]
-            ?: throw SecurityException("Backup archive missing $payloadEntryName")
-
-        val expectedHash = manifest.optString("sha256", "").trim().lowercase()
-        if (expectedHash.length != 64) {
-            throw SecurityException("Backup manifest missing valid SHA-256 digest")
-        }
-        val actualHash = sha256Hex(payloadBytes).lowercase()
-        val hashesEqual = MessageDigest.isEqual(
-            expectedHash.toByteArray(StandardCharsets.US_ASCII),
-            actualHash.toByteArray(StandardCharsets.US_ASCII)
-        )
-        if (!hashesEqual) {
+        require(directory == end && local == bytes.getInt(end + 16))
+        val rawManifest = entries.getValue(MANIFEST_ENTRY).decodeToString(throwOnInvalidSequence = true)
+        val manifest = strictObject(rawManifest)
+        require(manifest["format"]?.asString == ARCHIVE_FORMAT)
+        require(manifest["archive_version"].toString() == ARCHIVE_VERSION.toString())
+        require(manifest["payload_entry"]?.asString == PAYLOAD_ENTRY)
+        val payloadBytes = entries.getValue(PAYLOAD_ENTRY)
+        if (manifest["sha256"]?.asString?.lowercase() != sha256Hex(payloadBytes)) {
             throw SecurityException("Backup integrity check (SHA-256) failed")
         }
-
-        return String(payloadBytes, StandardCharsets.UTF_8)
+        val payload = payloadBytes.decodeToString(throwOnInvalidSequence = true)
+        require(manifest["encrypted"].toString() == strictObject(payload).has("rhythm_backup_format").toString())
+        return payload to rawManifest
     }
+}
 
-    fun readPayload(inputStream: InputStream): String = readPayload(inputStream.readBytes())
+internal fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
 
-    private fun isSafeSingleSegmentEntry(name: String): Boolean {
-        if (name.isBlank()) return false
-        if (name.contains("..") || name.contains('/') || name.contains('\\')) return false
-        return true
+internal fun File.sha256(): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    inputStream().use { input ->
+        val buffer = ByteArray(65536)
+        while (true) {
+            val n = input.read(buffer)
+            if (n < 0) break
+            digest.update(buffer, 0, n)
+        }
     }
+    return digest.digest().hex()
 }

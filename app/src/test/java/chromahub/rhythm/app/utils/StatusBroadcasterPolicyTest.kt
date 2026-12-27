@@ -72,7 +72,7 @@ class StatusBroadcasterPolicyTest {
         assertEquals("Midnight City - M83", withLyric.artist)
         assertEquals(0L, withLyric.positionMs)
         assertFalse(withLyric.isPlaying)
-        assertEquals("chromahub.rhythm.app", withLyric.packageName)
+        assertEquals(chromahub.rhythm.app.BuildConfig.APPLICATION_ID, withLyric.packageName)
         assertEquals(0, withLyric.queueSize)
         assertEquals(0, withLyric.queuePosition)
 

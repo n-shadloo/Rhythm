@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.activities
 
+import chromahub.rhythm.app.RhythmApplication
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -70,13 +71,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
+import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.R
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.navigation.RhythmNavigation
 import chromahub.rhythm.app.shared.presentation.components.theme.RhythmThemeEffectOverlay
 import chromahub.rhythm.app.ui.theme.RhythmTheme
 import chromahub.rhythm.app.shared.presentation.viewmodel.ThemeViewModel
-import chromahub.rhythm.app.shared.presentation.viewmodel.AppUpdaterViewModel
 import chromahub.rhythm.app.util.CrashReporter
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
@@ -138,7 +139,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType // Import HapticFee
 import androidx.compose.material3.ButtonDefaults
 import chromahub.rhythm.app.shared.presentation.components.common.InitializationLoader
 import chromahub.rhythm.app.shared.presentation.components.PermissionHandler
-import chromahub.rhythm.app.shared.presentation.components.dialogs.BetaProgramPopup
 import chromahub.rhythm.app.shared.presentation.components.dialogs.TrackCorruptionDialog
 import chromahub.rhythm.app.features.local.presentation.screens.OnboardingScreen
 import chromahub.rhythm.app.features.local.presentation.screens.onboarding.OnboardingStep
@@ -160,7 +160,6 @@ class MainActivity : AppCompatActivity() {
     private val TAG = "MainActivity"
     private val musicViewModel: MusicViewModel by viewModels()
     private val themeViewModel: ThemeViewModel by viewModels()
-    private val appUpdaterViewModel: AppUpdaterViewModel by viewModels() // Inject AppUpdaterViewModel
     private val streamingMusicViewModel: StreamingMusicViewModel by viewModels()
     private lateinit var appSettings: AppSettings // Declare AppSettings
 
@@ -193,9 +192,26 @@ class MainActivity : AppCompatActivity() {
     // Track coroutine jobs to prevent memory leaks
     private val lifecycleScopeJobs = mutableListOf<kotlinx.coroutines.Job>()
 
+    private val setupOnly = RhythmApplication.recovering
+
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
         super.onCreate(savedInstanceState)
+        if (setupOnly) {
+            setIntent(Intent(this, MainActivity::class.java))
+            setContent {
+                if (RhythmApplication.installed) {
+                    chromahub.rhythm.app.shared.presentation.screens.settings.RestoreScreen()
+                } else {
+                    chromahub.rhythm.app.shared.presentation.screens.settings.SetupScreen { run ->
+                        (application as RhythmApplication).admit(run)
+                        startActivity(Intent(this, MainActivity::class.java)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                    }
+                }
+            }
+            return
+        }
         enableEdgeToEdge()
 
         appSettings = AppSettings.getInstance(applicationContext) // AppSettings already initialized in Application
@@ -257,10 +273,6 @@ class MainActivity : AppCompatActivity() {
                     color = MaterialTheme.colorScheme.background
                 ) {
                     // Show the initialization loader first, then transition to the app
-                    val hasShownBetaPopup by appSettings.hasShownBetaPopup.collectAsState()
-                    var showBetaPopup by remember { mutableStateOf(false) }
-                    val currentAppVersion by appUpdaterViewModel.currentVersion.collectAsState() // Observe current version
-                    val updateChannel by appUpdaterViewModel.updateChannel.collectAsState() // Observe update channel
                     var showMediaScanLoader by rememberSaveable { mutableStateOf(false) }
 
                     // State for permission handling and app initialization.
@@ -304,11 +316,6 @@ class MainActivity : AppCompatActivity() {
                     fun onInitializationComplete() {
                         isLoading = false // Stop initial loading after initialization
 
-                        // Show beta popup if it hasn't been shown before AND the current version is a pre-release
-                        if (!hasShownBetaPopup && currentAppVersion.isPreRelease) {
-                            showBetaPopup = true
-                        }
-
                         // Check for previous crash logs
                         lastCrashLog?.let {
                             // CrashActivity is now responsible for showing the dialog
@@ -319,9 +326,9 @@ class MainActivity : AppCompatActivity() {
                             hasHandledStartupIntents = true
                             val shouldHandleStartupIntent = startupIntent?.let {
                                 (it.action == Intent.ACTION_VIEW && it.data != null) ||
-                                    it.action == "chromahub.rhythm.app.action.SHORTCUT_PLAY_PAUSE" ||
-                                    it.action == "chromahub.rhythm.app.action.SHORTCUT_SKIP_NEXT" ||
-                                    it.action == "chromahub.rhythm.app.action.SHORTCUT_SKIP_PREVIOUS" ||
+                                    it.action == "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_PLAY_PAUSE" ||
+                                    it.action == "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_SKIP_NEXT" ||
+                                    it.action == "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_SKIP_PREVIOUS" ||
                                     it.getBooleanExtra(EXTRA_OPEN_PLAYER, false) ||
                                     it.getBooleanExtra(EXTRA_OPEN_QUEUE, false) ||
                                     !it.getStringExtra(EXTRA_OPEN_SETTINGS_SUBROUTE).isNullOrBlank()
@@ -473,15 +480,6 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                         }
-
-                        // Beta Program Popup
-                        BetaProgramPopup(
-                            showDialog = showBetaPopup,
-                            onDismiss = {
-                                showBetaPopup = false
-                                appSettings.setHasShownBetaPopup(true)
-                            }
-                        )
 
                         // Track Corruption Popup
                         val showCorruptionDialog by musicViewModel.showCorruptionDialog.collectAsState()
@@ -794,6 +792,7 @@ class MainActivity : AppCompatActivity() {
     
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (setupOnly) return
         setIntent(intent)
         // Handle the new intent
         handleIntent(intent)
@@ -825,7 +824,7 @@ class MainActivity : AppCompatActivity() {
             }
             
             when (intent.action) {
-                "chromahub.rhythm.app.action.SHORTCUT_PLAY_PAUSE" -> {
+                "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_PLAY_PAUSE" -> {
                     ShortcutManagerCompat.reportShortcutUsed(this, "shortcut_play_pause")
                     Log.d(TAG, "Received Play/Pause shortcut action")
                     val playPauseIntent = Intent(this, chromahub.rhythm.app.infrastructure.service.MediaPlaybackService::class.java).apply {
@@ -833,7 +832,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     ServiceStartUtils.startServiceSafely(this, playPauseIntent, TAG, "shortcut_play_pause")
                 }
-                "chromahub.rhythm.app.action.SHORTCUT_SKIP_NEXT" -> {
+                "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_SKIP_NEXT" -> {
                     ShortcutManagerCompat.reportShortcutUsed(this, "shortcut_next")
                     Log.d(TAG, "Received Skip Next shortcut action")
                     val nextIntent = Intent(this, chromahub.rhythm.app.infrastructure.service.MediaPlaybackService::class.java).apply {
@@ -841,7 +840,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     ServiceStartUtils.startServiceSafely(this, nextIntent, TAG, "shortcut_skip_next")
                 }
-                "chromahub.rhythm.app.action.SHORTCUT_SKIP_PREVIOUS" -> {
+                "${BuildConfig.APPLICATION_ID}.action.SHORTCUT_SKIP_PREVIOUS" -> {
                     ShortcutManagerCompat.reportShortcutUsed(this, "shortcut_previous")
                     Log.d(TAG, "Received Skip Previous shortcut action")
                     val prevIntent = Intent(this, chromahub.rhythm.app.infrastructure.service.MediaPlaybackService::class.java).apply {
@@ -1166,6 +1165,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (setupOnly) return
         try {
             val filter = IntentFilter().apply {
                 addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
@@ -1201,12 +1201,14 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        if (setupOnly) return
         Log.d(TAG, "MainActivity onResume: refreshing audio devices")
         musicViewModel.refreshAudioDevices()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (setupOnly) return
         if (hasFocus) {
             Log.d(TAG, "MainActivity onWindowFocusChanged(true): refreshing audio devices")
             musicViewModel.refreshAudioDevices()
@@ -1215,6 +1217,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (setupOnly) return
         try {
             unregisterReceiver(audioRoutingReceiver)
         } catch (_: Exception) {}
@@ -1225,6 +1228,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        if (setupOnly) return super.onDestroy()
         Log.d(TAG, "MainActivity onDestroy - cleaning up resources")
         musicViewModel.ensurePlaylistsSaved()
         

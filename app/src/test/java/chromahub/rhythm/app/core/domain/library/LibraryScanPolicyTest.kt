@@ -12,6 +12,12 @@ import org.junit.Test
 class LibraryScanPolicyTest {
 
     @Test
+    fun verifiedEmptyLibraryWaitsForAChange() {
+        assertFalse(LibraryScanPolicy.shouldRunAutoStartupScan(false, 0, 100, false))
+        assertTrue(LibraryScanPolicy.shouldRunAutoStartupScan(false, 0, 100, true))
+    }
+
+    @Test
     fun shouldRunAutoStartupScan_skipsStaleStartupRefreshInManualModeAfterFirstScan() {
         assertTrue(
             LibraryScanPolicy.shouldRunAutoStartupScan(

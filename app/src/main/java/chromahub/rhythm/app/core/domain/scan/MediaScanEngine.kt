@@ -70,7 +70,8 @@ class MediaScanEngine(
     suspend fun performScan(
         forceRefresh: Boolean = false,
         allowedFormats: Set<String>? = null,
-        minimumDuration: Long = 0L
+        minimumDuration: Long = 0L,
+        setup: Boolean = false
     ): List<Song> = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
         Log.d(TAG, "Starting media scan (forceRefresh=$forceRefresh, minimumDuration=${minimumDuration}ms)")
@@ -92,6 +93,7 @@ class MediaScanEngine(
         val blacklistedSongs = appSettings.blacklistedSongs.value
 
         if (mediaScanMode == MediaScanMode.WHITELIST && whitelistedFolders.isEmpty() && whitelistedSongs.isEmpty()) {
+            if (setup) check(allExistingSongs.isEmpty())
             Log.d(TAG, "Whitelist mode active with no whitelisted folders or songs; skipping MediaStore scan")
             database.withTransaction {
                 if (forceRefresh) {
@@ -141,7 +143,7 @@ class MediaScanEngine(
         var rawMediaStoreCount = 0
 
         try {
-            context.contentResolver.query(collection, projection, selection, null, sortOrder)?.use { cursor ->
+            checkNotNull(context.contentResolver.query(collection, projection, selection, null, sortOrder)).use { cursor ->
                 val totalCount = cursor.count
                 rawMediaStoreCount = totalCount
                 Log.d(TAG, "MediaStore query found $totalCount candidates")
@@ -221,6 +223,17 @@ class MediaScanEngine(
 
                     val preferSongArtwork = appSettings.preferSongArtwork.value
                     val losslessArtwork = appSettings.isLosslessArtworkActive.value
+
+                    // During setup an existing catalog entry must still identify
+                    // the same local file. Never replace edited tags on import.
+                    if (setup && id in existingDbSongs) {
+                        val old = existingDbSongs.getValue(id)
+                        check(old.path == path && !path.isNullOrBlank() && old.duration == duration &&
+                            old.uri == Uri.withAppendedPath(collection, id).toString())
+                        scannedSongs.add(old)
+                        seenIds.add(id)
+                        continue
+                    }
 
                     // Differential check: reuse existing DB record if unmodified and timestamps are in ms
                     val existing = existingDbSongs[id] ?: (if (!forceRefresh && !normPath.isNullOrBlank()) dateAddedResolver.findExistingByPath(normPath) else null)
@@ -414,6 +427,7 @@ class MediaScanEngine(
             }
 
             if (mediaScanMode == MediaScanMode.WHITELIST && whitelistedFolders.isNotEmpty()) {
+                if (setup) check(whitelistedFolders.all { File(it).listFiles() != null })
                 val unindexedSongs = scanWhitelistedFoldersOnDisk(
                     whitelistedFolders = whitelistedFolders,
                     seenPaths = seenPaths,
@@ -425,6 +439,7 @@ class MediaScanEngine(
                 scannedSongs.addAll(unindexedSongs)
             }
 
+            if (setup) check(scannedSongs.map { it.id }.toSet().containsAll(existingDbSongs.keys))
             dateAddedResolver.flush()
 
             // Sync with Room DB atomically
@@ -441,7 +456,7 @@ class MediaScanEngine(
                         database.songDao().upsertAll(chunk)
                     }
                 }
-                if (forceRefresh || diff.hasChanges) {
+                if (!setup && (forceRefresh || diff.hasChanges)) {
                     database.artistDao().deleteAll()
                     database.songArtistDao().deleteAll()
                 }
@@ -457,6 +472,7 @@ class MediaScanEngine(
                     .edit { putInt("last_scan_mediastore_count", rawMediaStoreCount) }
                 Log.d(TAG, "Saved MediaStore count ($rawMediaStoreCount) to library_scan_metadata")
             } catch (e: Exception) {
+                if (setup) throw e
                 Log.w(TAG, "Failed to save MediaStore count", e)
             }
 
@@ -464,7 +480,7 @@ class MediaScanEngine(
             Log.d(TAG, "Scan completed: ${scannedSongs.size} songs processed in ${totalDuration}ms")
             _scanProgress.value = ScanProgress(scannedSongs.size, scannedSongs.size, ScanPhase.Complete, totalDuration)
 
-            if (scannedSongs.isNotEmpty()) {
+            if (!setup && scannedSongs.isNotEmpty()) {
                 try {
                     val lyricsDir = File(context.filesDir, "lyrics")
                     val activePairs = scannedSongs.map { it.artist to it.title }
@@ -505,6 +521,7 @@ class MediaScanEngine(
                 )
             }
         } catch (e: Exception) {
+            if (setup || e is CancellationException) throw e
             Log.e(TAG, "Error during media scan", e)
             _scanProgress.value = ScanProgress(0, 0, ScanPhase.Error, 0)
             emptyList()

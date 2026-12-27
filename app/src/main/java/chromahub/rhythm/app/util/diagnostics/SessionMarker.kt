@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.util.diagnostics
 
+import chromahub.rhythm.app.RhythmApplication
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
@@ -59,7 +60,12 @@ object SessionMarker {
         }
     }
 
-    inline fun <T> traceWorker(context: Context, workerName: String, block: () -> T): T {
+    inline fun traceWorker(
+        context: Context,
+        workerName: String,
+        block: () -> androidx.work.ListenableWorker.Result
+    ): androidx.work.ListenableWorker.Result {
+        if (RhythmApplication.recovering) return androidx.work.ListenableWorker.Result.retry()
         updateBreadcrumb(context, "worker_$workerName")
         return try {
             block()

@@ -6,7 +6,6 @@
 package chromahub.rhythm.app.worker
 
 import android.content.Context
-import android.os.Environment
 import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -30,20 +29,10 @@ class BackupWorker(
     companion object {
         const val TAG = "BackupWorker"
         const val WORK_NAME = "auto_backup_work"
-        private const val BACKUP_FOLDER = "RhythmBackups"
         private const val MAX_AUTO_BACKUPS = 4 // Keep last 4 weekly backups
         private const val MAX_BACKUP_AGE_DAYS = 30 // Delete backups older than 30 days
     }
     
-    /**
-     * Get the public backup directory in Documents
-     */
-    private fun getBackupDirectory(): File {
-        // Use public Documents directory so users can access backups
-        val documentsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-        return File(documentsDir, BACKUP_FOLDER)
-    }
-
     override suspend fun doWork(): Result = SessionMarker.traceWorker(applicationContext, "backup") {
         withContext(Dispatchers.IO) {
             return@withContext try {
@@ -64,8 +53,8 @@ class BackupWorker(
             )
             val backupJson = backupManager.createBackupPayload()
             
-            // Get or create backup directory in public Documents folder
-            val backupDir = getBackupDirectory()
+            // Retention may only delete this installation's private automatic copies.
+            val backupDir = File(applicationContext.noBackupFilesDir, "automatic-backups")
             if (!backupDir.exists()) {
                 backupDir.mkdirs()
                 Log.d(TAG, "Created backup directory: ${backupDir.absolutePath}")
