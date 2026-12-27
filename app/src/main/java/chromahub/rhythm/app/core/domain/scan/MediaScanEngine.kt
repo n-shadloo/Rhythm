@@ -6,6 +6,8 @@
 package chromahub.rhythm.app.core.domain.scan
 
 import android.content.Context
+import chromahub.rhythm.app.RhythmApplication
+import chromahub.rhythm.app.util.OrphanedLyricsCleaner
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -59,11 +61,12 @@ class MediaScanEngine internal constructor(
         forceRefresh: Boolean = false,
         allowedFormats: Set<String>? = null,
         minimumDuration: Long = 0L,
-        setup: Boolean = false
-    ): List<Song> = scan(allowedFormats, minimumDuration, setup).first
+        setup: Boolean = false,
+        generation: String = "refresh"
+    ): List<Song> = scan(allowedFormats, minimumDuration, setup, generation).first
 
     internal suspend fun scan(
-        allowedFormats: Set<String>?, minimumDuration: Long, setup: Boolean = false
+        allowedFormats: Set<String>?, minimumDuration: Long, setup: Boolean = false, generation: String = "refresh"
     ): Pair<List<Song>, ScanReport> = withContext(Dispatchers.IO) {
         scanLock.withLock {
             val start = System.currentTimeMillis()
@@ -74,12 +77,15 @@ class MediaScanEngine internal constructor(
             var volumes = emptyList<VolumeStamp>()
             _scanProgress.value = ScanProgress(0, 0, ScanPhase.Songs, 0)
             try {
+                val source = snapshotSourceId(context)
+                OrphanedLyricsCleaner.preserve(context.filesDir.resolve("lyrics"),
+                    database, source, generation)
+                RecordingWorker.drain(context, database, inventory)
                 val previous = database.songDao().storedSongs().associateBy { it.id }
                 val baseline = database.recordingDao().inventory()
                 volumes = inventory.volumes()
                 val names = volumes.map { it.volume }
                 check(names.isNotEmpty() && names.containsAll(baseline.map { it.volume })) { "Missing volume" }
-                val source = snapshotSourceId(context)
                 val candidates = mutableListOf<Candidate>()
                 val paths = mutableSetOf<Pair<String, String>>()
                 for (stamp in volumes) {
@@ -93,7 +99,13 @@ class MediaScanEngine internal constructor(
                 check(initialFormats == appSettings.allowedFormats.value && initialMinimum == appSettings.minimumDuration.value)
                 _scanProgress.value = ScanProgress(rows.size, rows.size, ScanPhase.SavingDb, 0)
                 val complete = ScanReport(filter, volumes, rows, true)
-                val result = database.publishInventory(appSettings, previous, complete, candidates, setup)
+                val result = database.publishInventory(appSettings, previous, complete, candidates, setup, generation)
+                if (!setup && context.applicationContext is RhythmApplication) {
+                    if (database.workDao().pending(source).isNotEmpty()) RecordingWorker.schedule(context)
+                } else {
+                    RecordingWorker.drain(context, database, inventory)
+                    if (setup) check(database.workDao().unfinished(generation) == 0)
+                }
                 _report.value = result.report
                 context.getSharedPreferences("library_scan_metadata", Context.MODE_PRIVATE).edit {
                     putInt("last_scan_mediastore_count", rows.count { it.source == "media" })

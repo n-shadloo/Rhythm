@@ -15,6 +15,10 @@ import androidx.work.OneTimeWorkRequestBuilder
 import chromahub.rhythm.app.R
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -6022,30 +6026,26 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         return _songLyricsPreferences.value[songId]
     }
 
-    fun setSongLyricsPreference(songId: String, preference: String?) {
-        val currentPrefs = _songLyricsPreferences.value.toMutableMap()
-        if (preference == null) {
-            currentPrefs.remove(songId)
-        } else {
-            currentPrefs[songId] = preference
-        }
-        _songLyricsPreferences.value = currentPrefs
-        prefs.edit { putString(KEY_SONG_LYRICS_PREFERENCES, Gson().toJson(currentPrefs)) }
-    }
+    private val lyricChoices = Mutex()
 
-    fun getSongCustomLrcFile(songId: String): String? {
-        return _songCustomLrcFiles.value[songId]
-    }
+    suspend fun setSongLyricsPreference(songId: String, preference: String?) =
+        changeLyricChoice(KEY_SONG_LYRICS_PREFERENCES, _songLyricsPreferences, songId, preference)
 
-    fun setSongCustomLrcFile(songId: String, path: String?) {
-        val currentFiles = _songCustomLrcFiles.value.toMutableMap()
-        if (path == null) {
-            currentFiles.remove(songId)
-        } else {
-            currentFiles[songId] = path
+    fun getSongCustomLrcFile(songId: String): String? = _songCustomLrcFiles.value[songId]
+
+    suspend fun setSongCustomLrcFile(songId: String, path: String?) =
+        changeLyricChoice(KEY_SONG_CUSTOM_LRC_FILES, _songCustomLrcFiles, songId, path)
+
+    private suspend fun changeLyricChoice(
+        key: String, choices: MutableStateFlow<Map<String, String>>, id: String, value: String?
+    ): Boolean = lyricChoices.withLock {
+        withContext(Dispatchers.IO) {
+            val updated = choices.value.toMutableMap()
+            if (value == null) updated.remove(id) else updated[id] = value
+            val saved = prefs.edit().putString(key, Gson().toJson(updated)).commit()
+            if (saved) choices.value = updated
+            saved
         }
-        _songCustomLrcFiles.value = currentFiles
-        prefs.edit { putString(KEY_SONG_CUSTOM_LRC_FILES, Gson().toJson(currentFiles)) }
     }
 
     fun setLrcRenameBehavior(value: String) {
@@ -6092,7 +6092,10 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         }
     }
 
-    fun importLyricsPreferencesFromCsv(context: Context, uri: Uri): Boolean {
+    suspend fun importLyricsPreferencesFromCsv(context: Context, uri: Uri): Boolean =
+        withContext(Dispatchers.IO) { lyricChoices.withLock { importLyricChoices(context, uri) } }
+
+    private fun importLyricChoices(context: Context, uri: Uri): Boolean {
         return try {
             val contentResolver = context.contentResolver
             contentResolver.openInputStream(uri)?.use { inputStream ->
@@ -6127,14 +6130,12 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
                     line = reader.readLine()
                 }
                 
+                if (!prefs.edit()
+                        .putString(KEY_SONG_LYRICS_PREFERENCES, Gson().toJson(currentPrefs))
+                        .putString(KEY_SONG_CUSTOM_LRC_FILES, Gson().toJson(currentFiles)).commit()) return false
                 _songLyricsPreferences.value = currentPrefs
-            prefs.edit {
-                putString(KEY_SONG_LYRICS_PREFERENCES, Gson().toJson(currentPrefs))
-            }
-                
                 _songCustomLrcFiles.value = currentFiles
-                prefs.edit { putString(KEY_SONG_CUSTOM_LRC_FILES, Gson().toJson(currentFiles)) }
-            }
+            } ?: return false
             true
         } catch (e: Exception) {
             Log.e("AppSettings", "Failed to import lyrics preferences from CSV", e)

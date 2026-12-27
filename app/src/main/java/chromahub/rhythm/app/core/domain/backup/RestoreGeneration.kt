@@ -211,7 +211,6 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             }
         }
         checkpoint("evidence")
-        val hash = seal()
         // Read the actual cold database independently, including all event
         // occurrences, every slot and derived FTS column. No aggregate tolerance.
         read { room ->
@@ -268,8 +267,58 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         for ((name, expected) in expectedPreferences) {
             check(getSharedPreferences(name, MODE_PRIVATE).all == expected) { "Staged preferences changed" }
         }
+        read { room ->
+            val db = room.openHelper.readableDatabase
+            db.query("""SELECT e.expected FROM personal_effects e JOIN personal_operations o
+                ON o.id=e.operation WHERE o.kind='review' AND e.state='verified'""").use { rows ->
+                while (rows.moveToNext()) {
+                    val digest = rows.getString(0)
+                    check(Regex("[0-9a-f]{64}").matches(digest))
+                    check(report.entries["files/lyrics/review-v1/$digest"]?.sha256 == digest)
+                }
+            }
+            db.query("""SELECT l.recordingId,l.revision,l.part,l.payload,l.digest,l.offsetMs,l.timing,e.observed
+                FROM personal_lyrics l LEFT JOIN personal_effects e
+                ON e.operation='edit/' || l.recordingId || '/' || l.revision AND e.name='lyrics'
+                ORDER BY l.recordingId,l.revision,l.part""").use { rows ->
+                var previous: Pair<String, Long>? = null
+                var part = 0
+                var expected = ""
+                var offset = 0
+                var timing = ""
+                val hash = MessageDigest.getInstance("SHA-256")
+                while (rows.moveToNext()) {
+                    val key = rows.getString(0) to rows.getLong(1)
+                    if (key != previous) {
+                        if (previous != null) check(hash.digest().hex() == expected)
+                        previous = key
+                        part = 0
+                        expected = rows.getString(4)
+                        offset = rows.getInt(5)
+                        timing = rows.getString(6)
+                    }
+                    check(rows.getInt(2) == part++ && rows.getString(4) == expected &&
+                        rows.getInt(5) == offset && rows.getString(6) == timing && rows.getString(7) == expected)
+                    hash.update(java.util.Base64.getDecoder().decode(rows.getString(3)))
+                }
+                if (previous != null) check(hash.digest().hex() == expected)
+            }
+        }
         checkpoint("compared")
-        return hash
+        // Compare the exact source first. Preserve its rows in the archive,
+        // but never inherit reservations or executable approvals, even locally.
+        read { room ->
+            room.runInTransaction {
+                val db = room.openHelper.writableDatabase
+                db.execSQL("UPDATE personal_subjects SET reserved=NULL WHERE reserved IS NOT NULL")
+                db.execSQL("""UPDATE personal_effects SET state='held'
+                    WHERE state IN ('queued','intent')""")
+                db.execSQL("""UPDATE personal_operations SET state='held', consent=NULL
+                    WHERE state IN ('queued','running','consent')""")
+                integrity(db)
+            }
+        }
+        return seal()
     }
 
     private fun validateHistory(file: File) {
@@ -333,6 +382,19 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             db.query("SELECT 1 FROM playlist_songs GROUP BY playlistId,orderIndex HAVING count(*)>1 OR orderIndex<0").use {
                 check(!it.moveToFirst())
             }
+            db.query("""SELECT 1 FROM personal_operations o WHERE
+                (o.kind='edit' AND NOT EXISTS (SELECT 1 FROM personal_subjects s
+                    JOIN personal_lyrics l ON s.subject=l.recordingId AND l.revision=o.generation
+                    WHERE s.operation=o.id AND l.part=0))
+                OR NOT EXISTS (SELECT 1 FROM personal_subjects WHERE operation=o.id)
+                OR NOT EXISTS (SELECT 1 FROM personal_effects WHERE operation=o.id)
+                OR EXISTS (SELECT 1 FROM personal_subjects s WHERE s.operation=o.id AND
+                    ((s.reserved IS NOT NULL) != (o.state='running') OR s.reserved!=1))
+                OR EXISTS (SELECT 1 FROM personal_effects e WHERE e.operation=o.id AND
+                    ((o.state='verified' AND e.state!='verified') OR
+                     (e.state='verified' AND e.observed IS NOT e.expected) OR
+                     (o.state IN ('held','cancelled','stale') AND e.state IN ('queued','intent'))))
+                LIMIT 1""").use { check(!it.moveToFirst()) }
             db.query("SELECT slot,revision,epoch,payload FROM personal_checkpoint").use { rows ->
                 if (rows.moveToFirst()) {
                     check(rows.count == 1 && rows.getLong(0) == 1L && rows.getLong(1) >= 0 && rows.getLong(2) >= 0)

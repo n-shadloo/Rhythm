@@ -696,26 +696,20 @@ class TransitionController(
         )
     }
 
-    private fun readCachedSyncedLyricsTimestamps(
+    private suspend fun readCachedSyncedLyricsTimestamps(
         context: android.content.Context,
         item: MediaItem
     ): List<Long> {
-        val artist = item.mediaMetadata.artist?.toString()?.trim().orEmpty()
-        val title = item.mediaMetadata.title?.toString()?.trim().orEmpty()
-        if (artist.isBlank() || title.isBlank()) return emptyList()
-        return runCatching {
-            val fileName = chromahub.rhythm.app.features.local.data.repository.LyricsRepositoryDelegate.cacheFileName(
-                artist = artist,
-                title = title
-            )
-            val cacheFile = java.io.File(java.io.File(context.filesDir, "lyrics"), fileName)
-            if (!cacheFile.exists() || !cacheFile.isFile) return emptyList()
-            val lyrics = com.google.gson.Gson().fromJson(
-                cacheFile.readText(),
-                chromahub.rhythm.app.shared.data.model.LyricsData::class.java
-            ) ?: return emptyList()
-            SmartTransitionPlanner.parseSyncedTimestampsMs(lyrics.syncedLyrics)
-        }.getOrDefault(emptyList())
+        if (appSettings.getSongLyricsPreference(item.mediaId) != null) return emptyList()
+        return try {
+            val edit = chromahub.rhythm.app.features.local.data.repository.LyricsRepositoryDelegate(context)
+                .read(item.mediaId)
+            SmartTransitionPlanner.parseSyncedTimestampsMs(edit?.syncedLyrics)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
     }
 
     private fun handleSeek(positionMs: Long) {

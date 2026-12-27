@@ -128,6 +128,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     }
 
     private fun initializePlayer() {
+        chromahub.rhythm.app.core.domain.scan.RecordingWorker.schedule(this)
         registerActivityForegroundTracker()
         
         Log.d(TAG, "═══════════════════════════════════════════════════")

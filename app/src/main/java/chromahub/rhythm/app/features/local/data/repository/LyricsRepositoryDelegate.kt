@@ -6,86 +6,81 @@
 package chromahub.rhythm.app.features.local.data.repository
 
 import android.content.Context
-import android.util.Log
+import androidx.room.withTransaction
+import chromahub.rhythm.app.core.domain.backup.BackupArchive
+import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
+import chromahub.rhythm.app.core.domain.scan.RecordingJournal
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.database.entity.LyricPart
+import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
+import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
+import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
 import chromahub.rhythm.app.shared.data.model.LyricsData
-import com.google.gson.Gson
-import java.io.File
-import java.util.Collections
+import java.util.Base64
+import org.json.JSONObject
 
-/**
- * Cohesive in-memory LRU + on-disk JSON lyrics cache coordinator extracted from
- * [MusicRepositoryImpl].
- */
-class LyricsRepositoryDelegate(
+internal class LyricsRepositoryDelegate(
     private val context: Context,
-    maxInMemoryEntries: Int = 150
+    private val db: RhythmDatabase = RhythmDatabase.getInstance(context)
 ) {
-    companion object {
-        private const val TAG = "LyricsRepoDelegate"
-        private val SAFE_CHARS = Regex("[^a-zA-Z0-9._-]")
+    private val dao = db.workDao()
 
-        fun cacheFileName(artist: String, title: String): String =
-            "${artist}_${title}.json".replace(SAFE_CHARS, "_")
+    // Only successful provider results are disposable. Never cache misses,
+    // embedded text or sidecars, which can change independently of tags.
+    private val cache = android.util.LruCache<List<Any?>, LyricsData>(150)
+    val size get() = cache.size()
+    fun getCached(key: List<Any?>): LyricsData? = cache.get(key)
+    fun putCached(key: List<Any?>, data: LyricsData) { cache.put(key, data) }
+    fun clearAll() = cache.evictAll()
+    fun clearSong(id: String) {
+        cache.snapshot().keys.filter { it.first() == id }.forEach { cache.remove(it) }
     }
 
-    private val gson = Gson()
-    private val cache = Collections.synchronizedMap(
-        object : LinkedHashMap<String, LyricsData>(50, 0.75f, true) {
-            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LyricsData>?): Boolean {
-                return size > maxInMemoryEntries
+    suspend fun save(id: String, raw: String, data: LyricsData, offsetMs: Int): LyricsData {
+        val installation = snapshotSourceId(context)
+        val bytes = JSONObject().put("original", raw).put("plain", data.plainLyrics)
+            .put("synced", data.syncedLyrics).put("words", data.wordByWordLyrics).toString().toByteArray()
+        val digest = BackupArchive.sha256Hex(bytes)
+        val parts = Base64.getEncoder().encodeToString(bytes).chunked(65536)
+        return RecordingJournal.locked(listOf(id)) {
+            db.withTransaction {
+                val record = checkNotNull(db.recordingDao().active(listOf(id)).singleOrNull())
+                val binding = checkNotNull(db.recordingDao().binding(id))
+                check(binding.asset.installation == installation && dao.owner(id) == null)
+                val revision = dao.lyricRevision(id) + 1
+                val key = "edit/$id/$revision"
+                val work = RecordingWork(key, "edit", installation, revision.toString())
+                val child = WorkEffect(key, "lyrics", digest)
+                // Private edits have no external effect. Intent, content and
+                // receipt commit together, independent of scan/cache lifetimes.
+                RecordingJournal(db, installation).enqueue(work,
+                    listOf(WorkSubject(key, id, record.revision, record.metadataRevision, binding.version)),
+                    listOf(child))
+                dao.append(parts.mapIndexed { index, text ->
+                    LyricPart(id, revision, index, binding.asset.sha256, offsetMs, digest, text)
+                })
+                val saved = checkNotNull(read(id))
+                dao.update(child.copy(state = "verified", attempts = 1, observed = digest))
+                dao.update(work.copy(state = "verified"))
+                clearSong(id)
+                saved
             }
         }
-    )
-
-    val size: Int
-        get() = synchronized(cache) { cache.size }
-
-    fun getCached(key: String): LyricsData? = synchronized(cache) { cache[key] }
-
-    fun putCached(key: String, lyrics: LyricsData) {
-        synchronized(cache) { cache[key] = lyrics }
     }
 
-    fun updateForSong(artist: String, title: String, songId: String?, lyrics: LyricsData) {
-        synchronized(cache) {
-            if (songId != null) {
-                cache["$songId:$artist:$title".lowercase()] = lyrics
-            }
-            cache["$artist:$title".lowercase()] = lyrics
-        }
-    }
-
-    fun saveToDisk(artist: String, title: String, lyricsData: LyricsData) {
-        runCatching {
-            val lyricsDir = File(context.filesDir, "lyrics").apply { mkdirs() }
-            File(lyricsDir, cacheFileName(artist, title)).writeText(gson.toJson(lyricsData))
-        }.onFailure { e ->
-            Log.e(TAG, "Error saving lyrics to local file: ${e.message}", e)
-        }
-    }
-
-    fun clearSong(artist: String, title: String, songId: String?) {
-        synchronized(cache) {
-            if (songId != null) cache.remove("$songId:$artist:$title".lowercase())
-            cache.remove("$artist:$title".lowercase())
-        }
-        runCatching {
-            val file = File(File(context.filesDir, "lyrics"), cacheFileName(artist, title))
-            if (file.exists()) file.delete()
-        }.onFailure { e ->
-            Log.w(TAG, "Error deleting saved lyrics file for $artist - $title: ${e.message}")
-        }
-    }
-
-    fun clearAll() {
-        synchronized(cache) { cache.clear() }
-        runCatching {
-            val lyricsDir = File(context.filesDir, "lyrics")
-            if (lyricsDir.exists() && lyricsDir.isDirectory) {
-                lyricsDir.listFiles()?.forEach { it.delete() }
-            }
-        }.onFailure { e ->
-            Log.w(TAG, "Error deleting saved lyrics files: ${e.message}")
-        }
+    suspend fun read(id: String): LyricsData? {
+        val parts = dao.lyrics(id)
+        val first = parts.firstOrNull() ?: return null
+        val bytes = Base64.getDecoder().decode(parts.joinToString("") { it.payload })
+        check(BackupArchive.sha256Hex(bytes) == first.digest)
+        val json = JSONObject(bytes.decodeToString())
+        val sameTiming = db.recordingDao().binding(id)?.asset?.sha256 == first.timing
+        return LyricsData(
+            json.opt("plain") as? String,
+            if (sameTiming) json.opt("synced") as? String else null,
+            if (sameTiming) json.opt("words") as? String else null,
+            source = "Private edit", isCorrected = true,
+            editOffsetMs = if (sameTiming) first.offsetMs else 0
+        )
     }
 }

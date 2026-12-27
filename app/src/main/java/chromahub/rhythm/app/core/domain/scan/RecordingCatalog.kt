@@ -2,6 +2,9 @@ package chromahub.rhythm.app.core.domain.scan
 
 import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 import androidx.room.withTransaction
+import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
+import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
+import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
 import chromahub.rhythm.app.core.domain.backup.indexArtists
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
@@ -32,7 +35,8 @@ internal suspend fun RhythmDatabase.publishInventory(
     previous: Map<String, SongEntity>,
     report: ScanReport,
     candidates: List<Candidate>,
-    setup: Boolean
+    setup: Boolean,
+    generation: String
 ): CatalogResult = withTransaction {
     check(report.complete)
     val dao = recordingDao()
@@ -125,10 +129,24 @@ internal suspend fun RhythmDatabase.publishInventory(
     }
     val local = previous.filterKeys { it in records }
     if (setup) check(unresolved.isEmpty() && seen.containsAll(local.keys)) { "Unverified setup binding" }
+    check(updates.none { workDao().owner(it.song.id) != null }) { "Recording still reserved" }
     close.forEach { dao.close(it, now) }
     dao.insert(additions)
     dao.update(updates)
     dao.bind(bindings)
+    // Commit enrollment with publication. No gap between a visible change
+    // and a recoverable worker request, even if scheduling is interrupted.
+    val changed = (additions + updates).associateBy { it.song.id }
+    val targets = if (setup) dao.latest().filter { it.active == true } else bindings
+    for (binding in targets) {
+        val key = binding.recordingId
+        val record = changed[key] ?: records.getValue(key)
+        val source = binding.asset.installation
+        val id = "inventory/$source/$generation/$key/${binding.version}/${record.revision}"
+        RecordingJournal(this, source).enqueue(RecordingWork(id, "inventory", source, generation),
+            listOf(WorkSubject(id, key, record.revision, record.metadataRevision, binding.version)),
+            listOf(WorkEffect(id, "audio", binding.asset.sha256)))
+    }
     val diff = LocalLibraryChangeTracker.computeIncrementalDiff(local, visible)
     songDao().deleteByIds(diff.removedIds)
     songDao().upsertAll(diff.toUpsert)
@@ -153,6 +171,7 @@ internal suspend fun RhythmDatabase.editCatalog(
     changes: List<SongEntity>
 ): Boolean = withTransaction {
     val dao = recordingDao()
+    if (changes.any { workDao().owner(it.id) != null }) return@withTransaction false
     if (dao.revision() != expectedRevision) return@withTransaction false
     val current = changes.map { it.id }.chunked(450).flatMap { dao.active(it) }.associateBy { it.song.id }
     val updated = changes.map { next ->
@@ -178,6 +197,7 @@ internal suspend fun RhythmDatabase.retireDeletedAsset(
     settings: AppSettings, id: String, locator: String, version: Long
 ): Boolean = withTransaction {
     val dao = recordingDao()
+    if (workDao().owner(id) != null) return@withTransaction false
     val record = dao.active(listOf(id)).singleOrNull() ?: return@withTransaction false
     if (record.song.uri != locator || dao.binding(id)?.version != version) return@withTransaction false
     dao.close(id, System.currentTimeMillis())

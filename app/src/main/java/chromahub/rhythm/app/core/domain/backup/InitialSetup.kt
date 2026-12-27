@@ -83,9 +83,10 @@ internal class InitialSetup(
         val db = target?.database() ?: original
         try {
             val settings = AppSettings(scope, setup = true)
+            val generation = "${run.id}/$input"
             work("scan") {
                 MediaScanEngine(scope, db, settings).performScan(allowedFormats = settings.allowedFormats.value,
-                    minimumDuration = settings.minimumDuration.value, setup = true)
+                    minimumDuration = settings.minimumDuration.value, setup = true, generation = generation)
                 "verified"
             }
             val songs = db.songDao().getAllSongs().sortedBy { it.id }
@@ -174,6 +175,7 @@ internal class InitialSetup(
             check(current == input)
             work("verify") { "verified" }
             currentCoroutineContext().ensureActive()
+            check(db.workDao().unfinished(generation) == 0)
             dao.publish(run, current, session.state().active)
             return checkNotNull(dao.admitted(token, run.source))
         } finally {
@@ -232,10 +234,11 @@ private suspend fun verifyPreservation(
         check(before == after || (before.active == true && after.active == null &&
             before.copy(active = null, validUntil = after.validUntil) == after))
     }
-    for ((table, order) in SnapshotStores.tables(13)) {
+    for ((table, order) in SnapshotStores.tables(14)) {
+        val appendOnly = table in setOf("personal_operations", "personal_subjects", "personal_effects")
         if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue
-        val query = "SELECT * FROM $table ORDER BY $order"
+        val query = "SELECT * FROM $table ORDER BY " + if (appendOnly) "rowid" else order
         old.query(query).use { before ->
             if (table == "listening_spans" && before.count == 0) return@use
             live.query(query).use { after ->
@@ -246,7 +249,7 @@ private suspend fun verifyPreservation(
                             before.getString(column) == after.getString(column))
                     }
                 }
-                check(!after.moveToNext())
+                if (!appendOnly) check(!after.moveToNext())
             }
         }
     }

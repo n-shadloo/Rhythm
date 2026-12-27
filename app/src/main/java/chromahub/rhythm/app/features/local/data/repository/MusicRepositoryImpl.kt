@@ -150,7 +150,7 @@ data class FolderSuggestion(
     val confidence: Double
 )
 
-class MusicRepository(context: Context) {
+class MusicRepository(context: Context, database: RhythmDatabase? = null, settings: AppSettings? = null) {
     private val TAG = "MusicRepository"
     // Use WeakReference to prevent context leaks, but store applicationContext which is safe
     private val contextRef = WeakReference(context.applicationContext)
@@ -168,7 +168,7 @@ class MusicRepository(context: Context) {
     private val _scanProgress = MutableStateFlow(ScanProgress(0, 0, ScanPhase.Idle))
     val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
 
-        private val appSettings: AppSettings by lazy { AppSettings.getInstance(context) }
+    private val appSettings: AppSettings by lazy { settings ?: AppSettings.getInstance(context) }
     private val mediaScanEngine: MediaScanEngine by lazy { 
         MediaScanEngine(context, roomDb, appSettings).also { engine ->
             repositoryScope.launch {
@@ -190,11 +190,11 @@ class MusicRepository(context: Context) {
     @Volatile private var cache: CatalogCache? = null
     
     // Room database for persistent storage backend
-    private val roomDb by lazy { RhythmDatabase.getInstance(context) }
+    private val roomDb by lazy { database ?: RhythmDatabase.getInstance(context) }
     val songDao by lazy { roomDb.songDao() }
     val playlistDao by lazy { roomDb.playlistDao() }
     private val queryDelegate by lazy { LibraryQueryDelegate(songDao, roomDb.artistDao()) }
-    private val lyricsDelegate by lazy { LyricsRepositoryDelegate(context, MAX_LYRICS_CACHE_SIZE) }
+    private val lyricsDelegate by lazy { LyricsRepositoryDelegate(context, roomDb) }
 
     fun getPaginatedSongs(): kotlinx.coroutines.flow.Flow<PagingData<Song>> =
         queryDelegate.getPaginatedSongs()
@@ -575,7 +575,6 @@ class MusicRepository(context: Context) {
     companion object {
         private const val MAX_ARTIST_CACHE_SIZE = 100
         private const val MAX_ALBUM_CACHE_SIZE = 200
-        private const val MAX_LYRICS_CACHE_SIZE = 150
 
         internal fun getRootAlbumFolder(path: String?): String? =
             LibraryQueryDelegate.getRootAlbumFolder(path)
@@ -2987,7 +2986,6 @@ class MusicRepository(context: Context) {
                 for (atomName in lyricsAtomNames) {
                     val lyricsAtom = findM4AAtom(raf, atomName)
                     if (lyricsAtom != null && lyricsAtom.isNotBlank() && (lyricsAtom.contains(Regex("\\[\\d{2}:\\d{2}")) || looksLikeLyrics(lyricsAtom))) {
-                        Log.d(TAG, "Found text in M4A atom '$atomName' (length: ${lyricsAtom.length}): ${lyricsAtom.take(100)}...")
                         val parsed = parseLyricsData(lyricsAtom)
                         if (parsed != null) {
                             Log.d(TAG, "✓ Accepted lyrics from atom '$atomName'")
@@ -3004,7 +3002,6 @@ class MusicRepository(context: Context) {
                 Log.d(TAG, "Found ${allTextAtoms.size} text atoms in M4A file")
                 
                 for ((atomName, content) in allTextAtoms) {
-                    Log.d(TAG, "Checking text atom '$atomName' (length: ${content.length}): ${content.take(100)}...")
                     if (content.length > 100 && looksLikeLyrics(content)) {
                         Log.d(TAG, "Text atom '$atomName' passed lyrics validation")
                         val parsed = parseLyricsData(content)
@@ -3095,7 +3092,6 @@ class MusicRepository(context: Context) {
                     if (raf.read(dataBytes) == dataBytes.size) {
                         val text = String(dataBytes, Charsets.UTF_8).trim('\u0000', ' ', '\n', '\r')
                         if (text.length > 10 && text.any { it.isLetter() }) {
-                            Log.d(TAG, "Found text in 'data' atom at depth $depth: ${text.take(50)}...")
                             results["data_${pos}_${depth}"] = text
                         }
                     }
@@ -3112,7 +3108,6 @@ class MusicRepository(context: Context) {
                         if (alphaCount > 50 && alphaCount > possibleText.length * 0.3) {
                             val text = possibleText.trim('\u0000', ' ', '\n', '\r')
                             if (text.length > 100 && looksLikeLyrics(text)) {
-                                Log.d(TAG, "Found lyrics-like text in '$atomType' atom at depth $depth: ${text.take(50)}...")
                                 results["${atomType}_${pos}_${depth}"] = text
                             }
                         }
@@ -3675,8 +3670,6 @@ class MusicRepository(context: Context) {
             return null
         }
         
-        // Log the first 200 characters to see what we're parsing
-        Log.d(TAG, "Parsing lyrics data: ${lyrics.take(200)}${if (lyrics.length > 200) "..." else ""}")
         
         // Check for word-by-word JSON format before sanitizing
         val trimmedInput = lyrics.trim()
@@ -3744,7 +3737,6 @@ class MusicRepository(context: Context) {
         // Check if this looks like just a song title or metadata
         val lines = cleanedLyrics.lines().filter { it.trim().isNotEmpty() }
         if (lines.size == 1) {
-            Log.w(TAG, "Rejected lyrics: single line detected (likely metadata): ${cleanedLyrics.take(100)}")
             return null
         }
         
@@ -4264,10 +4256,17 @@ class MusicRepository(context: Context) {
         sourcePreference: LyricsSourcePreference = LyricsSourcePreference.API_FIRST,
         forceRefresh: Boolean = false
     ): LyricsData? = withContext(Dispatchers.IO) {
-        val appSettings = AppSettings.getInstance(context)
-        val songUri = if (songId != null && songUri?.scheme in setOf("content", "file") &&
-            !songId.startsWith("external_")) CurrentAsset(context).resolve(songId)?.uri else songUri
+        val binding = songId?.let { roomDb.recordingDao().binding(it) }
         val songSpecificPreference = songId?.let { appSettings.getSongLyricsPreference(it) }
+        val customFile = songId?.let { appSettings.getSongCustomLrcFile(it) }
+        val metadata = songId?.let { roomDb.recordingDao().active(listOf(it)).singleOrNull()?.metadataRevision }
+        val revision = songId?.let { roomDb.workDao().lyricRevision(it) }
+        val edit = if (songId != null && revision != 0L) lyricsDelegate.read(songId) else null
+        if (edit != null && songSpecificPreference == null) return@withContext edit
+        val songUri = if (songId != null && songUri?.scheme in setOf("content", "file") &&
+            !songId.startsWith("external_")) {
+            binding?.let { CurrentAsset(context, roomDb).resolve(songId, it.version)?.uri }
+        } else songUri
         val finalSourcePreference = when (songSpecificPreference) {
             "online" -> LyricsSourcePreference.API_FIRST
             "embedded" -> LyricsSourcePreference.EMBEDDED_FIRST
@@ -4275,37 +4274,25 @@ class MusicRepository(context: Context) {
             else -> sourcePreference
         }
 
-        Log.d(TAG, "===== FETCH LYRICS START: $artist - $title (songId=$songId, forceRefresh=$forceRefresh, source=$finalSourcePreference, songSpecificPreference=$songSpecificPreference) =====")
-        
-        if (artist.isBlank() || title.isBlank())
-            return@withContext LyricsData("No lyrics available for this song", null, null)
-
-        // Use song ID in cache key if available to prevent wrong lyrics for songs with similar metadata
-        val cacheKey = if (songId != null) {
-            "$songId:$artist:$title".lowercase()
-        } else {
-            "$artist:$title".lowercase()
-        }
-        
-        Log.d(TAG, "===== Cache key: $cacheKey, Cache size: ${lyricsDelegate.size} =====")
-        
-        // Check cache unless force refresh is requested
-        if (!forceRefresh) {
-            lyricsDelegate.getCached(cacheKey)?.let { cached ->
-                val lyricLength = cached.plainLyrics?.length ?: cached.syncedLyrics?.length ?: 0
-                Log.d(TAG, "===== RETURNING IN-MEMORY CACHED LYRICS ($lyricLength chars) =====")
-                return@withContext cached
+        fun providerKey() = listOf(songId, binding?.version, metadata, artist, title, finalSourcePreference,
+            Locale.getDefault().toLanguageTag(), appSettings.lyricsApiPriority.value,
+            appSettings.lyricsApiFallbackRetry.value, appSettings.integrationsEnabled.value,
+            appSettings.lrclibApiEnabled.value, appSettings.betterLyricsApiEnabled.value,
+            appSettings.lyricallyApiEnabled.value)
+        val cacheKey = providerKey()
+        suspend fun checked(result: LyricsData?): LyricsData? {
+            if (songId != null) {
+                if (roomDb.workDao().lyricRevision(songId) != revision) return lyricsDelegate.read(songId)
+                if (roomDb.recordingDao().binding(songId) != binding ||
+                    roomDb.recordingDao().active(listOf(songId)).singleOrNull()?.metadataRevision != metadata ||
+                    songSpecificPreference != appSettings.getSongLyricsPreference(songId) ||
+                    customFile != appSettings.getSongCustomLrcFile(songId)) return null
             }
-            Log.d(TAG, "===== NO IN-MEMORY CACHE HIT, proceeding to fetch =====")
-        } else {
-            Log.d(TAG, "===== FORCE REFRESH - BYPASSING IN-MEMORY CACHE =====")
+            return result.takeIf { cacheKey == providerKey() }
         }
 
-        // Define source fetchers
-        val fetchFromLocal: suspend () -> LyricsData? = {
-            findLocalLyrics(artist, title, songId, songUri)
-        }
-        
+        val fetchFromLocal: suspend () -> LyricsData? = { findLrcFileForSong(songId, songUri) }
+
         val fetchFromEmbedded: suspend () -> LyricsData? = fetchFromEmbedded@{
             // If it's a streaming track, query the active streaming provider (Subsonic / Navidrome / Jellyfin)
             val isStreaming = (songId != null && (songId.contains("::") || songId.startsWith("subsonic", ignoreCase = true) || songId.startsWith("jellyfin", ignoreCase = true))) ||
@@ -4316,7 +4303,6 @@ class MusicRepository(context: Context) {
                     val streamingRepo = chromahub.rhythm.app.features.streaming.di.StreamingMusicModule.provideStreamingMusicRepository(context)
                     val streamingLyrics = streamingRepo.getLyrics(songId.orEmpty(), artist, title)
                     if (streamingLyrics != null && streamingLyrics.hasLyrics()) {
-                        Log.d(TAG, "Found lyrics from streaming provider for: $artist - $title (source=${streamingLyrics.source})")
                         return@fetchFromEmbedded streamingLyrics
                     }
                 } catch (e: Exception) {
@@ -4328,58 +4314,39 @@ class MusicRepository(context: Context) {
         }
 
         val fetchFromAPI: suspend () -> LyricsData? = {
-            if (isNetworkAvailable()) {
-                fetchLyricsFromAPIs(artist, title)
-            } else {
-                null
+            val cached = if (forceRefresh) null else lyricsDelegate.getCached(cacheKey)
+            when {
+                artist.isBlank() || title.isBlank() || !appSettings.integrationsEnabled.value -> null
+                cached != null -> cached
+                isNetworkAvailable() -> fetchLyricsFromAPIs(artist, title)
+                else -> null
             }
         }
-        
-        // Try sources in order based on preference, with fallback to others
-        val sourceFetchers = when (finalSourcePreference) {
+
+        val sources = when (finalSourcePreference) {
             LyricsSourcePreference.API_FIRST -> listOf(fetchFromAPI, fetchFromEmbedded, fetchFromLocal)
             LyricsSourcePreference.EMBEDDED_FIRST -> listOf(fetchFromEmbedded, fetchFromAPI, fetchFromLocal)
             LyricsSourcePreference.LOCAL_FIRST -> listOf(fetchFromLocal, fetchFromEmbedded, fetchFromAPI)
         }
-        
-        // Try each source in order until we find lyrics
-        for ((index, fetcher) in sourceFetchers.withIndex()) {
-            try {
-                val lyrics = fetcher()
-                if (lyrics != null && lyrics.hasLyrics()) {
-                    val sourceName = when (sourceFetchers[index]) {
-                        fetchFromAPI -> "API"
-                        fetchFromEmbedded -> "Embedded"
-                        fetchFromLocal -> "Local File"
-                        else -> "Unknown"
-                    }
-                    Log.d(TAG, "Found lyrics from $sourceName for: $artist - $title")
-                    
-                    // Add source to lyrics data if not already set
-                    val lyricsWithSource = if (lyrics.source == null) {
-                        lyrics.copy(source = sourceName)
-                    } else {
-                        lyrics
-                    }
-                    
-                    lyricsDelegate.putCached(cacheKey, lyricsWithSource)
-                    if (sourceName == "API") {
-                        // Only save API-fetched lyrics to local cache
-                        saveLocalLyrics(artist, title, lyricsWithSource)
-                    }
-                    return@withContext lyricsWithSource
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error fetching from source ${index + 1}: ${e.message}")
-                // Continue to next source
+        for ((index, fetch) in sources.withIndex()) {
+            // A per-recording choice can override a private edit for display only.
+            if (index == 1 && edit != null) return@withContext checked(edit)
+            val result = try {
+                fetch()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (result != null && result.hasLyrics()) {
+                val source = if (fetch === fetchFromAPI) "API" else if (fetch === fetchFromLocal) "Local File" else "Embedded"
+                val found = if (result.source == null) result.copy(source = source) else result
+                val current = checked(found)
+                if (fetch === fetchFromAPI && current === found && songId != null) lyricsDelegate.putCached(cacheKey, found)
+                return@withContext current
             }
         }
-
-        // No lyrics found from any source
-        Log.d(TAG, "No lyrics found from any source for: $artist - $title")
-        val notFoundLyrics = LyricsData("No lyrics found for this song", null, null)
-        lyricsDelegate.putCached(cacheKey, notFoundLyrics)
-        return@withContext notFoundLyrics
+        checked(LyricsData("No lyrics found for this song", null, null))
     }
 
     private fun canonicalizeForMatch(str: String): String {
@@ -4684,89 +4651,6 @@ class MusicRepository(context: Context) {
     }
 
     /**
-     * Finds local lyrics file in app's files directory OR next to the music file
-     * Supports both .lrc/.ttml/.srt files (in music folder) and .json cache files (in app folder)
-     */
-    private fun findLocalLyrics(artist: String, title: String, songId: String? = null, songUri: Uri? = null): LyricsData? {
-        Log.d(TAG, "===== findLocalLyrics START: $artist - $title (songId=$songId, songUri=$songUri) =====")
-        
-        // First, check for .lrc / .ttml / .srt file next to the music file
-        try {
-            val lrcLyrics = findLrcFileForSong(songId, songUri)
-            if (lrcLyrics != null) {
-                Log.d(TAG, "===== FOUND LOCAL LYRICS FILE: ${lrcLyrics.source} =====")
-                return lrcLyrics
-            }
-        } catch (e: Exception) {
-            Log.w(TAG, "Error checking for local lyrics file: ${e.message}")
-        }
-        
-        // Second, check for cached JSON lyrics in app's files directory
-        val fileName = "${artist}_${title}.json".replace(Regex("[^a-zA-Z0-9._-]"), "_")
-        val file = File(context.filesDir, "lyrics/$fileName")
-        Log.d(TAG, "===== Checking for saved JSON file: $fileName (exists=${file.exists()}) =====")
-        return try {
-            if (file.exists()) {
-                val json = file.readText()
-                var data = Gson().fromJson(json, LyricsData::class.java)
-                Log.d(TAG, "===== LOADED LYRICS FROM SAVED JSON FILE =====")
-                
-                // Self-healing migration for old cached Lyrically lyrics containing the shift bug
-                if (data.source == "Lyrically" && !data.wordByWordLyrics.isNullOrBlank() && data.isCorrected != true) {
-                    Log.d(TAG, "===== OLD CACHED APPLE MUSIC LYRICS DETECTED, APPLYING CORRECTION PASS =====")
-                    try {
-                        val originalListType = object : com.google.gson.reflect.TypeToken<List<RhythmLyricsLine>>() {}.type
-                        val originalLines: List<RhythmLyricsLine> = Gson().fromJson(data.wordByWordLyrics, originalListType)
-                        
-                        // Shift the part flags to the right for each line
-                        val correctedContent = originalLines.map { line ->
-                            val words = line.text
-                            if (words != null && words.isNotEmpty()) {
-                                val shiftedWords = words.mapIndexed { idx, word ->
-                                    val isPart = if (idx > 0) {
-                                        words[idx - 1].part ?: false
-                                    } else {
-                                        false
-                                    }
-                                    word.copy(part = isPart)
-                                }
-                                line.copy(text = shiftedWords)
-                            } else {
-                                line
-                            }
-                        }
-                        
-                        val correctedWordByWordJson = Gson().toJson(correctedContent)
-                        val parsedLines = RhythmLyricsParser.parseWordByWordLyrics(correctedWordByWordJson)
-                        val lrc = RhythmLyricsParser.toLRCFormat(parsedLines)
-                        val plain = RhythmLyricsParser.toPlainText(parsedLines)
-                        
-                        data = data.copy(
-                            plainLyrics = plain,
-                            syncedLyrics = lrc,
-                            wordByWordLyrics = correctedWordByWordJson,
-                            isCorrected = true
-                        )
-                        
-                        // Save the corrected version back to cache
-                        saveLocalLyrics(artist, title, data)
-                        Log.d(TAG, "===== SUCCESSFULLY CORRECTED AND RESAVED CACHED LYRICS =====")
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to correct cached Lyrically lyrics", e)
-                    }
-                }
-                data
-            } else {
-                Log.d(TAG, "===== NO SAVED JSON FILE FOUND =====")
-                null
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error reading local lyrics file: ${e.message}", e)
-            null
-        }
-    }
-    
-    /**
      * Searches for .lrc/.ttml/.srt file next to the music file
      * Looks for files with same name as the song or generic patterns
      */
@@ -4798,11 +4682,10 @@ class MusicRepository(context: Context) {
                 
                 if (directory != null && directory.exists()) {
                     // Check for custom tagged LRC file name
-                    val appSettings = AppSettings.getInstance(context)
                     val customLrcName = songId?.let { appSettings.getSongCustomLrcFile(it) }
                     if (customLrcName != null && File(customLrcName).name == customLrcName) {
                         val lyricFile = File(directory, customLrcName)
-                        if (lyricFile.isFile && lyricFile.canonicalFile == lyricFile && lyricFile.canRead()) {
+                        if (lyricFile.isFile && !java.nio.file.Files.isSymbolicLink(lyricFile.toPath()) && lyricFile.canRead()) {
                             val ext = lyricFile.extension.lowercase()
                             val content = lyricFile.readText()
                             val parsed = parseLocalLyricsFile(content, ext)
@@ -4813,7 +4696,7 @@ class MusicRepository(context: Context) {
                     val extensions = listOf("lrc", "elrc", "ttml", "srt", "xml", "txt")
                     for (ext in extensions) {
                         val lyricFile = File(directory, "$songNameWithoutExt.$ext")
-                        if (lyricFile.isFile && lyricFile.canonicalFile == lyricFile && lyricFile.canRead()) {
+                        if (lyricFile.isFile && !java.nio.file.Files.isSymbolicLink(lyricFile.toPath()) && lyricFile.canRead()) {
                             val content = lyricFile.readText()
                             val parsed = parseLocalLyricsFile(content, ext)
                             if (parsed != null) return parsed
@@ -5017,14 +4900,6 @@ class MusicRepository(context: Context) {
             Log.e(TAG, "Error parsing .lrc file", e)
         }
         return null
-    }
-
-    /**
-
-     * Saves lyrics to a local file
-     */
-    private fun saveLocalLyrics(artist: String, title: String, lyricsData: LyricsData) {
-        lyricsDelegate.saveToDisk(artist, title, lyricsData)
     }
 
     /**
@@ -5873,20 +5748,11 @@ class MusicRepository(context: Context) {
         lyricsDelegate.clearAll()
     }
 
-    /**
-     * Clears cached lyrics for a specific song (both in-memory and on-disk)
-     */
-    fun clearLyricsCacheForSong(artist: String, title: String, songId: String?) {
-        lyricsDelegate.clearSong(artist, title, songId)
-    }
+    fun clearLyricsCacheForSong(songId: String) = lyricsDelegate.clearSong(songId)
 
-    /**
-     * Updates the in-memory lyrics cache for a specific song
-     */
-    fun updateLyricsCache(artist: String, title: String, songId: String?, lyrics: LyricsData) {
-        lyricsDelegate.updateForSong(artist, title, songId, lyrics)
-    }
-    
+    internal suspend fun saveLyrics(id: String, raw: String, data: LyricsData, offset: Int) =
+        lyricsDelegate.save(id, raw, data, offset)
+
     /**
      * Performs cache maintenance - removes expired entries and optimizes memory usage
      */

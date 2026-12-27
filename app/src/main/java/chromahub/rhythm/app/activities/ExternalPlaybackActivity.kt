@@ -417,7 +417,6 @@ fun ExternalPlaybackBottomSheet(
     val serviceSeeking by musicViewModel.isSeeking.collectAsState()
     val serviceProgress by musicViewModel.progress.collectAsState()
     val serviceLyrics by musicViewModel.currentLyrics.collectAsState()
-    val serviceLyricsOffset by musicViewModel.lyricsTimeOffset.collectAsState()
 
     val usePreview = isolatePreview || previewSong != null
     val currentSong = if (usePreview) previewSong else serviceSong
@@ -426,7 +425,6 @@ fun ExternalPlaybackBottomSheet(
     val isSeeking = if (usePreview) previewSeeking else serviceSeeking
     val progress = if (usePreview) previewProgress else serviceProgress
     val lyrics = if (usePreview) previewLyrics else serviceLyrics
-    val lyricsTimeOffset = if (usePreview) 0L else serviceLyricsOffset.toLong()
 
     var showContent by remember { mutableStateOf(false) }
     var awaitingSong by remember { mutableStateOf(true) }
@@ -692,7 +690,7 @@ fun ExternalPlaybackBottomSheet(
                             lyrics = lyrics,
                             playbackTimeMs = (
                                 (currentSong?.duration ?: 0L) * (if (isScrubbing) scrubProgress else progress)
-                                ).toLong() + lyricsTimeOffset,
+                                ).toLong(),
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

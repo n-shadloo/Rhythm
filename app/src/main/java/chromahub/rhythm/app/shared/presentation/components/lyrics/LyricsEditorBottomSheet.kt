@@ -188,6 +188,12 @@ fun LyricsEditorBottomSheet(
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     
+    val editingId = remember { song?.id }
+    if (editingId != song?.id) {
+        LaunchedEffect(Unit) { onDismiss() }
+        return
+    }
+
     var selectedFormat by remember(lyricsData) {
         mutableStateOf(
             if (lyricsData?.wordByWordLyrics?.isNotBlank() == true) LyricFormat.WORD_BY_WORD
@@ -715,8 +721,10 @@ fun LyricsEditorBottomSheet(
                                 3 -> "lrc"
                                 else -> null
                             }
-                            appSettings.setSongLyricsPreference(songId, newPref)
-                            onRefresh()
+                            scope.launch {
+                                if (appSettings.setSongLyricsPreference(songId, newPref)) onRefresh()
+                                else Toast.makeText(context, R.string.lyrics_edit_failed, Toast.LENGTH_LONG).show()
+                            }
                         },
                         modifier = Modifier.fillMaxWidth(),
                         size = RhythmButtonSize.Medium,
@@ -754,7 +762,10 @@ fun LyricsEditorBottomSheet(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    appSettings.setSongCustomLrcFile(songId, null)
+                                    scope.launch {
+                                        if (appSettings.setSongCustomLrcFile(songId, null)) onRefresh()
+                                        else Toast.makeText(context, R.string.lyrics_edit_failed, Toast.LENGTH_LONG).show()
+                                    }
                                 },
                                 modifier = Modifier.height(32.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -864,8 +875,10 @@ fun LyricsEditorBottomSheet(
                             ExpressiveAssistChip(
                                 onClick = {
                                     HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
+                                    val reset = adjustLyricsTimestamps(editedLyrics, -timeOffset)
                                     timeOffset = 0
-                                    onRefresh()
+                                    updateEditedLyrics(reset)
+                                    onSave(reset, 0, selectedFormat.name)
                                 },
                                 enabled = hasSyncedLyrics,
                                 leadingIcon = {
@@ -1206,8 +1219,10 @@ fun LyricsEditorBottomSheet(
             AlertDialog(
                 onDismissRequest = { 
                     showRenameDialog = false 
-                    appSettings.setSongCustomLrcFile(song.id, pendingFileName)
-                    applyLoadedLyrics(pendingLyrics)
+                    scope.launch {
+                        appSettings.setSongCustomLrcFile(song.id, pendingFileName)
+                        applyLoadedLyrics(pendingLyrics)
+                    }
                 },
                 title = {
                     Row(
@@ -1294,8 +1309,10 @@ fun LyricsEditorBottomSheet(
                             if (rememberChoiceCheckbox) {
                                 appSettings.setLrcRenameBehavior("never")
                             }
-                            appSettings.setSongCustomLrcFile(song.id, pendingFileName)
-                            applyLoadedLyrics(pendingLyrics)
+                            scope.launch {
+                                appSettings.setSongCustomLrcFile(song.id, pendingFileName)
+                                applyLoadedLyrics(pendingLyrics)
+                            }
                         }
                     ) {
                         Icon(

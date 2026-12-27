@@ -7,6 +7,11 @@ package chromahub.rhythm.app.features.local.data.database
 
 import android.content.Context
 import androidx.room.Database
+import chromahub.rhythm.app.features.local.data.database.dao.WorkDao
+import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
+import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
+import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
+import chromahub.rhythm.app.features.local.data.database.entity.LyricPart
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
@@ -59,12 +64,17 @@ import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEn
         SavedLink::class,
         Favorite::class,
         PlaybackCheckpoint::class,
+        RecordingWork::class,
+        WorkSubject::class,
+        WorkEffect::class,
+        LyricPart::class,
         VolumeInventory::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = true
 )
 abstract class RhythmDatabase : RoomDatabase() {
+    abstract fun workDao(): WorkDao
     abstract fun savedStateDao(): SavedStateDao
     abstract fun recordingDao(): RecordingDao
     abstract fun songDao(): SongDao
@@ -471,6 +481,33 @@ abstract class RhythmDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (db.version == 13) {
+                    db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                        check(it.moveToFirst() && it.getString(0) == SnapshotStores.schemas[13])
+                    }
+                }
+                db.execSQL("""CREATE TABLE personal_operations (id TEXT NOT NULL PRIMARY KEY,
+                    kind TEXT NOT NULL, installation TEXT NOT NULL, generation TEXT NOT NULL,
+                    state TEXT NOT NULL, consent TEXT, cancelled INTEGER NOT NULL)""")
+                db.execSQL("CREATE INDEX index_personal_operations_state_kind ON personal_operations(state, kind)")
+                db.execSQL("""CREATE TABLE personal_subjects (operation TEXT NOT NULL, subject TEXT NOT NULL,
+                    revision INTEGER NOT NULL, metadataRevision INTEGER NOT NULL, binding INTEGER NOT NULL,
+                    reserved INTEGER, PRIMARY KEY(operation, subject),
+                    FOREIGN KEY(operation) REFERENCES personal_operations(id))""")
+                db.execSQL("""CREATE UNIQUE INDEX index_personal_subjects_subject_reserved
+                    ON personal_subjects(subject, reserved)""")
+                db.execSQL("""CREATE TABLE personal_effects (operation TEXT NOT NULL, name TEXT NOT NULL,
+                    expected TEXT NOT NULL, state TEXT NOT NULL, attempts INTEGER NOT NULL, observed TEXT,
+                    PRIMARY KEY(operation, name), FOREIGN KEY(operation) REFERENCES personal_operations(id))""")
+                db.execSQL("""CREATE TABLE personal_lyrics (recordingId TEXT NOT NULL, revision INTEGER NOT NULL,
+                    part INTEGER NOT NULL, timing TEXT NOT NULL, offsetMs INTEGER NOT NULL, digest TEXT NOT NULL,
+                    payload TEXT NOT NULL, PRIMARY KEY(recordingId, revision, part),
+                    FOREIGN KEY(recordingId) REFERENCES personal_recordings(id))""")
+            }
+        }
+
         fun getInstance(context: Context): RhythmDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: openLibrary(context).also { INSTANCE = it }
@@ -497,7 +534,8 @@ abstract class RhythmDatabase : RoomDatabase() {
                 MIGRATION_9_12,
                 MIGRATION_10_12,
                 MIGRATION_11_12,
-                MIGRATION_12_13
+                MIGRATION_12_13,
+                MIGRATION_13_14
             )
             .build()
     }
