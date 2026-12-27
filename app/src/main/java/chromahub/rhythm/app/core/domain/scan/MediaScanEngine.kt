@@ -6,12 +6,14 @@
 package chromahub.rhythm.app.core.domain.scan
 
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import android.util.Log
-import androidx.room.withTransaction
+import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
+import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.shared.data.model.AppSettings
@@ -19,8 +21,6 @@ import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import chromahub.rhythm.app.shared.data.model.ScanPhase
 import chromahub.rhythm.app.shared.data.model.ScanProgress
 import chromahub.rhythm.app.shared.data.model.Song
-import chromahub.rhythm.app.util.AudioFormatDetector
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,82 +34,97 @@ import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 import chromahub.rhythm.app.util.StoragePathUtils
 import java.util.Locale
 
-/**
- * Centralized, High-Performance Media Scanning Engine for Rhythm.
- * Features:
- * - Differential scanning (MediaStore vs Room DB DATE_MODIFIED comparison)
- * - O(1) HashMap lookups (eliminates memory leaks, CPU heating, battery drain)
- * - Asynchronous batching & yielding on Dispatchers.IO
- */
-class MediaScanEngine(
+class MediaScanEngine internal constructor(
     private val context: Context,
     private val database: RhythmDatabase,
     private val appSettings: AppSettings,
-    val dateAddedResolver: StableDateAddedResolver = StableDateAddedResolver(context)
+    private val inventory: MediaInventory = MediaInventory(context)
 ) {
     companion object {
-        private const val TAG = "MediaScanEngine"
-        private const val BATCH_SIZE = 100
-
-        fun mediaScanSelection(minimumDuration: Long = 0L): String {
-            val baseSelection = "(${MediaStore.Audio.Media.IS_MUSIC} = 1 OR ${MediaStore.Audio.Media.MIME_TYPE} LIKE 'audio/%' OR ${MediaStore.Audio.Media.MIME_TYPE} = 'video/mp4' OR ${MediaStore.Audio.Media.MIME_TYPE} = 'video/x-matroska' OR ${MediaStore.Audio.Media.MIME_TYPE} = 'application/x-matroska')"
-            return if (minimumDuration > 0L) {
-                "$baseSelection AND ${MediaStore.Audio.Media.DURATION} >= $minimumDuration"
-            } else {
-                baseSelection
-            }
-        }
+        private val scanLock = Mutex()
     }
 
+    private val _report = MutableStateFlow<ScanReport?>(null)
+    val report = _report.asStateFlow()
     private val _scanProgress = MutableStateFlow(ScanProgress(0, 0, ScanPhase.Idle))
     val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
 
-    /**
-     * Performs a high-performance differential or full media scan.
-     */
+    private fun scope(formats: Set<String>?, minimum: Long) = with(appSettings) {
+        ScanScope(mediaScanMode.value, whitelistedFolders.value, whitelistedSongs.value.toSet(),
+            blacklistedFolders.value, blacklistedSongs.value.toSet(), includeHiddenWhitelistedMedia.value,
+            formats, minimum)
+    }
+
     suspend fun performScan(
         forceRefresh: Boolean = false,
         allowedFormats: Set<String>? = null,
         minimumDuration: Long = 0L,
         setup: Boolean = false
-    ): List<Song> = withContext(Dispatchers.IO) {
-        val startTime = System.currentTimeMillis()
-        Log.d(TAG, "Starting media scan (forceRefresh=$forceRefresh, minimumDuration=${minimumDuration}ms)")
-        _scanProgress.value = ScanProgress(0, 0, ScanPhase.Songs, 0)
+    ): List<Song> = scan(allowedFormats, minimumDuration, setup).first
 
-        val allExistingSongs = database.songDao().getAllSongs()
-        dateAddedResolver.prepareForScan(allExistingSongs)
-
-        val existingDbSongs = if (!forceRefresh) {
-            allExistingSongs.associateBy { it.id }
-        } else {
-            emptyMap()
-        }
-
-        val mediaScanMode = appSettings.mediaScanMode.value
-        val whitelistedFolders = appSettings.whitelistedFolders.value
-        val whitelistedSongs = appSettings.whitelistedSongs.value
-        val blacklistedFolders = appSettings.blacklistedFolders.value
-        val blacklistedSongs = appSettings.blacklistedSongs.value
-
-        if (mediaScanMode == MediaScanMode.WHITELIST && whitelistedFolders.isEmpty() && whitelistedSongs.isEmpty()) {
-            if (setup) check(allExistingSongs.isEmpty())
-            Log.d(TAG, "Whitelist mode active with no whitelisted folders or songs; skipping MediaStore scan")
-            database.withTransaction {
-                if (forceRefresh) {
-                    database.songDao().replaceAll(emptyList())
+    internal suspend fun scan(
+        allowedFormats: Set<String>?, minimumDuration: Long, setup: Boolean = false
+    ): Pair<List<Song>, ScanReport> = withContext(Dispatchers.IO) {
+        scanLock.withLock {
+            val start = System.currentTimeMillis()
+            val filter = scope(allowedFormats, minimumDuration)
+            val initialFormats = appSettings.allowedFormats.value
+            val initialMinimum = appSettings.minimumDuration.value
+            val rows = mutableListOf<MediaObservation>()
+            var volumes = emptyList<VolumeStamp>()
+            _scanProgress.value = ScanProgress(0, 0, ScanPhase.Songs, 0)
+            try {
+                val previous = database.songDao().storedSongs().associateBy { it.id }
+                val baseline = database.recordingDao().inventory()
+                volumes = inventory.volumes()
+                val names = volumes.map { it.volume }
+                check(names.isNotEmpty() && names.containsAll(baseline.map { it.volume })) { "Missing volume" }
+                val source = snapshotSourceId(context)
+                val candidates = mutableListOf<Candidate>()
+                val paths = mutableSetOf<Pair<String, String>>()
+                for (stamp in volumes) {
+                    scanVolume(stamp, source, filter, paths, rows, candidates)
                 }
+                if (filter.mode == MediaScanMode.WHITELIST) {
+                    scanFolders(volumes, source, filter, paths, rows, candidates)
+                }
+                check(rows.distinctBy { it.locator }.size == rows.size)
+                check(scope(allowedFormats, minimumDuration) == filter && inventory.volumes() == volumes)
+                check(initialFormats == appSettings.allowedFormats.value && initialMinimum == appSettings.minimumDuration.value)
+                _scanProgress.value = ScanProgress(rows.size, rows.size, ScanPhase.SavingDb, 0)
+                val complete = ScanReport(filter, volumes, rows, true)
+                val result = database.publishInventory(appSettings, previous, complete, candidates, setup)
+                _report.value = result.report
+                context.getSharedPreferences("library_scan_metadata", Context.MODE_PRIVATE).edit {
+                    putInt("last_scan_mediastore_count", rows.count { it.source == "media" })
+                }
+                appSettings.setLastScanTimestamp(start)
+                _scanProgress.value = ScanProgress(rows.size, rows.size, ScanPhase.Complete,
+                    System.currentTimeMillis() - start)
+                result.songs.map { it.toSong() } to result.report
+            } catch (e: Exception) {
+                _report.value = ScanReport(filter, volumes, rows, false)
+                val phase = if (e is SecurityException) ScanPhase.PermissionDenied else ScanPhase.Error
+                _scanProgress.value = ScanProgress(rows.size, rows.size, phase, 0)
+                throw e
             }
-            _scanProgress.value = ScanProgress(0, 0, ScanPhase.Complete, 0)
-            return@withContext emptyList()
         }
+    }
 
-        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        } else {
-            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        }
+    private fun ScanScope.accepts(path: String?, duration: Long): Boolean {
+        if (duration < minimumDuration) return false
+        val ext = path?.substringAfterLast('.', "")?.lowercase(Locale.ROOT)
+        if (formats != null && !ext.isNullOrBlank() && ext !in formats) return false
+        return if (mode == MediaScanMode.WHITELIST) {
+            includedSongs.isNotEmpty() || StoragePathUtils.isPathInFolders(path, includedFolders)
+        } else !StoragePathUtils.isPathInFolders(path, excludedFolders)
+    }
 
+    private suspend fun scanVolume(
+        stamp: VolumeStamp, installation: String, filter: ScanScope,
+        paths: MutableSet<Pair<String, String>>, rows: MutableList<MediaObservation>, candidates: MutableList<Candidate>
+    ) {
+        val collection = MediaStore.Audio.Media.getContentUri(stamp.volume)
         val projection = mutableListOf(
             MediaStore.Audio.Media._ID,
             MediaStore.Audio.Media.TITLE,
@@ -123,9 +138,13 @@ class MediaScanEngine(
             MediaStore.Audio.Media.DATE_ADDED,
             MediaStore.Audio.Media.DATE_MODIFIED,
             MediaStore.Audio.Media.SIZE,
+            MediaStore.Audio.Media.MIME_TYPE,
+            MediaStore.Audio.Media.IS_MUSIC,
             MediaStore.Audio.Media.DATA
         ).apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                add(MediaStore.MediaColumns.GENERATION_ADDED)
+                add(MediaStore.MediaColumns.GENERATION_MODIFIED)
                 add(MediaStore.Audio.Media.GENRE)
                 add(MediaStore.Audio.Media.ALBUM_ARTIST)
                 add(MediaStore.Audio.Media.DISC_NUMBER)
@@ -133,479 +152,234 @@ class MediaScanEngine(
             }
         }.toTypedArray()
 
-        val selection = mediaScanSelection(minimumDuration)
-        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
-
-        val scannedSongs = mutableListOf<SongEntity>()
-        val seenIds = mutableSetOf<String>()
-        val seenPaths = mutableSetOf<String>()
-
-        var rawMediaStoreCount = 0
-
-        try {
-            checkNotNull(context.contentResolver.query(collection, projection, selection, null, sortOrder)).use { cursor ->
-                val totalCount = cursor.count
-                rawMediaStoreCount = totalCount
-                Log.d(TAG, "MediaStore query found $totalCount candidates")
-                _scanProgress.value = ScanProgress(0, totalCount, ScanPhase.Songs, 0)
-
-                val colId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                val colTitle = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                val colArtist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                val colAlbum = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                val colAlbumId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                val colDuration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                val colTrack = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-                val colYear = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-                val colDateAdded = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
-                val colDateModified = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
-                val colData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                val colGenre = cursor.getColumnIndex("genre") // MediaStore.Audio.AudioColumns.GENRE (API 30+)
-                val colAlbumArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
-                val colDiscNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Audio.Media.DISC_NUMBER) else -1
-                val colCdTrackNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Audio.Media.CD_TRACK_NUMBER) else -1
-                val colRelPath = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) else -1
-                val colDispName = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
-
+        checkNotNull(inventory.query(stamp.volume, projection)).use { cursor ->
+            val total = cursor.count
             var processed = 0
-            var lastProgressEmitTime = 0L
+            val colId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+            val colTitle = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+            val colArtist = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
+            val colAlbum = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val colAlbumId = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val colDuration = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
+            val colTrack = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
+            val colYear = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
+            val colDateAdded = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val colDateModified = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
+            val colData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val colGenre = cursor.getColumnIndex("genre") // MediaStore.Audio.AudioColumns.GENRE (API 30+)
+            val colAlbumArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
+            val colDiscNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Audio.Media.DISC_NUMBER) else -1
+            val colCdTrackNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Audio.Media.CD_TRACK_NUMBER) else -1
+            val sizeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.SIZE)
+            val mimeColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.MIME_TYPE)
+            val musicColumn = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.IS_MUSIC)
+            val addedColumn = cursor.getColumnIndex("generation_added")
+            val modifiedColumn = cursor.getColumnIndex("generation_modified")
+            fun optionalLong(column: Int) = if (column < 0 || cursor.isNull(column)) null else cursor.getLong(column)
+            while (cursor.moveToNext()) {
+                processed++
+                _scanProgress.value = ScanProgress(processed, total, ScanPhase.Songs, 0)
+                yield()
+                val id = checkNotNull(optionalLong(colId)).toString()
+                val contentUri = Uri.withAppendedPath(collection, id).toString()
+                val path = if (colData >= 0) cursor.getString(colData)?.takeIf { it.isNotBlank() } else null
+                if (path != null) check(paths.add(stamp.volume to path)) { "Conflicting provider paths" }
+                val duration = cursor.getLong(colDuration)
+                val rawDateModified = cursor.getLong(colDateModified)
+                val dateModified = if (rawDateModified in 1..99_999_999_999L) rawDateModified * 1000 else rawDateModified
+                val mime = cursor.getString(mimeColumn).orEmpty()
+                val audio = cursor.getInt(musicColumn) == 1 || mime.startsWith("audio/") ||
+                    mime in setOf("video/mp4", "video/x-matroska", "application/x-matroska")
+                val row = MediaObservation("media", stamp.volume, contentUri, path,
+                    optionalLong(addedColumn), optionalLong(modifiedColumn), cursor.getLong(sizeColumn),
+                    dateModified, audio && filter.accepts(path, duration))
+                rows.add(row)
+                if (!row.eligible) continue
+                val evidence = evidence(row, stamp, installation, id, optionalLong(colDateAdded))
+                val preferSongArtwork = appSettings.preferSongArtwork.value
+                val losslessArtwork = appSettings.isLosslessArtworkActive.value
+                val rawTitle = cursor.getString(colTitle) ?: "Unknown Title"
+                val rawArtist = cursor.getString(colArtist) ?: "<unknown>"
+                val rawAlbum = cursor.getString(colAlbum) ?: "Unknown Album"
+                val albumId = cursor.getLong(colAlbumId).toString()
+                val rawTrack = cursor.getInt(colTrack)
+                val cdTrack = if (colCdTrackNumber >= 0) cursor.getInt(colCdTrackNumber) else 0
+                val discFromStore = if (colDiscNumber >= 0) cursor.getInt(colDiscNumber) else 0
+                val rawYear = cursor.getInt(colYear)
+                val rawGenre = if (colGenre >= 0) cursor.getString(colGenre) else null
+                val rawAlbumArtist = if (colAlbumArtist >= 0) cursor.getString(colAlbumArtist) else null
 
-                while (cursor.moveToNext()) {
-                    processed++
-                    val id = cursor.getLong(colId).toString()
-                    if (seenIds.contains(id) || blacklistedSongs.contains(id)) continue
+                var title = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(rawTitle) ?: rawTitle
+                var artist = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(rawArtist) ?: rawArtist
+                var album = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(rawAlbum) ?: rawAlbum
+                var genre = rawGenre?.let { chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(it) }
+                var albumArtist = rawAlbumArtist?.let { chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(it) }
 
-                    var path = if (colData >= 0) cursor.getString(colData) else null
-                    if (path.isNullOrBlank() && colRelPath >= 0 && colDispName >= 0) {
-                        val rel = cursor.getString(colRelPath)
-                        val disp = cursor.getString(colDispName)
-                        if (!rel.isNullOrBlank() && !disp.isNullOrBlank()) {
-                            val extStorage = android.os.Environment.getExternalStorageDirectory().absolutePath
-                            path = "$extStorage/$rel$disp"
-                        }
-                    }
-                    val normPath = path?.let { StoragePathUtils.sanitizeAndNormalizePath(it) }
-                    if (!normPath.isNullOrBlank()) {
-                        if (seenPaths.contains(normPath)) continue
+                var discNumber = when {
+                    discFromStore > 0 -> discFromStore
+                    rawTrack >= 1000 -> rawTrack / 1000
+                    else -> 1
+                }
 
-                        if (allowedFormats != null) {
-                            val ext = normPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                            if (ext.isNotEmpty() && !allowedFormats.contains(ext)) continue
-                        }
+                var trackNumber = when {
+                    rawTrack >= 1000 -> rawTrack % 1000
+                    rawTrack > 0 -> rawTrack
+                    cdTrack > 0 -> cdTrack
+                    else -> 0
+                }
 
-                        if (mediaScanMode == MediaScanMode.WHITELIST) {
-                            val isFolderWhitelisted = whitelistedFolders.isNotEmpty() &&
-                                StoragePathUtils.isPathInFolders(normPath, whitelistedFolders)
-                            val isSongWhitelisted = whitelistedSongs.isNotEmpty() &&
-                                whitelistedSongs.contains(id)
-                            if (!isFolderWhitelisted && !isSongWhitelisted) continue
-                        }
+                var year = rawYear
 
-                        if (mediaScanMode == MediaScanMode.BLACKLIST && blacklistedFolders.isNotEmpty()) {
-                            val isBlacklisted = StoragePathUtils.isPathInFolders(normPath, blacklistedFolders)
-                            if (isBlacklisted) continue
-                        }
-
-                        seenPaths.add(normPath)
-                    } else {
-                        if (mediaScanMode == MediaScanMode.WHITELIST) {
-                            val isSongWhitelisted = whitelistedSongs.isNotEmpty() &&
-                                whitelistedSongs.contains(id)
-                            if (!isSongWhitelisted) continue
-                        }
-                    }
-
-                    val duration = cursor.getLong(colDuration)
-                    if (minimumDuration > 0 && duration < minimumDuration) continue
-
-                    val rawDateModified = cursor.getLong(colDateModified)
-                    val dateModified = if (rawDateModified in 1..99_999_999_999L) rawDateModified * 1000L else rawDateModified
-
-                    val preferSongArtwork = appSettings.preferSongArtwork.value
-                    val losslessArtwork = appSettings.isLosslessArtworkActive.value
-
-                    // During setup an existing catalog entry must still identify
-                    // the same local file. Never replace edited tags on import.
-                    if (setup && id in existingDbSongs) {
-                        val old = existingDbSongs.getValue(id)
-                        check(old.path == path && !path.isNullOrBlank() && old.duration == duration &&
-                            old.uri == Uri.withAppendedPath(collection, id).toString())
-                        scannedSongs.add(old)
-                        seenIds.add(id)
-                        continue
-                    }
-
-                    // Differential check: reuse existing DB record if unmodified and timestamps are in ms
-                    val existing = existingDbSongs[id] ?: (if (!forceRefresh && !normPath.isNullOrBlank()) dateAddedResolver.findExistingByPath(normPath) else null)
-
-                    if (existing != null && existing.dateModified == dateModified && existing.dateAdded >= 100_000_000_000L) {
-                        val defaultArt = Uri.withAppendedPath(
-                            ("content://media/external/audio/albumart").toUri(),
-                            existing.albumId
-                        ).toString()
-                        val existingArt = if (preferSongArtwork) {
-                            RhythmAlbumArtProvider.buildSongUri(
-                                id = id,
-                                path = existing.path,
-                                albumId = existing.albumId,
-                                lossless = losslessArtwork
-                            ).toString()
-                        } else {
-                            defaultArt
-                        }
-                        dateAddedResolver.claimExistingSong(existing.id)
-                        if (normPath != null) {
-                            dateAddedResolver.recordResolvedDate(
-                                normPath = normPath,
-                                normTitle = StableDateAddedResolver.normalizeMetadata(existing.title),
-                                normArtist = StableDateAddedResolver.normalizeMetadata(existing.artist),
-                                normAlbum = StableDateAddedResolver.normalizeMetadata(existing.album),
-                                durSec = existing.duration / 1000L,
-                                dateAddedMs = existing.dateAdded
-                            )
-                        }
-                        val contentUri = Uri.withAppendedPath(collection, id).toString()
-                        scannedSongs.add(existing.copy(id = id, uri = contentUri, artworkUri = existingArt))
-                        seenIds.add(id)
-                    } else {
-                        val rawTitle = cursor.getString(colTitle) ?: "Unknown Title"
-                        val rawArtist = cursor.getString(colArtist) ?: "<unknown>"
-                        val rawAlbum = cursor.getString(colAlbum) ?: "Unknown Album"
-                        val albumId = cursor.getLong(colAlbumId).toString()
-                        val rawTrack = cursor.getInt(colTrack)
-                        val cdTrack = if (colCdTrackNumber >= 0) cursor.getInt(colCdTrackNumber) else 0
-                        val discFromStore = if (colDiscNumber >= 0) cursor.getInt(colDiscNumber) else 0
-                        val rawYear = cursor.getInt(colYear)
-                        val rawDateAdded = cursor.getLong(colDateAdded)
-                        val observedDateAdded = StableDateAddedResolver.normalizeTimestamp(rawDateAdded)
-                        val rawGenre = if (colGenre >= 0) cursor.getString(colGenre) else null
-                        val rawAlbumArtist = if (colAlbumArtist >= 0) cursor.getString(colAlbumArtist) else null
-
-                        var title = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(rawTitle) ?: rawTitle
-                        var artist = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(rawArtist) ?: rawArtist
-                        var album = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(rawAlbum) ?: rawAlbum
-                        var genre = rawGenre?.let { chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(it) }
-                        var albumArtist = rawAlbumArtist?.let { chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(it) }
-
-                        var discNumber = when {
-                            discFromStore > 0 -> discFromStore
-                            rawTrack >= 1000 -> rawTrack / 1000
-                            else -> 1
-                        }
-
-                        var trackNumber = when {
-                            rawTrack >= 1000 -> rawTrack % 1000
-                            rawTrack > 0 -> rawTrack
-                            cdTrack > 0 -> cdTrack
-                            else -> 0
-                        }
-
-                        var year = rawYear
-
-                        // Fallback tag extraction for missing year or FLAC/audio files where MediaStore failed
-                        if ((year == 0 || trackNumber == 0 || albumArtist.isNullOrBlank() || path?.lowercase()?.endsWith(".flac") == true) && !path.isNullOrBlank()) {
-                            try {
-                                val file = File(path)
-                                if (file.exists() && file.canRead()) {
-                                    android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                                        val metadata = com.kyant.taglib.TagLib.getMetadata(fd.detachFd())
-                                        val propertyMap = metadata?.propertyMap ?: emptyMap()
-                                        if (year == 0) {
-                                            val dateValues = propertyMap["DATE"] ?: propertyMap["YEAR"]
-                                            if (!dateValues.isNullOrEmpty() && dateValues[0].isNotBlank()) {
-                                                year = chromahub.rhythm.app.util.MetadataHeuristics.parseYear(dateValues[0])
-                                            }
-                                        }
-                                        if (trackNumber == 0) {
-                                            val trackValues = propertyMap["TRACKNUMBER"]
-                                            if (!trackValues.isNullOrEmpty() && trackValues[0].isNotBlank()) {
-                                                val parsedTrackStr = trackValues[0].substringBefore('/')
-                                                val parsedInt = parsedTrackStr.toIntOrNull() ?: 0
-                                                if (parsedInt >= 1000) {
-                                                    discNumber = parsedInt / 1000
-                                                    trackNumber = parsedInt % 1000
-                                                } else if (parsedInt > 0) {
-                                                    trackNumber = parsedInt
-                                                }
-                                            }
-                                        }
-                                        if (discNumber <= 1) {
-                                            val discValues = propertyMap["DISCNUMBER"]
-                                            if (!discValues.isNullOrEmpty() && discValues[0].isNotBlank()) {
-                                                val parsedDisc = discValues[0].substringBefore('/').toIntOrNull() ?: 1
-                                                if (parsedDisc > 0) discNumber = parsedDisc
-                                            }
-                                        }
-                                        val tagTitle = propertyMap["TITLE"]?.firstOrNull()?.trim()
-                                        if (!tagTitle.isNullOrBlank() && (title == "Unknown Title" || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(title))) {
-                                            title = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagTitle) ?: tagTitle
-                                        }
-                                        val tagArtist = propertyMap["ARTIST"]?.firstOrNull()?.trim()
-                                        if (!tagArtist.isNullOrBlank() && (artist == "<unknown>" || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(artist))) {
-                                            artist = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagArtist) ?: tagArtist
-                                        }
-                                        val tagAlbum = propertyMap["ALBUM"]?.firstOrNull()?.trim()
-                                        if (!tagAlbum.isNullOrBlank() && (album == "Unknown Album" || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(album))) {
-                                            album = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagAlbum) ?: tagAlbum
-                                        }
-                                        val tagAlbumArtist = (propertyMap["ALBUMARTIST"] ?: propertyMap["ALBUM ARTIST"] ?: propertyMap["ALBUM_ARTIST"])?.firstOrNull()?.trim()
-                                        if (!tagAlbumArtist.isNullOrBlank() && (albumArtist.isNullOrBlank() || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(albumArtist))) {
-                                            albumArtist = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagAlbumArtist) ?: tagAlbumArtist
-                                        }
-                                        val tagGenre = propertyMap["GENRE"]?.firstOrNull()?.trim()
-                                        if (!tagGenre.isNullOrBlank() && (genre.isNullOrBlank() || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(genre))) {
-                                            genre = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagGenre) ?: tagGenre
+                // Fallback tag extraction for missing year or FLAC/audio files where MediaStore failed
+                if ((year == 0 || trackNumber == 0 || albumArtist.isNullOrBlank() || path?.lowercase()?.endsWith(".flac") == true) && !path.isNullOrBlank()) {
+                    try {
+                        val file = File(path)
+                        if (file.exists() && file.canRead()) {
+                            android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                                val metadata = com.kyant.taglib.TagLib.getMetadata(fd.detachFd())
+                                val propertyMap = metadata?.propertyMap ?: emptyMap()
+                                if (year == 0) {
+                                    val dateValues = propertyMap["DATE"] ?: propertyMap["YEAR"]
+                                    if (!dateValues.isNullOrEmpty() && dateValues[0].isNotBlank()) {
+                                        year = chromahub.rhythm.app.util.MetadataHeuristics.parseYear(dateValues[0])
+                                    }
+                                }
+                                if (trackNumber == 0) {
+                                    val trackValues = propertyMap["TRACKNUMBER"]
+                                    if (!trackValues.isNullOrEmpty() && trackValues[0].isNotBlank()) {
+                                        val parsedTrackStr = trackValues[0].substringBefore('/')
+                                        val parsedInt = parsedTrackStr.toIntOrNull() ?: 0
+                                        if (parsedInt >= 1000) {
+                                            discNumber = parsedInt / 1000
+                                            trackNumber = parsedInt % 1000
+                                        } else if (parsedInt > 0) {
+                                            trackNumber = parsedInt
                                         }
                                     }
                                 }
-                            } catch (_: Throwable) {
-                                // TagLib fallback non-fatal
+                                if (discNumber <= 1) {
+                                    val discValues = propertyMap["DISCNUMBER"]
+                                    if (!discValues.isNullOrEmpty() && discValues[0].isNotBlank()) {
+                                        val parsedDisc = discValues[0].substringBefore('/').toIntOrNull() ?: 1
+                                        if (parsedDisc > 0) discNumber = parsedDisc
+                                    }
+                                }
+                                val tagTitle = propertyMap["TITLE"]?.firstOrNull()?.trim()
+                                if (!tagTitle.isNullOrBlank() && (title == "Unknown Title" || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(title))) {
+                                    title = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagTitle) ?: tagTitle
+                                }
+                                val tagArtist = propertyMap["ARTIST"]?.firstOrNull()?.trim()
+                                if (!tagArtist.isNullOrBlank() && (artist == "<unknown>" || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(artist))) {
+                                    artist = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagArtist) ?: tagArtist
+                                }
+                                val tagAlbum = propertyMap["ALBUM"]?.firstOrNull()?.trim()
+                                if (!tagAlbum.isNullOrBlank() && (album == "Unknown Album" || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(album))) {
+                                    album = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagAlbum) ?: tagAlbum
+                                }
+                                val tagAlbumArtist = (propertyMap["ALBUMARTIST"] ?: propertyMap["ALBUM ARTIST"] ?: propertyMap["ALBUM_ARTIST"])?.firstOrNull()?.trim()
+                                if (!tagAlbumArtist.isNullOrBlank() && (albumArtist.isNullOrBlank() || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(albumArtist))) {
+                                    albumArtist = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagAlbumArtist) ?: tagAlbumArtist
+                                }
+                                val tagGenre = propertyMap["GENRE"]?.firstOrNull()?.trim()
+                                if (!tagGenre.isNullOrBlank() && (genre.isNullOrBlank() || chromahub.rhythm.app.util.MetadataHeuristics.isLikelyCorruptedMetadata(genre))) {
+                                    genre = chromahub.rhythm.app.util.MetadataHeuristics.normalizeMetadataText(tagGenre) ?: tagGenre
+                                }
                             }
                         }
-
-                        val contentUri = Uri.withAppendedPath(collection, id).toString()
-                        val defaultArtworkUri = Uri.withAppendedPath(
-                            ("content://media/external/audio/albumart").toUri(),
-                            albumId
-                        ).toString()
-
-                        val initialArtworkUri = if (preferSongArtwork) {
-                            RhythmAlbumArtProvider.buildSongUri(
-                                id = id,
-                                path = path,
-                                albumId = albumId,
-                                lossless = losslessArtwork
-                            ).toString()
-                        } else {
-                            defaultArtworkUri
-                        }
-
-                        val dateAdded = dateAddedResolver.resolveDateAdded(
-                            songId = id,
-                            filePath = path,
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            durationMs = duration,
-                            observedDateAddedMs = observedDateAdded
-                        )
-                        val finalDateModified = dateModified.takeIf { it > 0L } ?: dateAdded
-
-                        val entity = SongEntity(
-                            id = id,
-                            title = title,
-                            artist = artist,
-                            album = album,
-                            albumId = albumId,
-                            duration = duration,
-                            uri = contentUri,
-                            artworkUri = initialArtworkUri,
-                            trackNumber = trackNumber,
-                            year = year,
-                            genre = genre,
-                            dateAdded = dateAdded,
-                            dateModified = finalDateModified,
-                            albumArtist = albumArtist,
-                            bitrate = null,
-                            sampleRate = null,
-                            channels = null,
-                            codec = null,
-                            discNumber = discNumber,
-                            path = path
-                        )
-                        scannedSongs.add(entity)
-                        seenIds.add(id)
-                    }
-
-                    val nowTime = System.currentTimeMillis()
-                    if (nowTime - lastProgressEmitTime >= 150 || processed == totalCount) {
-                        _scanProgress.value = ScanProgress(processed, totalCount, ScanPhase.Songs, 0)
-                        lastProgressEmitTime = nowTime
-                        yield()
+                    } catch (_: Throwable) {
+                        // TagLib fallback non-fatal
                     }
                 }
-            }
 
-            if (mediaScanMode == MediaScanMode.WHITELIST && whitelistedFolders.isNotEmpty()) {
-                if (setup) check(whitelistedFolders.all { File(it).listFiles() != null })
-                val unindexedSongs = scanWhitelistedFoldersOnDisk(
-                    whitelistedFolders = whitelistedFolders,
-                    seenPaths = seenPaths,
-                    seenIds = seenIds,
-                    allowedFormats = allowedFormats,
-                    minimumDuration = minimumDuration,
-                    includeHiddenWhitelistedMedia = appSettings.includeHiddenWhitelistedMedia.value
+                val defaultArtworkUri = Uri.withAppendedPath(
+                    ("content://media/external/audio/albumart").toUri(),
+                    albumId
+                ).toString()
+
+                val initialArtworkUri = if (preferSongArtwork) {
+                    RhythmAlbumArtProvider.buildSongUri(
+                        id = id,
+                        source = contentUri.toUri(),
+                        path = path,
+                        albumId = albumId,
+                        lossless = losslessArtwork
+                    ).toString()
+                } else {
+                    defaultArtworkUri
+                }
+
+                val dateAdded = evidence.rawAdded?.takeIf { it in 1..System.currentTimeMillis() / 1000 }
+                    ?.times(1000) ?: 0L
+                val entity = SongEntity(
+                    id = id,
+                    title = title,
+                    artist = artist,
+                    album = album,
+                    albumId = albumId,
+                    duration = duration,
+                    uri = contentUri,
+                    artworkUri = initialArtworkUri,
+                    trackNumber = trackNumber,
+                    year = year,
+                    genre = genre,
+                    dateAdded = dateAdded,
+                    dateModified = dateModified,
+                    albumArtist = albumArtist,
+                    bitrate = null,
+                    sampleRate = null,
+                    channels = null,
+                    codec = null,
+                    discNumber = discNumber,
+                    path = path
                 )
-                scannedSongs.addAll(unindexedSongs)
+                candidates.add(Candidate(entity, evidence))
             }
-
-            if (setup) check(scannedSongs.map { it.id }.toSet().containsAll(existingDbSongs.keys))
-            dateAddedResolver.flush()
-
-            // Sync with Room DB atomically
-            _scanProgress.value = ScanProgress(scannedSongs.size, scannedSongs.size, ScanPhase.SavingDb, 0)
-            val existingById = allExistingSongs.associateBy { it.id }
-            val diff = LocalLibraryChangeTracker.computeIncrementalDiff(existingById, scannedSongs)
-            database.withTransaction {
-                if (diff.removedIds.isNotEmpty()) {
-                    database.songDao().deleteByIds(diff.removedIds)
-                    database.songArtistDao().deleteBySongIds(diff.removedIds)
-                }
-                if (diff.toUpsert.isNotEmpty()) {
-                    diff.toUpsert.chunked(500).forEach { chunk ->
-                        database.songDao().upsertAll(chunk)
-                    }
-                }
-                if (!setup && (forceRefresh || diff.hasChanges)) {
-                    database.artistDao().deleteAll()
-                    database.songArtistDao().deleteAll()
-                }
-            }
-            Log.d(
-                TAG,
-                "Incremental scan delta: upsert=${diff.toUpsert.size}, removed=${diff.removedIds.size}, unchanged=${diff.unchangedCount}"
-            )
-
-            appSettings.setLastScanTimestamp(System.currentTimeMillis())
-            try {
-                context.getSharedPreferences("library_scan_metadata", Context.MODE_PRIVATE)
-                    .edit { putInt("last_scan_mediastore_count", rawMediaStoreCount) }
-                Log.d(TAG, "Saved MediaStore count ($rawMediaStoreCount) to library_scan_metadata")
-            } catch (e: Exception) {
-                if (setup) throw e
-                Log.w(TAG, "Failed to save MediaStore count", e)
-            }
-
-            val totalDuration = System.currentTimeMillis() - startTime
-            Log.d(TAG, "Scan completed: ${scannedSongs.size} songs processed in ${totalDuration}ms")
-            _scanProgress.value = ScanProgress(scannedSongs.size, scannedSongs.size, ScanPhase.Complete, totalDuration)
-
-            if (!setup && scannedSongs.isNotEmpty()) {
-                try {
-                    val lyricsDir = File(context.filesDir, "lyrics")
-                    val activePairs = scannedSongs.map { it.artist to it.title }
-                    val pruned = chromahub.rhythm.app.util.OrphanedLyricsCleaner
-                        .pruneOrphanedAppLyricsCache(lyricsDir, activePairs)
-                    if (pruned > 0) {
-                        Log.d(TAG, "Pruned $pruned orphaned lyric cache files")
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    Log.w(TAG, "Failed to prune orphaned lyric cache files", e)
-                }
-            }
-
-            scannedSongs.map { entity ->
-                Song(
-                    id = entity.id,
-                    title = entity.title,
-                    artist = entity.artist,
-                    album = entity.album,
-                    albumId = entity.albumId,
-                    duration = entity.duration,
-                    uri = (entity.uri).toUri(),
-                    artworkUri = entity.artworkUri?.let { (it).toUri() },
-                    trackNumber = entity.trackNumber,
-                    year = entity.year,
-                    genre = entity.genre,
-                    dateAdded = entity.dateAdded,
-                    dateModified = entity.dateModified,
-                    albumArtist = entity.albumArtist,
-                    bitrate = entity.bitrate,
-                    sampleRate = entity.sampleRate,
-                    channels = entity.channels,
-                    codec = entity.codec,
-                    discNumber = entity.discNumber,
-                    path = entity.path
-                )
-            }
-        } catch (e: Exception) {
-            if (setup || e is CancellationException) throw e
-            Log.e(TAG, "Error during media scan", e)
-            _scanProgress.value = ScanProgress(0, 0, ScanPhase.Error, 0)
-            emptyList()
+            check(processed == total) { "Incomplete provider result" }
         }
     }
 
-    private fun scanWhitelistedFoldersOnDisk(
-        whitelistedFolders: List<String>,
-        seenPaths: MutableSet<String>,
-        seenIds: MutableSet<String>,
-        allowedFormats: Set<String>?,
-        minimumDuration: Long,
-        includeHiddenWhitelistedMedia: Boolean
-    ): List<SongEntity> {
-        val discovered = mutableListOf<SongEntity>()
+    private suspend fun evidence(
+        row: MediaObservation, stamp: VolumeStamp, installation: String, alias: String, rawAdded: Long?
+    ): AssetEvidence {
+        val (digest, key) = inventory.fingerprint(row.locator.toUri(), row.size)
+        return AssetEvidence(installation, row.source, row.volume, stamp.epoch, alias, row.locator,
+            row.path, row.generationAdded, row.generationModified, row.size, row.modifiedMs, rawAdded, key, digest)
+    }
+
+    private suspend fun scanFolders(
+        volumes: List<VolumeStamp>, installation: String, filter: ScanScope,
+        paths: MutableSet<Pair<String, String>>, rows: MutableList<MediaObservation>, candidates: MutableList<Candidate>
+    ) {
         val defaultAudioExtensions = setOf(
             "mp3", "m4a", "flac", "ogg", "opus", "opa", "wav", "aac", "alac", "aiff", "aif", "wma", "mka",
             "ac3", "ac4", "oga", "mid", "midi", "adts", "m4b"
         )
         val preferSongArtwork = appSettings.preferSongArtwork.value
         val losslessArtwork = appSettings.isLosslessArtworkActive.value
-
-        for (folderPath in whitelistedFolders) {
-            val root = File(folderPath)
-            if (!root.exists() || !root.isDirectory) {
-                continue
-            }
-
-            try {
-                root.walkTopDown()
-                    .onEnter { dir ->
-                        if (!includeHiddenWhitelistedMedia && dir.name.startsWith(".")) {
-                            false
-                        } else {
-                            true
-                        }
-                    }
-                    .forEach { file ->
-                        if (!file.isFile) return@forEach
-                        if (!includeHiddenWhitelistedMedia && file.name.startsWith(".")) return@forEach
-
-                        val ext = file.extension.lowercase(Locale.ROOT)
-                        val isSupported = if (allowedFormats != null) {
-                            allowedFormats.contains(ext)
-                        } else {
-                            defaultAudioExtensions.contains(ext)
-                        }
-                        if (!isSupported) return@forEach
-
-                        val absolutePath = file.absolutePath
-                        val normPath = StoragePathUtils.sanitizeAndNormalizePath(absolutePath)
-                        if (seenPaths.contains(normPath)) return@forEach
-
-                        val existing = dateAddedResolver.findExistingByPath(normPath)
-                        val fileId = "file_${normPath.hashCode()}"
-
-                        if (existing != null && file.lastModified() == existing.dateModified && existing.duration >= minimumDuration) {
-                            val resolvedId = existing.id.ifEmpty { fileId }
-                            discovered.add(existing.copy(id = resolvedId))
-                            seenPaths.add(normPath)
-                            seenIds.add(resolvedId)
-                            return@forEach
-                        }
-
-                        val entity = createSongEntityFromFile(file, fileId, preferSongArtwork, losslessArtwork, minimumDuration)
-                        if (entity != null) {
-                            discovered.add(entity)
-                            seenPaths.add(normPath)
-                            seenIds.add(fileId)
-
-                            try {
-                                android.media.MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), null, null)
-                            } catch (_: Exception) {}
-                        }
-                    }
-            } catch (e: Exception) {
-                Log.w(TAG, "Error scanning whitelisted folder on disk: $folderPath", e)
+        val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
+        for (folder in filter.includedFolders) {
+            val root = File(folder)
+            check(root.isDirectory && root.canRead())
+            for (file in root.walkTopDown().onFail { _, error -> throw error }
+                .onEnter { filter.hidden || !it.name.startsWith(".") }) {
+                if (!file.isFile || (!filter.hidden && file.name.startsWith("."))) continue
+                if (file.extension.lowercase(Locale.ROOT) !in (filter.formats ?: defaultAudioExtensions)) continue
+                val path = file.absolutePath
+                val volume = checkNotNull(storage.getStorageVolume(file))
+                val stamp = if (Build.VERSION.SDK_INT < 29) volumes.single() else volumes.single {
+                    it.volume == if (volume.isPrimary) MediaStore.VOLUME_EXTERNAL_PRIMARY else volume.uuid?.lowercase()
+                }
+                if (!paths.add(stamp.volume to path)) continue
+                val uri = Uri.fromFile(file).toString()
+                val entity = createSongEntityFromFile(file, StableDateAddedResolver.sha256(path),
+                    preferSongArtwork, losslessArtwork, filter.minimumDuration)
+                val row = MediaObservation("file", stamp.volume, uri, path, null, null, file.length(),
+                    file.lastModified(), entity != null && filter.accepts(path, entity.duration))
+                rows.add(row)
+                if (row.eligible) candidates.add(Candidate(checkNotNull(entity),
+                    evidence(row, stamp, installation, path, null)))
             }
         }
-
-        if (discovered.isNotEmpty()) {
-            Log.d(TAG, "Added ${discovered.size} songs from direct whitelisted folders scan")
-        }
-        return discovered
     }
 
     private fun createSongEntityFromFile(
@@ -724,17 +498,8 @@ class MediaScanEngine(
             null
         }
 
-        val now = System.currentTimeMillis()
-        val dateAdded = dateAddedResolver.resolveDateAdded(
-            songId = id,
-            filePath = file.absolutePath,
-            title = title,
-            artist = artist,
-            album = album,
-            durationMs = duration,
-            observedDateAddedMs = file.lastModified().takeIf { it > 0 } ?: now
-        )
-        val dateModified = file.lastModified().takeIf { it > 0 } ?: dateAdded
+        val dateAdded = 0L
+        val dateModified = file.lastModified()
 
         return SongEntity(
             id = id,

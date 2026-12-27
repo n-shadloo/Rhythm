@@ -22,28 +22,29 @@ private val signedUrl = Regex("""(?i)https?://[^" \s]*(?:@|[?&](?:api_key|apikey
 internal val sensitiveKey = Regex("""(?i)(?:^|_)(?:token|secret|password|credential|session_key|api_key|is_authenticated|setup_complete|ready)(?:$|_)""")
 internal fun containsCredentials(value: String) = signedUrl.containsMatchIn(value)
 
+// Installation lineage lives outside Room and is never restored as local identity.
+@Synchronized
+internal fun snapshotSourceId(context: Context): String {
+    val file = AtomicFile(File(context.noBackupFilesDir, "snapshot-source"))
+    if (file.baseFile.exists()) return UUID.fromString(file.readFully().decodeToString()).toString()
+    val id = UUID.randomUUID().toString()
+    val out = file.startWrite()
+    try {
+        out.write(id.toByteArray())
+        file.finishWrite(out)
+    } catch (e: Exception) {
+        file.failWrite(out)
+        throw e
+    }
+    check(file.readFully().decodeToString() == id)
+    return id
+}
+
 internal class SnapshotCapture(
     private val context: Context,
     private val database: RhythmDatabase
 ) {
     private val stores = SnapshotStores
-
-    // Installation lineage lives outside Room and is never restored as local identity.
-    private fun sourceId(): String {
-        val file = AtomicFile(File(context.noBackupFilesDir, "snapshot-source"))
-        if (file.baseFile.exists()) return UUID.fromString(file.readFully().decodeToString()).toString()
-        val id = UUID.randomUUID().toString()
-        val out = file.startWrite()
-        try {
-            out.write(id.toByteArray())
-            file.finishWrite(out)
-        } catch (e: Exception) {
-            file.failWrite(out)
-            throw e
-        }
-        check(file.readFully().decodeToString() == id)
-        return id
-    }
 
     private fun preferences() = stores.preferences.associateWith { name ->
         context.getSharedPreferences(name, Context.MODE_PRIVATE).all.toSortedMap()
@@ -108,7 +109,7 @@ internal class SnapshotCapture(
         playback: PlaybackStatsRepository?,
         boundary: suspend () -> JsonObject?
     ): JsonObject {
-        val source = sourceId()
+        val source = snapshotSourceId(context)
         val files = attachments()
         val hashes = files.mapValues { it.value.sha256() }
         val absent = stores.optional.toMutableSet()

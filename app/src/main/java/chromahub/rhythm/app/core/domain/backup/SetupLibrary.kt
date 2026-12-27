@@ -11,6 +11,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.net.toUri
 import androidx.room.withTransaction
+import chromahub.rhythm.app.core.domain.scan.editCatalog
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.ArtistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
@@ -90,7 +91,8 @@ internal fun RestoreGeneration.copyLibrary(target: RestoreGeneration) {
     }
 }
 
-internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, song: SongEntity) {
+internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, settings: AppSettings, song: SongEntity) {
+    val revision = db.recordingDao().revision()
     val uri = song.uri.toUri()
     check(uri.authority == MediaStore.AUTHORITY && uri.scheme == "content")
     val format = AudioFormatDetector.detectFormat(context, uri)
@@ -107,7 +109,7 @@ internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, song: So
         sampleRate = song.sampleRate ?: format.sampleRateHz.takeIf { it > 0 } ?: -1,
         channels = song.channels ?: format.channelCount.takeIf { it > 0 } ?: -1,
         codec = song.codec ?: format.codec)
-    if (updated != song) db.songDao().upsertAll(listOf(updated))
+    if (updated != song) check(db.editCatalog(settings, revision, listOf(updated)))
     check(db.songDao().getSongById(song.id) == updated)
 }
 

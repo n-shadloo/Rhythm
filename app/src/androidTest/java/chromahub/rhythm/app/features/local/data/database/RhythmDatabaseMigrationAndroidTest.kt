@@ -113,4 +113,86 @@ class RhythmDatabaseMigrationAndroidTest {
             db.close()
         }
     }
+
+    @Test fun directAndChainedRecordingUpgradesRetainEvidenceAndSearch() {
+        val routes = with(RhythmDatabase) {
+            listOf(listOf(MIGRATION_9_12), listOf(MIGRATION_10_12), listOf(MIGRATION_11_12),
+                listOf(MIGRATION_9_11, MIGRATION_11_12), listOf(MIGRATION_10_11, MIGRATION_11_12))
+        }
+        for ((index, route) in routes.withIndex()) {
+            val start = route.first().startVersion
+            val name = "recording-$index"
+            helper.createDatabase(name, start).use { db ->
+                db.execSQL("""INSERT INTO songs (id,title,artist,album,albumId,duration,uri,trackNumber,year,dateAdded,dateModified,discNumber)
+                    VALUES ('7','Edited','Artist','Album','a',12000,'content://media/external/audio/media/7',1,0,1710000000,123,1),
+                        ('remote::7','Stream','A','B','a',4,'https://example.invalid/7',0,0,0,0,1)""")
+                db.execSQL("INSERT INTO playlists VALUES ('p','List',1,2,NULL)")
+                db.execSQL("INSERT INTO playlist_songs VALUES ('p','7',9)")
+                if (start == 9) db.execSQL("INSERT INTO playlist_songs VALUES ('orphan','8',1)")
+                else db.execSQL("INSERT INTO song_engagements VALUES ('7',4,5,6,7)")
+            }
+            helper.runMigrationsAndValidate(name, 12, true, *route.toTypedArray()).use { db ->
+                RhythmDatabase.seedLegacyRecordings(db)
+                db.query("SELECT * FROM personal_recordings").use {
+                    assertEquals(1, it.count)
+                    check(it.moveToFirst())
+                    assertEquals("7", it.getString(it.getColumnIndexOrThrow("id")))
+                    assertEquals("Edited", it.getString(it.getColumnIndexOrThrow("title")))
+                    assertEquals(1710000000L, it.getLong(it.getColumnIndexOrThrow("originalRaw")))
+                    assertTrue(it.isNull(it.getColumnIndexOrThrow("originalMs")))
+                    assertEquals("unresolved", it.getString(it.getColumnIndexOrThrow("status")))
+                }
+                val counts = RoomEvidence.inspect(db) { _, _ -> }.counts
+                assertEquals(2L, counts["songs"])
+                assertEquals(0L, counts["personal_bindings"])
+                assertEquals(1L, counts[if (start == 9) "personal_evidence" else "song_engagements"])
+                db.query("SELECT orderIndex FROM playlist_songs WHERE songId='7'").use {
+                    check(it.moveToFirst())
+                    assertEquals(9, it.getInt(0))
+                }
+                db.query("PRAGMA foreign_key_check").use { assertEquals(0, it.count) }
+                db.query("PRAGMA integrity_check").use { check(it.moveToFirst()); assertEquals("ok", it.getString(0)) }
+                db.query("""EXPLAIN QUERY PLAN SELECT * FROM personal_bindings WHERE installation='i'
+                    AND namespace='media' AND volume='v' AND epoch='e' AND alias='7' AND active=1""").use {
+                    check(it.moveToFirst())
+                    assertTrue(it.getString(3).contains("alias_active"))
+                }
+                fun hits(word: String) = db.query("SELECT docid FROM songs_fts WHERE songs_fts MATCH ?", arrayOf(word)).use { it.count }
+                assertEquals(1, hits("Edited"))
+                db.execSQL("UPDATE songs SET title='Renamed' WHERE id='7'")
+                assertEquals(0, hits("Edited"))
+                assertEquals(1, hits("Renamed"))
+                db.execSQL("DELETE FROM songs WHERE id='7'")
+                assertEquals(0, hits("Renamed"))
+                assertEquals(1L, RoomEvidence.inspect(db) { _, _ -> }.counts["personal_recordings"])
+            }
+        }
+    }
+
+    @Test fun unknownForkSchemaAndInterruptedUpgradeNeverReplaceTheInput() {
+        for (fault in listOf("schema", "interrupt")) {
+            val name = "recording-retry-$fault"
+            helper.createDatabase(name, 11).use { db ->
+                db.execSQL("INSERT INTO song_engagements VALUES ('old',7,10,8,0)")
+                val originalHash = db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                    check(it.moveToFirst())
+                    it.getString(0)
+                }
+                if (fault == "schema") db.execSQL("UPDATE room_master_table SET identity_hash='unknown'")
+                db.beginTransaction()
+                try {
+                    val failure = runCatching { RhythmDatabase.MIGRATION_11_12.migrate(db) }.exceptionOrNull()
+                    if (fault == "schema") assertTrue(failure is IllegalStateException)
+                    else check(failure == null)
+                    // Simulate interruption before Room commits the version.
+                } finally { db.endTransaction() }
+                assertEquals(11, db.version)
+                db.query("SELECT 1 FROM sqlite_master WHERE name='personal_recordings'").use { assertEquals(0, it.count) }
+                db.execSQL("UPDATE room_master_table SET identity_hash=?", arrayOf(originalHash))
+            }
+            helper.runMigrationsAndValidate(name, 12, true, RhythmDatabase.MIGRATION_11_12).use { reopened ->
+                assertEquals(1L, RoomEvidence.inspect(reopened) { _, _ -> }.counts["song_engagements"])
+            }
+        }
+    }
 }

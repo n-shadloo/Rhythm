@@ -665,9 +665,7 @@ class LibraryMetadataManager(
             if (songsNeedingPermission.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     val contentResolver = appContext.contentResolver
-                    val resolvedUris = songsNeedingPermission.map { 
-                        MediaUtils.getSpecificVolumeUri(appContext, it.id.toLongOrNull() ?: 0L) ?: it.uri 
-                    }
+                    val resolvedUris = songsNeedingPermission.map { it.uri }
                     val pendingIntent = MediaStore.createWriteRequest(contentResolver, resolvedUris)
                     val pendingRequest = PendingBatchWriteRequest(
                         intentSender = pendingIntent.intentSender,

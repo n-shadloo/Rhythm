@@ -56,7 +56,6 @@ import chromahub.rhythm.app.shared.data.model.ScanPhase
 import chromahub.rhythm.app.features.local.data.repository.MusicRepository
 import chromahub.rhythm.app.features.local.data.database.entity.AudioBookmarkEntity
 import chromahub.rhythm.app.features.local.data.database.entity.toSong
-import chromahub.rhythm.app.features.local.data.database.entity.toEntity
 import chromahub.rhythm.app.shared.data.model.PlaybackLocation
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Queue
@@ -2193,7 +2192,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     val currentSongs = _songs.value
                     if (currentSongs.isNotEmpty()) {
                         val updatedSongs = repository.extractEmbeddedArtworkForSongs(currentSongs, losslessArtwork)
-                        repository.updateAndPersistSongs(updatedSongs)
+                        repository.updateAndPersistSongs(updatedSongs, currentSongs)
                         val freshAlbums = repository.loadAlbums()
                         val freshArtists = repository.loadArtists()
                         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
@@ -2338,7 +2337,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val losslessArtwork = appSettings.isLosslessArtworkActive.value
                 val updatedNewSongs = repository.extractEmbeddedArtworkForSongs(newSongs, losslessArtwork)
                 
-                val mergedSongs = _songs.value + updatedNewSongs
+                val mergedSongs = updatedNewSongs
                 _songs.value = mergedSongs
                 _albums.value = repository.loadAlbums()
                 _artists.value = repository.loadArtists()
@@ -2347,8 +2346,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Keep the repository's in-memory cache aligned before persisting to Room.
                 repository.updateAndPersistSongs(mergedSongs)
                 
-                // Update last scan time
-                appSettings.setLastScanTimestamp(System.currentTimeMillis())
             }
         } catch (e: Exception) {
             Log.e(TAG, "Error during incremental scan", e)
@@ -2364,7 +2361,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         Log.d(TAG, "Performing full MediaStore refresh...")
         try {
             val currentCount = _songs.value.size
-            val cachedSongMap = _songs.value.associateBy { it.id }
             // Run all heavy IO work off the main thread
             val (freshSongs, freshAlbums, freshArtists) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 repository.refreshMusicData(
@@ -2373,41 +2369,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     minimumDuration = minimumDuration.value
                 )
             }
-            // Merge cached metadata into fresh songs to preserve post-scan processing data
-            val mergedSongs = freshSongs.map { fresh ->
-                val cached = cachedSongMap[fresh.id]
-                if (cached != null) {
-                    val isCachedFileValid = cached.artworkUri?.scheme == "file" &&
-                        cached.artworkUri.path?.let { File(it).exists() } == true
-                    val hasArtworkOverride = runCatching {
-                        getApplication<Application>().getSharedPreferences("artwork_overrides", Context.MODE_PRIVATE)
-                            .getString("uri_${cached.id}", null) != null
-                    }.getOrDefault(false)
-                    val keepCachedArtwork = isCachedFileValid || hasArtworkOverride
-                    val resolvedArtworkUri = if (keepCachedArtwork) {
-                        cached.artworkUri
-                    } else {
-                        fresh.artworkUri ?: cached.artworkUri
-                    }
-
-                    fresh.copy(
-                        genre = fresh.genre ?: cached.genre,
-                        bitrate = fresh.bitrate ?: cached.bitrate,
-                        sampleRate = fresh.sampleRate ?: cached.sampleRate,
-                        channels = fresh.channels ?: cached.channels,
-                        codec = fresh.codec ?: cached.codec,
-                        artworkUri = resolvedArtworkUri
-                    )
-                } else {
-                    fresh
-                }
-            }
-            _songs.value = mergedSongs
+            _songs.value = freshSongs
             _albums.value = freshAlbums
             _artists.value = freshArtists
-            _folderTree.value = repository.buildFolderTree(mergedSongs)
-            repository.updateAndPersistSongs(mergedSongs)
-            appSettings.setLastScanTimestamp(System.currentTimeMillis())
+            _folderTree.value = repository.buildFolderTree(freshSongs)
 
             if (appSettings.defaultPlaylistsEnabled.value) {
                 try {
@@ -2417,7 +2382,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             try {
-                refreshPlaylists(preserveMissingSongs = true)
+                refreshPlaylists()
             } catch (e: Exception) {
                 Log.w(TAG, "Error refreshing playlists after MediaStore refresh", e)
             }
@@ -2425,11 +2390,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Only invalidate the embedded artwork extraction flag when new songs have appeared.
             // Resetting it unconditionally caused extraction to re-run on every launch because the
             // MediaStore observer fires on startup, triggering this refresh and clearing the flag.
-            if (mergedSongs.size > currentCount) {
-                Log.d(TAG, "New songs detected (${mergedSongs.size - currentCount} added), resetting embedded artwork extraction flag")
+            if (freshSongs.size > currentCount) {
+                Log.d(TAG, "New songs detected (${freshSongs.size - currentCount} added), resetting embedded artwork extraction flag")
                 appSettings.setEmbeddedArtworkExtractionCompleted(false)
             }
-            Log.d(TAG, "MediaStore refresh complete: $currentCount -> ${mergedSongs.size} songs")
+            Log.d(TAG, "MediaStore refresh complete: $currentCount -> ${freshSongs.size} songs")
         } catch (e: Exception) {
             Log.e(TAG, "Error during MediaStore refresh", e)
         }
@@ -2599,7 +2564,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 
                 // Always preserve unresolved/missing playlist entries during library refreshes so that
                 // adding new songs to music folders or asynchronous filter updates never prunes playlist tracks.
-                refreshPlaylists(preserveMissingSongs = true)
+                refreshPlaylists()
 
                 // Re-fetch artwork from internet for newly added/updated items (but don't block completion)
                 launch { 
@@ -2668,7 +2633,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             if (songsNeedingExtraction > 0) {
                                 Log.d(TAG, "Starting post-refresh background embedded artwork extraction for $songsNeedingExtraction songs")
                                 val updatedSongs = repository.extractEmbeddedArtworkForSongs(currentSongs, losslessArtwork)
-                                repository.updateAndPersistSongs(updatedSongs)
+                                repository.updateAndPersistSongs(updatedSongs, currentSongs)
                                 val freshAlbums = repository.loadAlbums()
                                 val freshArtists = repository.loadArtists()
                                 withContext(Dispatchers.Main) {
@@ -2686,7 +2651,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val duration = System.currentTimeMillis() - startTime
-                appSettings.setLastScanTimestamp(System.currentTimeMillis())
                 appSettings.setLastScanDuration(duration)
                 
                 Log.d(TAG, "Library refresh complete. Loaded ${_songs.value.size} songs, ${_albums.value.size} albums, ${_artists.value.size} artists in ${duration}ms")
@@ -2858,157 +2822,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         notificationManagerHelper.clearOperationNotifications()
     }
 
-    /**
-     * Refreshes all playlists by re-validating their songs against the currently available songs.
-     * This removes songs from playlists if they no longer exist on the device OR are blacklisted.
-     */
-    private fun refreshPlaylists(preserveMissingSongs: Boolean = true) {
-        viewModelScope.launch(Dispatchers.IO) {
-                Log.d(TAG, "Refreshing playlists...")
-                val currentSongs = _songs.value
-        
-                if (currentSongs.isEmpty()) {
-                    Log.w(TAG, "Skipping refreshPlaylists() — songs list is empty (library not yet loaded or scan in progress)")
-                    return@launch
-                }
-        
-                val currentSongsMap = currentSongs.associateBy { it.id }
-                val currentSongsByStableKey = lazy(LazyThreadSafetyMode.NONE) { currentSongs.associateBy { playlistSongStableKey(it) } }
-                val currentSongsByStableKeyMed = lazy(LazyThreadSafetyMode.NONE) { currentSongs.associateBy { playlistSongStableKeyMed(it) } }
-                val currentSongsByStableKeyLight = lazy(LazyThreadSafetyMode.NONE) { currentSongs.associateBy { playlistSongStableKeyLight(it) } }
-                val currentSongsByStableKeyBasic = lazy(LazyThreadSafetyMode.NONE) { currentSongs.associateBy { playlistSongStableKeyBasic(it) } }
-        
-                val filteredSongsValue = filteredSongs.value
-                val filteredSongsSet: Set<String> = if (filteredSongsValue.isEmpty()) {
-                    Log.w(TAG, "filteredSongs is empty while songs list has ${currentSongs.size} entries — using full songs list as fallback to prevent playlist wipe")
-                    currentSongs.map { it.id }.toSet()
-                } else {
-                    filteredSongsValue.map { it.id }.toSet()
-                }
-                
-                _playlists.update { currentPlaylists ->
-                    currentPlaylists.map { playlist ->
-                        var remappedByStableKey = 0
-                        var preservedMissing = 0
-            
-                        val updatedSongs = playlist.songs.mapNotNull { playlistSong ->
-                            val isStreaming = playlistSong.uri.toString().startsWith("http://") || 
-                                              playlistSong.uri.toString().startsWith("https://") || 
-                                              playlistSong.uri.toString().startsWith("streaming://")
-                            
-                            if (isStreaming) {
-                                playlistSong
-                            } else {
-                                val directMatch = currentSongsMap[playlistSong.id]
-                                val resolvedSong = directMatch ?: resolveSongByStableKeys(
-                                    playlistSong,
-                                    currentSongsByStableKey,
-                                    currentSongsByStableKeyMed,
-                                    currentSongsByStableKeyLight,
-                                    currentSongsByStableKeyBasic
-                                )
-            
-                                when {
-                                    resolvedSong != null && filteredSongsSet.contains(resolvedSong.id) -> {
-                                        if (directMatch == null && resolvedSong.id != playlistSong.id) {
-                                            remappedByStableKey++
-                                        }
-                                        resolvedSong
-                                    }
-                                    preserveMissingSongs -> {
-                                        preservedMissing++
-                                        playlistSong
-                                    }
-                                    else -> null
-                                }
-                            }
-                        }
-            
-                        if (updatedSongs != playlist.songs) {
-                            val removedCount = playlist.songs.size - updatedSongs.size
-                            if (remappedByStableKey > 0) {
-                                Log.d(
-                                    TAG,
-                                    "Remapped $remappedByStableKey songs by stable key in playlist: ${playlist.name}"
-                                )
-                            }
-                            if (preservedMissing > 0) {
-                                Log.d(
-                                    TAG,
-                                    "Preserved $preservedMissing unresolved songs in playlist: ${playlist.name}"
-                                )
-                            }
-                            if (removedCount > 0) {
-                                Log.d(
-                                    TAG,
-                                    "Removed $removedCount missing/filtered songs from playlist: ${playlist.name}"
-                                )
-                            }
-                            playlist.copy(songs = updatedSongs, dateModified = System.currentTimeMillis())
-                        } else {
-                            playlist
-                        }
+    // A scan refreshes playback locators, never membership or order.
+    private fun refreshPlaylists() {
+        val visible = _songs.value.associateBy { it.id }
+        _playlists.update { playlists ->
+            playlists.map { playlist ->
+                playlist.copy(songs = playlist.songs.map { saved ->
+                    when (saved.uri.scheme) {
+                        "http", "https", "streaming" -> saved
+                        else -> visible[saved.id] ?: saved.copy(uri = Uri.EMPTY, path = null)
                     }
-                }
-                savePlaylists()
-                Log.d(TAG, "Playlists refreshed.")
+                })
+            }
         }
     }
 
-    private fun playlistSongStableKey(song: Song): String {
-        return listOf(
-            song.title.trim().lowercase(),
-            song.artist.trim().lowercase(),
-            song.album.trim().lowercase(),
-            (song.duration / 1000L).toString(),
-            song.trackNumber.toString(),
-            song.discNumber.toString()
-        ).joinToString("|")
-    }
-
-    private fun playlistSongStableKeyMed(song: Song): String {
-        return listOf(
-            song.title.trim().lowercase(),
-            song.artist.trim().lowercase(),
-            song.album.trim().lowercase(),
-            (song.duration / 1000L).toString()
-        ).joinToString("|")
-    }
-
-    private fun playlistSongStableKeyLight(song: Song): String {
-        return listOf(
-            song.title.trim().lowercase(),
-            song.artist.trim().lowercase(),
-            (song.duration / 1000L).toString()
-        ).joinToString("|")
-    }
-
-    private fun playlistSongStableKeyBasic(song: Song): String {
-        return listOf(
-            song.title.trim().lowercase(),
-            song.artist.trim().lowercase()
-        ).joinToString("|")
-    }
-
-    private fun resolveSongByStableKeys(
-        song: Song,
-        fullMap: Lazy<Map<String, Song>>,
-        medMap: Lazy<Map<String, Song>>,
-        lightMap: Lazy<Map<String, Song>>,
-        basicMap: Lazy<Map<String, Song>>
-    ): Song? {
-        val title = song.title.trim()
-        val artist = song.artist.trim()
-        if (title.isEmpty()) return null
-        
-        return fullMap.value[playlistSongStableKey(song)]
-            ?: medMap.value[playlistSongStableKeyMed(song)]
-            ?: lightMap.value[playlistSongStableKeyLight(song)]
-            ?: if (artist.isNotEmpty() && artist.lowercase() != "unknown artist") {
-                basicMap.value[playlistSongStableKeyBasic(song)]
-            } else null
-    }
-    
     /**
      * Updates the current song metadata in the UI and library
      * @param updatedSong The song with updated metadata
@@ -3201,8 +3029,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         // On Android 11+, we must request delete permission via MediaStore
                         try {
-                            val resolvedUri = MediaUtils.getSpecificVolumeUri(context, song.id.toLongOrNull() ?: 0L) ?: song.uri
-                            val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(resolvedUri))
+                            val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(song.uri))
                             _pendingDeleteRequest.value = PendingDeleteRequest(pendingIntent.intentSender, song)
                             -1 // Signifies pending permission
                         } catch (e: Exception) {
@@ -3219,13 +3046,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is android.app.RecoverableSecurityException) {
                                 _pendingDeleteRequest.value = PendingDeleteRequest(e.userAction.actionIntent.intentSender, song)
                                 return@withContext -1
-                            }
-                        }
-                        
-                        if (!success && song.path != null) {
-                            val file = File(song.path)
-                            if (file.exists()) {
-                                success = file.delete()
                             }
                         }
                         
@@ -3256,11 +3076,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 withContext(Dispatchers.IO) {
                     if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                        try {
-                            getApplication<Application>().contentResolver.delete(song.uri, null, null)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to delete file after Android 10 permission granted", e)
-                        }
+                        check(getApplication<Application>().contentResolver.delete(song.uri, null, null) == 1)
                     }
                 }
                 repository.deleteSong(song)
@@ -3614,46 +3430,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 
                 val songMap = _songs.value.associateBy { it.id }
-                val songStableKeyMap = lazy(LazyThreadSafetyMode.NONE) { _songs.value.associateBy { playlistSongStableKey(it) } }
-                val songStableKeyMedMap = lazy(LazyThreadSafetyMode.NONE) { _songs.value.associateBy { playlistSongStableKeyMed(it) } }
-                val songStableKeyLightMap = lazy(LazyThreadSafetyMode.NONE) { _songs.value.associateBy { playlistSongStableKeyLight(it) } }
-                val songStableKeyBasicMap = lazy(LazyThreadSafetyMode.NONE) { _songs.value.associateBy { playlistSongStableKeyBasic(it) } }
                 val playlists = filteredDbPlaylists.map { entity ->
                     val songIds = playlistDao.getSongIdsForPlaylist(entity.id)
                     val playlistSongs = songIds.map { songId ->
                         songMap[songId] ?: run {
                             val songEntity = repository.songDao.getSongById(songId)
                             if (songEntity != null) {
-                                val dbSong = Song(
-                                    id = songEntity.id,
-                                    title = songEntity.title,
-                                    artist = songEntity.artist,
-                                    album = songEntity.album,
-                                    albumId = songEntity.albumId,
-                                    duration = songEntity.duration,
-                                    uri = (songEntity.uri).toUri(),
-                                    artworkUri = songEntity.artworkUri?.let { (it).toUri() },
-                                    trackNumber = songEntity.trackNumber,
-                                    year = songEntity.year,
-                                    genre = songEntity.genre,
-                                    dateAdded = songEntity.dateAdded,
-                                    dateModified = songEntity.dateModified.takeIf { it > 0L } ?: songEntity.dateAdded,
-                                    albumArtist = songEntity.albumArtist,
-                                    bitrate = songEntity.bitrate,
-                                    sampleRate = songEntity.sampleRate,
-                                    channels = songEntity.channels,
-                                    codec = songEntity.codec,
-                                    discNumber = songEntity.discNumber,
-                                    path = songEntity.path
-                                )
-                                // Try to match the DB song (e.g. restored from backup) to a local scanned song by stable key
-                                resolveSongByStableKeys(
-                                    dbSong,
-                                    songStableKeyMap,
-                                    songStableKeyMedMap,
-                                    songStableKeyLightMap,
-                                    songStableKeyBasicMap
-                                ) ?: dbSong
+                                songEntity.toSong()
                             } else {
                                 // Stub song to preserve unresolved entries temporarily (e.g. unmounted SD card)
                                 Song(
@@ -3668,8 +3451,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                                     trackNumber = 0,
                                     year = 0,
                                     genre = null,
-                                    dateAdded = System.currentTimeMillis(),
-                                    dateModified = System.currentTimeMillis(),
+                                    dateAdded = 0L,
+                                    dateModified = 0L,
                                     albumArtist = null,
                                     bitrate = null,
                                     sampleRate = null,
@@ -3895,19 +3678,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                     }
-
-                    // Persist distinct songs across all playlists in chunks to avoid redundant allocations
-                    val distinctDbSongEntities = currentPlaylists.asSequence()
-                        .flatMap { it.songs.asSequence() }
-                        .distinctBy { it.id }
-                        .map { it.toEntity() }
-                        .toList()
-
-                    if (distinctDbSongEntities.isNotEmpty()) {
-                        distinctDbSongEntities.chunked(500).forEach { chunk ->
-                            repository.songDao.upsertAll(chunk)
-                        }
-                    }
+                    repository.songDao.storeStreams(currentPlaylists.flatMap { it.songs })
                 }
                 savedPlaylistRevision = revision
                 Log.d(TAG, "Successfully saved ${currentPlaylists.size} playlists to Room")
@@ -7387,9 +7158,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     )
                     if (updatedPlaylist.songs.isNotEmpty()) {
-                        val songDao = repository.songDao
-                        val songEntities = updatedPlaylist.songs.map { it.toEntity() }
-                        songDao.upsertAll(songEntities)
+                        repository.songDao.storeStreams(updatedPlaylist.songs)
                         val playlistSongEntities = updatedPlaylist.songs.mapIndexed { index, song ->
                             PlaylistSongEntity(
                                 playlistId = updatedPlaylist.id,
@@ -7464,9 +7233,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val playlistDao = repository.playlistDao
-                    val songDao = repository.songDao
-                    val songEntity = songDao.getSongById(song.id) ?: song.toEntity()
-                    songDao.upsertAll(listOf(songEntity))
+                    repository.songDao.storeStreams(listOf(song))
                     playlistDao.insertPlaylistSong(
                         PlaylistSongEntity(
                             playlistId = playlistId,
@@ -7559,9 +7326,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 try {
                     val playlistDao = repository.playlistDao
-                    val songDao = repository.songDao
-                    val songEntities = addedSongsList.map { it.toEntity() }
-                    songDao.upsertAll(songEntities)
+                    repository.songDao.storeStreams(addedSongsList)
                     val playlistSongEntities = addedSongsList.mapIndexed { index, song ->
                         PlaylistSongEntity(
                             playlistId = playlistId,

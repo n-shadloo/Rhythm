@@ -202,6 +202,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                 checkpoint(path)
             }
             room.runInTransaction {
+                if (version < 12) RhythmDatabase.seedLegacyRecordings(db)
                 for ((store, key, record) in held) {
                     db.execSQL("INSERT INTO personal_evidence VALUES (?,?,?,?)", arrayOf(archive, store, key, record))
                 }
@@ -331,6 +332,16 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             db.query("SELECT 1 FROM playlist_songs GROUP BY playlistId,orderIndex HAVING count(*)>1 OR orderIndex<0").use {
                 check(!it.moveToFirst())
             }
+            db.query("""SELECT 1 FROM personal_recordings r
+                LEFT JOIN personal_bindings b ON b.recordingId=r.id AND b.active=1
+                LEFT JOIN songs s ON s.id=r.id
+                WHERE (r.status='active') != (b.recordingId IS NOT NULL)
+                    OR (r.status='active' AND (s.id IS NULL OR b.locator != s.uri
+                        OR r.uri != s.uri OR s.dateAdded != COALESCE(r.originalMs, 0)))
+                LIMIT 1""").use { check(!it.moveToFirst()) }
+            db.query("""SELECT 1 FROM personal_bindings
+                WHERE (active IS NOT NULL AND active != 1) OR (active IS NULL) != (validUntil IS NOT NULL)
+                    OR length(sha256) != 64 OR version < 1 LIMIT 1""").use { check(!it.moveToFirst()) }
             db.execSQL("INSERT INTO songs_fts(songs_fts) VALUES('integrity-check')")
         }
     }

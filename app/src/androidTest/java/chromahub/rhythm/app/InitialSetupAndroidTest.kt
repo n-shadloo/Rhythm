@@ -16,7 +16,10 @@ import chromahub.rhythm.app.core.domain.backup.SetupJob
 import chromahub.rhythm.app.core.domain.backup.SetupRun
 import chromahub.rhythm.app.core.domain.backup.SnapshotCapture
 import chromahub.rhythm.app.core.domain.backup.installedRun
+import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.shared.data.model.AppSettings
+import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,13 +190,15 @@ class InitialSetupAndroidTest {
 
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->
         InitialSetup(context, db, session, revision = { "local" }, lookup = { false }).start(true)
-        assertEquals("no-match", session.catalog.setup().jobs().single { it.name == "lyrics/$id" }.outcome)
+        val key = db.songDao().getAllSongs().single { it.uri.endsWith("/$id") }.id
+        assertTrue(key.startsWith("local_"))
+        assertEquals("no-match", session.catalog.setup().jobs().single { it.name == "lyrics/$key" }.outcome)
     }
 
     @Test fun offlineRequiresRetryAndCandidateRequiresExplicitKeep() = withAudio { db, session, id ->
         var calls = 0
         val setup = InitialSetup(context, db, session, revision = { "local" }, lookup = {
-            if (it.id != id) false else {
+            if (!it.uri.endsWith("/$id")) false else {
                 calls++
                 if (calls == 1) error("offline")
                 true
@@ -203,11 +208,69 @@ class InitialSetupAndroidTest {
         assertEquals(1, calls)
         assertNull(installedRun(context))
         check((runCatching { setup.start(true) }.exceptionOrNull() as SearchBlocked).candidate)
-        val job = "lyrics/$id"
+        val key = db.songDao().getAllSongs().single { it.uri.endsWith("/$id") }.id
+        val job = "lyrics/$key"
         assertNull(installedRun(context))
         setup.start(true, keep = job)
         assertEquals("kept", session.catalog.setup().jobs().single { it.name == job }.outcome)
         assertEquals(2, calls)
+    }
+
+    @Test fun changedBytesAtSameLocatorCannotInheritHistory() = withAudio { db, _, row ->
+        val engine = MediaScanEngine(context, db, AppSettings(context, setup = true))
+        val before = engine.performScan().single { it.uri.lastPathSegment == row }
+        db.openHelper.writableDatabase.execSQL("INSERT INTO song_engagements VALUES (?,7,77,1,0)", arrayOf(before.id))
+        val file = java.io.File(checkNotNull(before.path))
+        val mtime = file.lastModified()
+        java.io.RandomAccessFile(file, "rw").use { it.seek(16043); it.write(1) }
+        check(file.setLastModified(mtime))
+        val after = engine.performScan().single { it.uri.lastPathSegment == row }
+        assertFalse(before.id == after.id)
+        assertEquals(before.id, db.listeningStatsDao().getAllEngagements().single().songId)
+    }
+
+    @Test fun emptyWhitelistDoesNotDestroyOriginalDateOrEdits() = withAudio { db, _, row ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val before = engine.performScan().single { it.uri.lastPathSegment == row }
+        db.openHelper.writableDatabase.execSQL("UPDATE songs SET title='Edited' WHERE id=?", arrayOf(before.id))
+        settings.setMediaScanMode(MediaScanMode.WHITELIST)
+        assertTrue(engine.performScan(forceRefresh = true).isEmpty())
+        settings.setMediaScanMode(MediaScanMode.BLACKLIST)
+        val after = engine.performScan().single { it.uri.lastPathSegment == row }
+        assertEquals("Edited", after.title)
+        assertEquals(before.id, after.id)
+        assertEquals(before.dateAdded, after.dateAdded)
+    }
+
+    @Test fun realMediaStoreMoveKeepsTheRecordingAndOriginalDate() = withAudio { db, _, row ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val first = engine.performScan().single { it.uri.lastPathSegment == row }
+        check(context.contentResolver.update(first.uri, ContentValues().apply {
+            put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/step05/")
+            put(MediaStore.Audio.Media.DISPLAY_NAME, "moved-${temp.root.name}.wav")
+        }, null, null) == 1)
+        val moved = engine.performScan().single { it.uri == first.uri }
+        assertTrue(moved.path!!.contains("/Music/step05/moved-"))
+        assertEquals(first.id, moved.id)
+        assertEquals(first.dateAdded, moved.dateAdded)
+        assertEquals(2, db.recordingDao().history().count { it.recordingId == first.id })
+        assertEquals(moved.id, engine.performScan().single { it.uri == first.uri }.id)
+    }
+
+    @Test fun realVolumeReportsItsUnfilteredCount() = fixture { db, _ ->
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        val volume = MediaStore.VOLUME_EXTERNAL_PRIMARY
+        val count = checkNotNull(context.contentResolver.query(MediaStore.Audio.Media.getContentUri(volume),
+            arrayOf("_id"), null, null, null)).use { it.count }
+        engine.performScan()
+        val report = checkNotNull(engine.report.value)
+        assertTrue(report.complete)
+        assertEquals(count, db.recordingDao().inventory().single { it.volume == volume }.rawCount)
+        android.util.Log.i("RecordingTest", "Primary raw count=$count, complete=${report.complete}")
+        if (count == 0) assertTrue(report.observations.none { it.volume == volume })
     }
 
     private fun withAudio(block: suspend (RhythmDatabase, RestoreSession, String) -> Unit) = fixture { db, session ->

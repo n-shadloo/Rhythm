@@ -499,7 +499,9 @@ object MediaUtils {
                         Log.d(TAG, "Found matching song in MediaStore with ID: $id")
 
                         return Song(
-                            id = id.toString(),
+                            id = "external_${java.util.UUID.randomUUID()}",
+                            dateAdded = 0L,
+                            dateModified = 0L,
                             title = parsedTitle,
                             artist = parsedArtist,
                             album = parsedAlbum,
@@ -687,7 +689,9 @@ object MediaUtils {
 
         // Create and return a Song object with the extracted metadata
         return Song(
-            id = uri.toString(),
+            id = "external_${java.util.UUID.randomUUID()}",
+            dateAdded = 0L,
+            dateModified = 0L,
             title = title ?: "Unknown",
             artist = artist ?: "Unknown Artist",
             album = album ?: "Unknown Album",
@@ -765,7 +769,7 @@ object MediaUtils {
         var bitrate = "Unknown"
         var sampleRate = "Unknown"
         var format = "Unknown"
-        var dateAdded = song.dateAdded
+        val dateAdded = song.dateAdded
         var dateModified = 0L
         var filePath = song.path ?: ""
         var composer = ""
@@ -819,16 +823,15 @@ object MediaUtils {
             }.toTypedArray()
 
             contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                song.uri,
                 projection,
-                "${MediaStore.Audio.Media._ID} = ?",
-                arrayOf(song.id),
+                null,
+                null,
                 null
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
                     val dataIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
                     val sizeIndex = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
-                    val dateAddedIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
                     val dateModifiedIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_MODIFIED)
                     val composerIndex = cursor.getColumnIndex(MediaStore.Audio.Media.COMPOSER)
                     val trackIndex = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK)
@@ -847,24 +850,16 @@ object MediaUtils {
                     if (sizeIndex != -1) {
                         fileSize = cursor.getLong(sizeIndex)
                     }
-                    val rawDateAdded = if (dateAddedIndex != -1) cursor.getLong(dateAddedIndex) else 0L
-                    val mediaStoreDateAdded = if (rawDateAdded in 1..99_999_999_999L) rawDateAdded * 1000L else rawDateAdded
-                    val normalizedSongDateAdded = if (dateAdded in 1..99_999_999_999L) dateAdded * 1000L else dateAdded
-                    dateAdded = when {
-                        normalizedSongDateAdded > 0L && mediaStoreDateAdded > 0L -> minOf(normalizedSongDateAdded, mediaStoreDateAdded)
-                        mediaStoreDateAdded > 0L -> mediaStoreDateAdded
-                        else -> normalizedSongDateAdded
-                    }
                     val rawDateModified = if (dateModifiedIndex != -1) cursor.getLong(dateModifiedIndex) else 0L
                     dateModified = if (rawDateModified in 1..99_999_999_999L) rawDateModified * 1000L else rawDateModified
                     composer = if (composerIndex != -1) cursor.getString(composerIndex) ?: "" else ""
                     albumArtist = if (albumArtistIndex != -1) cursor.getString(albumArtistIndex) ?: "" else ""
                     year = if (yearIndex != -1) cursor.getInt(yearIndex) else 0
                     mimeType = if (mimeTypeIndex != -1) cursor.getString(mimeTypeIndex) ?: "" else ""
-                    val songId = if (songIdIndex != -1) cursor.getLong(songIdIndex) else song.id.toLongOrNull() ?: 0L
+                    val songId = if (songIdIndex != -1) cursor.getLong(songIdIndex) else null
 
                     // Use enhanced genre detection with multiple fallbacks
-                    if (genre.isNullOrEmpty()) {
+                    if (genre.isNullOrEmpty() && songId != null) {
                         genre = getGenreForSong(context, song.uri, songId.toInt())
                     }
 
@@ -1342,8 +1337,6 @@ object MediaUtils {
         song: Song,
         lyrics: String
     ): Boolean {
-        val targetUri = getSpecificVolumeUri(context, song.id.toLongOrNull() ?: 0L) ?: song.uri
-        val song = song.copy(uri = targetUri)
         return try {
             val contentResolver = context.contentResolver
 
@@ -1485,8 +1478,6 @@ object MediaUtils {
         song: Song,
         lyrics: String
     ): PendingLyricsWriteRequest? {
-        val targetUri = getSpecificVolumeUri(context, song.id.toLongOrNull() ?: 0L) ?: song.uri
-        val song = song.copy(uri = targetUri)
         return try {
             val contentResolver = context.contentResolver
             Log.d(TAG, "Creating lyrics write request for song: ${song.title}")
@@ -1568,8 +1559,6 @@ object MediaUtils {
         context: Context,
         pendingRequest: PendingLyricsWriteRequest
     ): Boolean {
-        val targetUri = getSpecificVolumeUri(context, pendingRequest.song.id.toLongOrNull() ?: 0L) ?: pendingRequest.song.uri
-        val pendingRequest = pendingRequest.copy(song = pendingRequest.song.copy(uri = targetUri))
         return try {
             val contentResolver = context.contentResolver
 
@@ -1655,8 +1644,6 @@ object MediaUtils {
         newComposer: String? = null,
         newDiscNumber: Int = 1
     ): Boolean {
-        val targetUri = getSpecificVolumeUri(context, song.id.toLongOrNull() ?: 0L) ?: song.uri
-        val song = song.copy(uri = targetUri)
         return try {
             val contentResolver = context.contentResolver
 
@@ -1736,46 +1723,7 @@ object MediaUtils {
             }
 
             // Update MediaStore first
-            val mediaStoreRowsUpdated =
-                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-                    try {
-                        val directUpdate = contentResolver.update(
-                            song.uri,
-                            values,
-                            null,
-                            null
-                        )
-
-                        if (directUpdate > 0) {
-                            Log.d(
-                                TAG,
-                                "MediaStore direct update successful for song: ${song.title}"
-                            )
-                            directUpdate
-                        } else {
-                            Log.w(
-                                TAG,
-                                "MediaStore direct update failed, trying alternative approach"
-                            )
-                            updateViaMediaStore(contentResolver, song, values)
-                        }
-                    } catch (e: SecurityException) {
-                        Log.w(
-                            TAG,
-                            "Security exception during MediaStore update, trying alternative",
-                            e
-                        )
-                        updateViaMediaStore(contentResolver, song, values)
-                    }
-                } else {
-                    contentResolver.update(
-                        song.uri,
-                        values,
-                        null,
-                        null
-                    )
-                }
-
+            val mediaStoreRowsUpdated = contentResolver.update(song.uri, values, null, null)
             val mediaStoreSuccess = mediaStoreRowsUpdated > 0
             Log.d(TAG, "MediaStore updated $mediaStoreRowsUpdated rows for song: ${song.title}")
 
@@ -2143,8 +2091,6 @@ object MediaUtils {
         newComposer: String? = null,
         newDiscNumber: Int = 1
     ): PendingWriteRequest? {
-        val targetUri = getSpecificVolumeUri(context, song.id.toLongOrNull() ?: 0L) ?: song.uri
-        val song = song.copy(uri = targetUri)
         return try {
             val contentResolver = context.contentResolver
             Log.d(TAG, "Creating write request for song: ${song.title}")
@@ -2338,8 +2284,6 @@ object MediaUtils {
         context: Context,
         pendingRequest: PendingWriteRequest
     ): Boolean {
-        val targetUri = getSpecificVolumeUri(context, pendingRequest.song.id.toLongOrNull() ?: 0L) ?: pendingRequest.song.uri
-        val pendingRequest = pendingRequest.copy(song = pendingRequest.song.copy(uri = targetUri))
         return try {
             val contentResolver = context.contentResolver
 
@@ -2477,14 +2421,14 @@ object MediaUtils {
      * @param songId The song ID to look up genre for
      * @return The genre name, or null if not found
      */
-    private fun getGenreNameFromMediaStore(contentResolver: ContentResolver, songId: Int): String? {
+    private fun getGenreNameFromMediaStore(contentResolver: ContentResolver, songUri: Uri, songId: Int): String? {
         // MediaStore.Audio.Genres table was deprecated in API 29 and is broken/unsupported on Android 11+ (API 30+)
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) return null
         return try {
             // First get the genre ID from the audio_genres_map table
             val genreIdProjection = arrayOf(MediaStore.Audio.Genres.Members.GENRE_ID)
             val genreIdCursor = contentResolver.query(
-                MediaStore.Audio.Genres.getContentUriForAudioId("external", songId),
+                MediaStore.Audio.Genres.getContentUriForAudioId(songUri.pathSegments.first(), songId),
                 genreIdProjection,
                 null,
                 null,
@@ -2541,7 +2485,7 @@ object MediaUtils {
     fun getGenreForSong(context: Context, songUri: Uri, songId: Int): String? {
         // Method 1: Try MediaStore.Audio.Media.GENRE column (may contain genre ID or name)
         try {
-            val genreFromMediaStoreColumn = getGenreFromMediaStoreColumn(context, songId)
+            val genreFromMediaStoreColumn = getGenreFromMediaStoreColumn(context, songUri)
             if (!genreFromMediaStoreColumn.isNullOrBlank()) {
                 Log.d(
                     TAG,
@@ -2555,7 +2499,7 @@ object MediaUtils {
 
         // Method 2: Try MediaStore.Audio.Genres table lookup
         try {
-            val genreFromGenresTable = getGenreNameFromMediaStore(context.contentResolver, songId)
+            val genreFromGenresTable = getGenreNameFromMediaStore(context.contentResolver, songUri, songId)
             if (!genreFromGenresTable.isNullOrBlank()) {
                 Log.d(
                     TAG,
@@ -2600,19 +2544,16 @@ object MediaUtils {
      * Gets genre directly from MediaStore.Audio.Media.GENRE column
      * This column may contain either a genre ID or genre name depending on Android version
      */
-    private fun getGenreFromMediaStoreColumn(context: Context, songId: Int): String? {
+    private fun getGenreFromMediaStoreColumn(context: Context, songUri: Uri): String? {
         // GENRE column only available on API 30+ (Android 11)
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
         return try {
             val projection = arrayOf(MediaStore.Audio.Media.GENRE)
-            val selection = "${MediaStore.Audio.Media._ID} = ?"
-            val selectionArgs = arrayOf(songId.toString())
-
             context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                songUri,
                 projection,
-                selection,
-                selectionArgs,
+                null,
+                null,
                 null
             )?.use { cursor ->
                 if (cursor.moveToFirst()) {
@@ -2737,50 +2678,6 @@ object MediaUtils {
         } catch (e: Exception) {
             Log.e(TAG, "Error inferring genre from path", e)
             null
-        }
-    }
-
-    private fun updateViaMediaStore(
-        contentResolver: android.content.ContentResolver,
-        song: Song,
-        values: android.content.ContentValues
-    ): Int {
-        return try {
-            Log.d(TAG, "Attempting update via MediaStore table for song ID: ${song.id}")
-
-            // Try to update via MediaStore query using the song ID
-            val selection = "${MediaStore.Audio.Media._ID} = ?"
-            val selectionArgs = arrayOf(song.id)
-
-            val rowsUpdated = contentResolver.update(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                values,
-                selection,
-                selectionArgs
-            )
-
-            Log.d(TAG, "MediaStore update result: $rowsUpdated rows updated")
-
-            if (rowsUpdated == 0) {
-                // Try alternative approach with different content URI
-                Log.d(TAG, "Trying alternative content URI")
-                val altRowsUpdated = contentResolver.update(
-                    MediaStore.Audio.Media.getContentUri("external"),
-                    values,
-                    selection,
-                    selectionArgs
-                )
-                Log.d(TAG, "Alternative URI update result: $altRowsUpdated rows updated")
-                return altRowsUpdated
-            }
-
-            rowsUpdated
-        } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException during MediaStore update - check app permissions", e)
-            0
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to update via MediaStore table", e)
-            0
         }
     }
 

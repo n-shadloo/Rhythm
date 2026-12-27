@@ -11,6 +11,7 @@ import chromahub.rhythm.app.core.domain.backup.BackupInspection
 import chromahub.rhythm.app.core.domain.backup.BackupRestoreManager
 import chromahub.rhythm.app.core.domain.backup.ForkArchive
 import chromahub.rhythm.app.core.domain.backup.RoomEvidence
+import chromahub.rhythm.app.core.domain.backup.SnapshotStores
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.presentation.screens.settings.inspectDocument
@@ -337,7 +338,7 @@ class SnapshotAndroidTest {
             val bytes = ByteArrayOutputStream()
             val writer = ForkArchive.Writer(bytes, password)
             for ((path, data) in replay(snapshot.file)) {
-                if (path == "room/personal_evidence") continue
+                if (path.startsWith("room/personal_")) continue
                 val entry = snapshot.report.entries.getValue(path)
                 writer.entry(path, entry.highWater) { it.write(data.toByteArray()); entry.count }
             }
@@ -350,7 +351,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(11, sql.version)
+                        assertEquals(12, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -368,6 +369,47 @@ class SnapshotAndroidTest {
                     assertTrue(review.getJSONArray("missing").toString().contains("library_data"))
                     assertEquals(1, review.getJSONObject("counts").getInt("listening_spans_data"))
                     assertEquals(1, review.getJSONObject("rows").getJSONArray("listening_spans_data").length())
+                }
+            }
+        }
+    }
+
+    @Test fun fork11ReplayRetainsRawDatesAndHoldsUnverifiedBindings() = runBlocking {
+        fixture { db ->
+            val sql = db.openHelper.writableDatabase
+            sql.seed(1)
+            sql.execSQL("UPDATE songs SET uri='content://media/external/audio/media/42'")
+            sql.execSQL("INSERT INTO personal_evidence VALUES ('earlier','songs','42','original')")
+            val snapshot = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("fork11"), password, null) { null }
+            val bytes = ByteArrayOutputStream()
+            val writer = ForkArchive.Writer(bytes, password)
+            for ((path, data) in replay(snapshot.file)) {
+                if (path.startsWith("room/") && path.removePrefix("room/") !in SnapshotStores.tables(11)) continue
+                val entry = snapshot.report.entries.getValue(path)
+                writer.entry(path, entry.highWater) { it.write(data.toByteArray()); entry.count }
+            }
+            writer.finish(snapshot.report.manifest.deepCopy().apply {
+                addProperty("roomVersion", 11)
+                addProperty("schema", SnapshotStores.schemas.getValue(11))
+            })
+            blank("older") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    repeat(2) { session.restore(bytes.toByteArray().inputStream(), password) }
+                    session.selected { _, restored ->
+                        val recording = restored.recordingDao().recordings().single()
+                        assertEquals(1000000000L, recording.originalRaw)
+                        assertEquals(null, recording.originalMs)
+                        assertEquals("unresolved", recording.status)
+                        assertTrue(restored.recordingDao().history().isEmpty())
+                        assertTrue(restored.songDao().getAllSongs().isEmpty())
+                        assertEquals(1, restored.listeningStatsDao().getSpanCount())
+                        restored.openHelper.readableDatabase.query(
+                            "SELECT payload FROM personal_evidence WHERE archive='earlier'").use {
+                            check(it.moveToFirst())
+                            assertEquals("original", it.getString(0))
+                        }
+                    }
                 }
             }
         }
@@ -688,7 +730,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(11, before.version)
+            assertEquals(12, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

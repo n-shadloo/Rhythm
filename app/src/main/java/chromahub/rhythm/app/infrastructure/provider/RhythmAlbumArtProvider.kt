@@ -58,6 +58,7 @@ class RhythmAlbumArtProvider : ContentProvider() {
             id: String,
             path: String? = null,
             albumId: String? = null,
+            source: Uri? = null,
             lossless: Boolean = false
         ): Uri {
             return Uri.Builder()
@@ -66,6 +67,7 @@ class RhythmAlbumArtProvider : ContentProvider() {
                 .appendPath("song")
                 .appendPath(id)
                 .apply {
+                    if (source?.authority == MediaStore.AUTHORITY) appendQueryParameter("source", source.toString())
                     if (!path.isNullOrBlank()) appendQueryParameter("songFile", path)
                     if (!albumId.isNullOrBlank()) appendQueryParameter("albumId", albumId)
                     appendQueryParameter("lossless", lossless.toString())
@@ -149,7 +151,10 @@ class RhythmAlbumArtProvider : ContentProvider() {
         val albumId = uri.getQueryParameter("albumId")
 
         val songUri = if (type == "song") {
-            targetId.toLongOrNull()?.let { idLong ->
+            uri.getQueryParameter("source")?.toUri()?.takeIf {
+                it.scheme == "content" && it.authority == MediaStore.AUTHORITY &&
+                    it.pathSegments.drop(1).take(2) == listOf("audio", "media") && it.lastPathSegment?.toLongOrNull() != null
+            } ?: targetId.toLongOrNull()?.let { idLong ->
                 ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, idLong)
             } ?: Uri.EMPTY
         } else {
