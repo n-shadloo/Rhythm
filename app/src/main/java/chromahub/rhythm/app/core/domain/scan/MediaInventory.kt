@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.core.domain.scan
 
+import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
 import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
@@ -51,6 +52,9 @@ data class ScanReport(
 )
 
 internal open class MediaInventory(private val context: Context) {
+    open fun current(asset: AssetEvidence): Boolean =
+        volumes().any { it.volume == asset.volume && it.epoch == asset.epoch } && context.matchesAsset(asset)
+
     open fun volumes(): List<VolumeStamp> {
         if (context.checkSelfPermission(audioPermission) != PackageManager.PERMISSION_GRANTED) {
             throw SecurityException("Audio access unavailable")

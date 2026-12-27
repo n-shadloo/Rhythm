@@ -100,59 +100,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.compose.ui.text.style.TextAlign
 
-private fun resolveBatchEditArtworkUri(context: android.content.Context, song: Song): Uri? {
-    val currentArtworkUri = song.artworkUri
-
-    if (currentArtworkUri != null &&
-        !isMediaStoreAlbumArtworkUriForBatch(currentArtworkUri) &&
-        isUsableArtworkUriForBatch(currentArtworkUri)
-    ) {
-        return currentArtworkUri
-    }
-
-    val cachedLossless = MediaUtils.getCachedEmbeddedAlbumArtUri(
-        cacheDir = context.cacheDir,
-        songUri = song.uri,
-        lossless = true
-    )
-    if (cachedLossless != null) {
-        return cachedLossless
-    }
-
-    val cachedLossy = MediaUtils.getCachedEmbeddedAlbumArtUri(
-        cacheDir = context.cacheDir,
-        songUri = song.uri,
-        lossless = false
-    )
-    if (cachedLossy != null) {
-        return cachedLossy
-    }
-
-    val extractedEmbedded = MediaUtils.extractEmbeddedAlbumArt(
-        context = context,
-        songUri = song.uri,
-        cacheDir = context.cacheDir,
-        lossless = false
-    )
-    if (extractedEmbedded != null) {
-        return extractedEmbedded
-    }
-
-    return currentArtworkUri
-}
-
-private fun isMediaStoreAlbumArtworkUriForBatch(uri: Uri): Boolean {
-    val value = uri.toString().lowercase()
-    return value.startsWith("content://media/") && value.contains("/audio/albumart")
-}
-
-private fun isUsableArtworkUriForBatch(uri: Uri): Boolean {
-    return when (uri.scheme) {
-        "file", null -> uri.path?.let { File(it).exists() } == true
-        else -> true
-    }
-}
-
 /**
  * Bottom sheet for batch editing metadata tags on multiple selected songs.
  * Each field has a checkbox to enable/disable it. Only enabled fields are applied.
@@ -223,7 +170,7 @@ fun BatchEditTagsSheet(
             null
         } else {
             withContext(Dispatchers.IO) {
-                resolveBatchEditArtworkUri(context, previewSong)
+                MediaUtils.previewArtwork(context, previewSong)
             }
         }
     }

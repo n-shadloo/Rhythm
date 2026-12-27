@@ -56,12 +56,16 @@ import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEn
         ImportEvidence::class,
         Recording::class,
         AssetBinding::class,
+        SavedLink::class,
+        Favorite::class,
+        PlaybackCheckpoint::class,
         VolumeInventory::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = true
 )
 abstract class RhythmDatabase : RoomDatabase() {
+    abstract fun savedStateDao(): SavedStateDao
     abstract fun recordingDao(): RecordingDao
     abstract fun songDao(): SongDao
     abstract fun artistDao(): ArtistDao
@@ -451,6 +455,22 @@ abstract class RhythmDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                if (db.version == 12) {
+                    db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                        check(it.moveToFirst() && it.getString(0) == SnapshotStores.schemas[12])
+                    }
+                }
+                db.execSQL("""CREATE TABLE personal_links (source TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                    songId TEXT, original TEXT NOT NULL, PRIMARY KEY(source, ordinal))""")
+                db.execSQL("""CREATE TABLE personal_favorites (songId TEXT NOT NULL PRIMARY KEY,
+                    ordinal INTEGER NOT NULL)""")
+                db.execSQL("""CREATE TABLE personal_checkpoint (slot INTEGER NOT NULL PRIMARY KEY,
+                    revision INTEGER NOT NULL, epoch INTEGER NOT NULL, payload TEXT)""")
+            }
+        }
+
         fun getInstance(context: Context): RhythmDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: openLibrary(context).also { INSTANCE = it }
@@ -476,7 +496,8 @@ abstract class RhythmDatabase : RoomDatabase() {
                 MIGRATION_9_11,
                 MIGRATION_9_12,
                 MIGRATION_10_12,
-                MIGRATION_11_12
+                MIGRATION_11_12,
+                MIGRATION_12_13
             )
             .build()
     }

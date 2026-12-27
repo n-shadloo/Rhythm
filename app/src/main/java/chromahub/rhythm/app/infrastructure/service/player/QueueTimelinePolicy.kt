@@ -17,6 +17,7 @@ import androidx.media3.common.Player
  */
 internal object QueueTimelinePolicy {
 
+    const val MANUAL_SHUFFLE = "rhythm.manualShuffle"
     const val CMD_UPDATE_CURRENT_ITEM_METADATA = "UPDATE_CURRENT_ITEM_METADATA"
 
     const val EXTRA_ORIGINAL_TITLE = "chromahub.rhythm.app.extra.original_title"
@@ -41,7 +42,9 @@ internal object QueueTimelinePolicy {
 
     data class QueueItemIdentity(
         val mediaId: String,
-        val uriString: String?
+        val uriString: String?,
+        val token: String? = null,
+        val assetKey: String? = null
     )
 
     data class QueueStructureSnapshot(
@@ -123,7 +126,9 @@ internal object QueueTimelinePolicy {
             items.add(
                 QueueItemIdentity(
                     mediaId = item.mediaId,
-                    uriString = item.localConfiguration?.uri?.toString()
+                    uriString = item.localConfiguration?.uri?.toString(),
+                    token = item.occurrence,
+                    assetKey = item.localConfiguration?.customCacheKey
                 )
             )
         }

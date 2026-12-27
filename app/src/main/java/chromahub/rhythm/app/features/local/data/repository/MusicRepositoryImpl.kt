@@ -4,6 +4,7 @@
  */
 
 package chromahub.rhythm.app.features.local.data.repository
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import chromahub.rhythm.app.shared.data.model.ScanProgress
 import chromahub.rhythm.app.core.domain.scan.MediaInventory
 import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
@@ -329,9 +330,9 @@ class MusicRepository(context: Context) {
                     val artworkRemovedOverride = removedOverrides[entity.id] ?: false
                     val artworkUriOverride = uriOverrides[entity.id]
 
-                    val fallbackAlbumArt = entity.albumId.toLongOrNull()?.let { albumId ->
+                    val fallbackAlbumArt = entity.albumId.toLongOrNull()?.takeIf { songUri.authority == MediaStore.AUTHORITY }?.let { albumId ->
                         ContentUris.withAppendedId(
-                            "content://media/external/audio/albumart".toUri(),
+                            "content://media/${songUri.pathSegments.first()}/audio/albumart".toUri(),
                             albumId
                         )
                     }
@@ -1530,7 +1531,7 @@ class MusicRepository(context: Context) {
                             val genreId = genreValue.toLongOrNull()
                             if (genreId != null && genreId > 0) {
                                 // It's a genre ID, try to convert it to name
-                                return getGenreNameFromId(context.contentResolver, genreId)
+                                return getGenreNameFromId(context.contentResolver, songUri, genreId)
                             } else {
                                 // It's already a genre name
                                 return genreValue
@@ -1549,14 +1550,14 @@ class MusicRepository(context: Context) {
     /**
      * Converts a genre ID to genre name using the Genres table
      */
-    private fun getGenreNameFromId(contentResolver: android.content.ContentResolver, genreId: Long): String? {
+    private fun getGenreNameFromId(contentResolver: android.content.ContentResolver, songUri: Uri, genreId: Long): String? {
         return try {
             val projection = arrayOf(MediaStore.Audio.Genres.NAME)
             val selection = "${MediaStore.Audio.Genres._ID} = ?"
             val selectionArgs = arrayOf(genreId.toString())
 
             contentResolver.query(
-                MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Genres.getContentUri(songUri.pathSegments.first()),
                 projection,
                 selection,
                 selectionArgs,
@@ -4264,6 +4265,8 @@ class MusicRepository(context: Context) {
         forceRefresh: Boolean = false
     ): LyricsData? = withContext(Dispatchers.IO) {
         val appSettings = AppSettings.getInstance(context)
+        val songUri = if (songId != null && songUri?.scheme in setOf("content", "file") &&
+            !songId.startsWith("external_")) CurrentAsset(context).resolve(songId)?.uri else songUri
         val songSpecificPreference = songId?.let { appSettings.getSongLyricsPreference(it) }
         val finalSourcePreference = when (songSpecificPreference) {
             "online" -> LyricsSourcePreference.API_FIRST
@@ -4321,25 +4324,9 @@ class MusicRepository(context: Context) {
                 }
             }
 
-            // Try to get embedded lyrics from the provided songUri first
-            var embeddedLyrics = songUri?.let { uri -> getEmbeddedLyrics(uri) }
-            
-            // If no embedded lyrics found and songUri is remote/streaming, 
-            // try to find a local file matching this song by artist/title
-            if (embeddedLyrics == null && songUri != null) {
-                val isRemoteUri = songUri.scheme?.let { scheme ->
-                    scheme != "file" && scheme != "content"
-                } ?: false
-                
-                if (isRemoteUri) {
-                    Log.d(TAG, "Songuri is remote ($songUri), attempting to find local file for embedded lyrics extraction")
-                    embeddedLyrics = tryGetEmbeddedLyricsFromLocalFile(artist, title)
-                }
-            }
-            
-            embeddedLyrics
+            if (isStreaming) null else songUri?.let { getEmbeddedLyrics(it) }
         }
-        
+
         val fetchFromAPI: suspend () -> LyricsData? = {
             if (isNetworkAvailable()) {
                 fetchLyricsFromAPIs(artist, title)
@@ -4697,45 +4684,6 @@ class MusicRepository(context: Context) {
     }
 
     /**
-     * Attempts to find and extract embedded lyrics from a local audio file matching artist/title.
-     * Used as fallback when song URI is from a streaming source (remote URL).
-     */
-    private fun tryGetEmbeddedLyricsFromLocalFile(artist: String, title: String): LyricsData? {
-        return try {
-            // Query MediaStore for a local file matching this artist and title
-            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA)
-            val selection = "${MediaStore.Audio.Media.TITLE} = ? AND ${MediaStore.Audio.Media.ARTIST} = ?"
-            val selectionArgs = arrayOf(title, artist)
-            
-            context.contentResolver.query(
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                projection,
-                selection,
-                selectionArgs,
-                null
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val dataIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-                    val localFilePath = cursor.getString(dataIndex)
-                    
-                    if (localFilePath != null) {
-                        val localFile = File(localFilePath)
-                        if (localFile.exists() && localFile.canRead()) {
-                            val localUri = Uri.fromFile(localFile)
-                            Log.d(TAG, "Found local file for streaming song, attempting embedded lyrics extraction: $localFilePath")
-                            return getEmbeddedLyrics(localUri)
-                        }
-                    }
-                }
-            }
-            null
-        } catch (e: Exception) {
-            Log.w(TAG, "Error trying to find local file for embedded lyrics: ${e.message}")
-            null
-        }
-    }
-
-    /**
      * Finds local lyrics file in app's files directory OR next to the music file
      * Supports both .lrc/.ttml/.srt files (in music folder) and .json cache files (in app folder)
      */
@@ -4744,7 +4692,7 @@ class MusicRepository(context: Context) {
         
         // First, check for .lrc / .ttml / .srt file next to the music file
         try {
-            val lrcLyrics = findLrcFileForSong(artist, title, songId, songUri)
+            val lrcLyrics = findLrcFileForSong(songId, songUri)
             if (lrcLyrics != null) {
                 Log.d(TAG, "===== FOUND LOCAL LYRICS FILE: ${lrcLyrics.source} =====")
                 return lrcLyrics
@@ -4822,7 +4770,7 @@ class MusicRepository(context: Context) {
      * Searches for .lrc/.ttml/.srt file next to the music file
      * Looks for files with same name as the song or generic patterns
      */
-    private fun findLrcFileForSong(artist: String, title: String, songId: String? = null, songUri: Uri? = null): LyricsData? {
+    private fun findLrcFileForSong(songId: String?, songUri: Uri?): LyricsData? {
         try {
             var songPath: String? = null
 
@@ -4843,48 +4791,6 @@ class MusicRepository(context: Context) {
                 }
             }
 
-            // 2. Query MediaStore by songId if available
-            if (songPath == null && songId != null) {
-                try {
-                    val projection = arrayOf(MediaStore.Audio.Media.DATA)
-                    val selection = "${MediaStore.Audio.Media._ID} = ?"
-                    val selectionArgs = arrayOf(songId)
-                    context.contentResolver.query(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        projection,
-                        selection,
-                        selectionArgs,
-                        null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                            if (dataIdx >= 0) songPath = cursor.getString(dataIdx)
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-
-            // 3. Fallback query by title and artist
-            if (songPath == null && title.isNotBlank() && artist.isNotBlank()) {
-                try {
-                    val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA)
-                    val selection = "${MediaStore.Audio.Media.TITLE} = ? AND ${MediaStore.Audio.Media.ARTIST} = ?"
-                    val selectionArgs = arrayOf(title, artist)
-                    context.contentResolver.query(
-                        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        projection,
-                        selection,
-                        selectionArgs,
-                        null
-                    )?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val dataIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                            if (dataIdx >= 0) songPath = cursor.getString(dataIdx)
-                        }
-                    }
-                } catch (_: Exception) {}
-            }
-
             if (songPath != null) {
                 val songFile = File(songPath)
                 val directory = songFile.parentFile
@@ -4894,9 +4800,9 @@ class MusicRepository(context: Context) {
                     // Check for custom tagged LRC file name
                     val appSettings = AppSettings.getInstance(context)
                     val customLrcName = songId?.let { appSettings.getSongCustomLrcFile(it) }
-                    if (customLrcName != null) {
+                    if (customLrcName != null && File(customLrcName).name == customLrcName) {
                         val lyricFile = File(directory, customLrcName)
-                        if (lyricFile.exists() && lyricFile.canRead()) {
+                        if (lyricFile.isFile && lyricFile.canonicalFile == lyricFile && lyricFile.canRead()) {
                             val ext = lyricFile.extension.lowercase()
                             val content = lyricFile.readText()
                             val parsed = parseLocalLyricsFile(content, ext)
@@ -4907,34 +4813,13 @@ class MusicRepository(context: Context) {
                     val extensions = listOf("lrc", "elrc", "ttml", "srt", "xml", "txt")
                     for (ext in extensions) {
                         val lyricFile = File(directory, "$songNameWithoutExt.$ext")
-                        if (lyricFile.exists() && lyricFile.canRead()) {
+                        if (lyricFile.isFile && lyricFile.canonicalFile == lyricFile && lyricFile.canRead()) {
                             val content = lyricFile.readText()
                             val parsed = parseLocalLyricsFile(content, ext)
                             if (parsed != null) return parsed
                         }
                     }
                     
-                    // Also try with artist - title pattern and clean variations
-                    val cleanArtist = artist.replace(Regex("[^a-zA-Z0-9]"), "_")
-                    val cleanTitle = title.replace(Regex("[^a-zA-Z0-9]"), "_")
-                    val candidates = listOf(
-                        "${cleanArtist}_${cleanTitle}",
-                        "$artist - $title",
-                        "$cleanArtist - $cleanTitle",
-                        title,
-                        cleanTitle
-                    )
-                    for (candidate in candidates) {
-                        if (candidate.isBlank()) continue
-                        for (ext in extensions) {
-                            val lyricFile = File(directory, "$candidate.$ext")
-                            if (lyricFile.exists() && lyricFile.canRead()) {
-                                val content = lyricFile.readText()
-                                val parsed = parseLocalLyricsFile(content, ext)
-                                if (parsed != null) return parsed
-                            }
-                        }
-                    }
                 }
             }
         } catch (e: Exception) {
@@ -5834,16 +5719,9 @@ class MusicRepository(context: Context) {
     /**
      * Deletes a song from local database and invalidates local caches.
      */
-    suspend fun deleteSong(song: Song) {
-        withContext(Dispatchers.IO) {
-            try {
-                check(roomDb.retireDeletedAsset(appSettings, song.id, song.uri.toString()))
-                clearInMemoryCaches()
-                Log.d(TAG, "Successfully deleted song ${song.title} from database")
-            } catch (e: Exception) {
-                Log.e(TAG, "Error deleting song ${song.title} from database", e)
-            }
-        }
+    suspend fun deleteSong(song: Song, version: Long) = withContext(Dispatchers.IO) {
+        check(roomDb.retireDeletedAsset(appSettings, song.id, song.uri.toString(), version))
+        clearInMemoryCaches()
     }
 
     /**
@@ -6180,10 +6058,11 @@ class MusicRepository(context: Context) {
                 batch.forEach { song ->
                     try {
                         val songId = song.id
-                        val row = song.uri.lastPathSegment?.toIntOrNull()
-                        val genre = if (song.uri.authority == MediaStore.AUTHORITY && row != null) {
-                            getGenreForSong(context, song.uri, row)
-                        } else getGenreFromMediaMetadataRetriever(song.uri)
+                        val target = CurrentAsset(context).resolve(songId) ?: return@forEach
+                        val row = target.uri.lastPathSegment?.toIntOrNull()
+                        val genre = if (target.uri.authority == MediaStore.AUTHORITY && row != null) {
+                            getGenreForSong(context, target.uri, row)
+                        } else getGenreFromMediaMetadataRetriever(target.uri)
 
                         val cacheKey = "genre_$songId"
                         val existingCachedGenre = try {

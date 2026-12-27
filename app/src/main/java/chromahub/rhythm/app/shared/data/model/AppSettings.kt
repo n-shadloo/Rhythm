@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.data.model
 
+import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
 import android.content.Context
 import android.content.SharedPreferences
 import android.net.Uri
@@ -3655,65 +3656,47 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     }
     
     // Queue Persistence Methods
+    internal val queueEpoch: Long get() = prefs.getLong("queue_epoch", 0)
+
+    @Synchronized
     fun setQueuePersistenceEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_QUEUE_PERSISTENCE_ENABLED, enabled) }
+        if (_queuePersistenceEnabled.value == enabled) return
+        prefs.edit(commit = true) {
+            putBoolean(KEY_QUEUE_PERSISTENCE_ENABLED, enabled)
+            if (!enabled) {
+                putLong("queue_epoch", queueEpoch + 1)
+                remove(KEY_SAVED_QUEUE)
+                remove(KEY_SAVED_QUEUE_INDEX)
+                remove(KEY_SAVED_PLAYBACK_POSITION)
+                remove(KEY_SAVED_ORIGINAL_QUEUE)
+                remove(KEY_SAVED_ORIGINAL_QUEUE_SOURCE)
+            }
+        }
         _queuePersistenceEnabled.value = enabled
-        
-        // Clear saved queue if persistence is disabled
-        if (!enabled) {
-            clearSavedQueue()
+        if (!enabled) updateQueueFlows(null)
+    }
+
+    @Synchronized
+    internal fun publishQueue(epoch: Long, queue: SavedQueue?) {
+        if (!_queuePersistenceEnabled.value || queueEpoch != epoch) return
+        prefs.edit {
+            putString(KEY_SAVED_QUEUE, queue?.let { Gson().toJson(it.slots.map { slot -> slot.id }) })
+            putInt(KEY_SAVED_QUEUE_INDEX, queue?.index ?: -1)
+            putLong(KEY_SAVED_PLAYBACK_POSITION, queue?.position ?: 0)
+            putString(KEY_SAVED_ORIGINAL_QUEUE, queue?.let { Gson().toJson(it.originalIds()) })
+            putString(KEY_SAVED_ORIGINAL_QUEUE_SOURCE, queue?.source)
         }
-    }
-    
-    fun setSavedQueue(songIds: List<String>) {
-        val json = Gson().toJson(songIds)
-        prefs.edit { putString(KEY_SAVED_QUEUE, json) }
-        _savedQueue.value = songIds
-    }
-    
-    fun setSavedQueueIndex(index: Int) {
-        prefs.edit { putInt(KEY_SAVED_QUEUE_INDEX, index) }
-        _savedQueueIndex.value = index
-    }
-    
-    fun setSavedPlaybackPosition(position: Long) {
-        prefs.edit { putLong(KEY_SAVED_PLAYBACK_POSITION, position) }
-        _savedPlaybackPosition.value = position
+        updateQueueFlows(queue)
     }
 
-    fun setSavedOriginalQueue(songIds: List<String>) {
-        val json = Gson().toJson(songIds)
-        prefs.edit { putString(KEY_SAVED_ORIGINAL_QUEUE, json) }
-        _savedOriginalQueue.value = songIds
+    private fun updateQueueFlows(queue: SavedQueue?) {
+        _savedQueue.value = queue?.slots?.map { it.id }.orEmpty()
+        _savedQueueIndex.value = queue?.index ?: -1
+        _savedPlaybackPosition.value = queue?.position ?: 0
+        _savedOriginalQueue.value = queue?.originalIds().orEmpty()
+        _savedOriginalQueueSource.value = queue?.source
     }
 
-    fun setSavedOriginalQueueSource(sourceName: String?) {
-        if (sourceName == null) {
-            prefs.edit { remove(KEY_SAVED_ORIGINAL_QUEUE_SOURCE) }
-        } else {
-            prefs.edit { putString(KEY_SAVED_ORIGINAL_QUEUE_SOURCE, sourceName) }
-        }
-        _savedOriginalQueueSource.value = sourceName
-    }
-
-    fun clearSavedOriginalQueue() {
-        prefs.edit { remove(KEY_SAVED_ORIGINAL_QUEUE) }
-        prefs.edit { remove(KEY_SAVED_ORIGINAL_QUEUE_SOURCE) }
-        _savedOriginalQueue.value = emptyList()
-        _savedOriginalQueueSource.value = null
-    }
-    
-    fun clearSavedQueue() {
-        prefs.edit { remove(KEY_SAVED_QUEUE) }
-        prefs.edit { remove(KEY_SAVED_QUEUE_INDEX) }
-        prefs.edit { remove(KEY_SAVED_PLAYBACK_POSITION) }
-        clearSavedOriginalQueue()
-        _savedQueue.value = emptyList()
-        _savedQueueIndex.value = -1
-        _savedPlaybackPosition.value = 0L
-    }
-
-    // Context queue settings
     fun setContextQueuePreference(pref: String) {
         prefs.edit { putString(KEY_CONTEXT_QUEUE_PREFERENCE, pref) }
         _contextQueuePreference.value = pref
@@ -6070,7 +6053,7 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         prefs.edit { putString(KEY_LRC_RENAME_BEHAVIOR, value) }
     }
 
-    fun exportLyricsPreferencesToCsv(context: Context, uri: Uri): Boolean {
+    suspend fun exportLyricsPreferencesToCsv(context: Context, uri: Uri): Boolean {
         return try {
             val contentResolver = context.contentResolver
             contentResolver.openOutputStream(uri)?.use { outputStream ->
@@ -6083,23 +6066,9 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
                 
                 val songMeta = mutableMapOf<String, Pair<String, String>>()
                 try {
-                    val projection = arrayOf(android.provider.MediaStore.Audio.Media._ID, android.provider.MediaStore.Audio.Media.TITLE, android.provider.MediaStore.Audio.Media.ARTIST)
-                    context.contentResolver.query(
-                        android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        projection,
-                        null,
-                        null,
-                        null
-                    )?.use { cursor ->
-                        val idCol = cursor.getColumnIndex(android.provider.MediaStore.Audio.Media._ID)
-                        val titleCol = cursor.getColumnIndex(android.provider.MediaStore.Audio.Media.TITLE)
-                        val artistCol = cursor.getColumnIndex(android.provider.MediaStore.Audio.Media.ARTIST)
-                        while (cursor.moveToNext()) {
-                            val id = cursor.getString(idCol)
-                            val title = cursor.getString(titleCol).orEmpty()
-                            val artist = cursor.getString(artistCol).orEmpty()
-                            songMeta[id] = Pair(title, artist)
-                        }
+                    val dao = chromahub.rhythm.app.features.local.data.database.RhythmDatabase.getInstance(context).songDao()
+                    dao.getSongsByIds(allSongIds.toList()).forEach { song ->
+                        songMeta[song.id] = song.title to song.artist
                     }
                 } catch (e: Exception) {
                     Log.e("AppSettings", "Error querying song metadata for CSV export", e)

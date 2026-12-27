@@ -117,7 +117,8 @@ class RhythmDatabaseMigrationAndroidTest {
     @Test fun directAndChainedRecordingUpgradesRetainEvidenceAndSearch() {
         val routes = with(RhythmDatabase) {
             listOf(listOf(MIGRATION_9_12), listOf(MIGRATION_10_12), listOf(MIGRATION_11_12),
-                listOf(MIGRATION_9_11, MIGRATION_11_12), listOf(MIGRATION_10_11, MIGRATION_11_12))
+                listOf(MIGRATION_9_11, MIGRATION_11_12), listOf(MIGRATION_10_11, MIGRATION_11_12), emptyList())
+                .map { it + MIGRATION_12_13 }
         }
         for ((index, route) in routes.withIndex()) {
             val start = route.first().startVersion
@@ -131,7 +132,7 @@ class RhythmDatabaseMigrationAndroidTest {
                 if (start == 9) db.execSQL("INSERT INTO playlist_songs VALUES ('orphan','8',1)")
                 else db.execSQL("INSERT INTO song_engagements VALUES ('7',4,5,6,7)")
             }
-            helper.runMigrationsAndValidate(name, 12, true, *route.toTypedArray()).use { db ->
+            helper.runMigrationsAndValidate(name, 13, true, *route.toTypedArray()).use { db ->
                 RhythmDatabase.seedLegacyRecordings(db)
                 db.query("SELECT * FROM personal_recordings").use {
                     assertEquals(1, it.count)
@@ -145,6 +146,9 @@ class RhythmDatabaseMigrationAndroidTest {
                 val counts = RoomEvidence.inspect(db) { _, _ -> }.counts
                 assertEquals(2L, counts["songs"])
                 assertEquals(0L, counts["personal_bindings"])
+                assertEquals(0L, counts["personal_favorites"])
+                assertEquals(0L, counts["personal_links"])
+                assertEquals(0L, counts["personal_checkpoint"])
                 assertEquals(1L, counts[if (start == 9) "personal_evidence" else "song_engagements"])
                 db.query("SELECT orderIndex FROM playlist_songs WHERE songId='7'").use {
                     check(it.moveToFirst())

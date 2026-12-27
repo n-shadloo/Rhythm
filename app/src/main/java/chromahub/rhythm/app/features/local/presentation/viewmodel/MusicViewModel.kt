@@ -5,6 +5,17 @@
 
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
+import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
+import chromahub.rhythm.app.infrastructure.service.player.shuffleIndices
+import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
+import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
+import chromahub.rhythm.app.infrastructure.service.player.SOURCE
+import chromahub.rhythm.app.infrastructure.service.player.ORIGINAL_INDEX
+import chromahub.rhythm.app.infrastructure.service.player.occurrence
+import chromahub.rhythm.app.infrastructure.service.player.queueItem
+import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
+import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.app.Activity
 import android.app.Application
 import android.content.BroadcastReceiver
@@ -25,7 +36,6 @@ import chromahub.rhythm.app.infrastructure.service.player.MissingLocalMediaClass
 import chromahub.rhythm.app.shared.data.model.AutoEQDatabase
 import chromahub.rhythm.app.shared.data.model.AutoEQProfile
 import chromahub.rhythm.app.util.AutoEQManager
-import android.util.LruCache
 import androidx.core.net.toUri
 import coil.Coil
 import coil.request.ImageRequest
@@ -33,7 +43,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
@@ -123,7 +132,6 @@ import chromahub.rhythm.app.util.PendingWriteRequest
 import chromahub.rhythm.app.util.PendingBatchWriteRequest
 import chromahub.rhythm.app.util.PendingLyricsWriteRequest
 import chromahub.rhythm.app.util.PendingDeleteRequest
-import chromahub.rhythm.app.util.QueueUtils
 import chromahub.rhythm.app.util.GenreUtils
 import chromahub.rhythm.app.util.NaturalSortComparator
 import chromahub.rhythm.app.util.LyricLine
@@ -149,13 +157,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     companion object {
         private const val TAG = "MusicViewModel"
-        /**
-         * Threshold above which we skip per-item moveMediaItem calls and use
-         * a single setMediaItems call instead. moveMediaItem triggers an IPC
-         * round-trip for each call, which freezes the UI on large queues.
-         */
-        private const val BULK_REPLACE_THRESHOLD = 80
-
         // SharedPreferences keys
         private const val PREF_GAPLESS_PLAYBACK = "gapless_playback"
         private const val PREF_CROSSFADE = "crossfade"
@@ -186,6 +187,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val repository = MusicRepository(application)
+    private val savedLibrary by lazy { SavedLibrary(getApplication()) }
     private val notificationManagerHelper = LibraryNotificationManager(application)
     private val metadataManagerHelper = LibraryMetadataManager(
         context = application,
@@ -205,22 +207,26 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         },
         pausePlaybackForWrite = { songId ->
             val controller = mediaController
-            val isCurrent = _currentSong.value?.id == songId || controller?.currentMediaItem?.mediaId == songId
-            if (isCurrent && controller != null) {
+            val token = controller?.currentMediaItem?.occurrence
+            if (token != null && controller.currentMediaItem?.mediaId == songId) {
                 val wasPlaying = controller.isPlaying
                 val pos = controller.currentPosition
                 if (wasPlaying) {
                     controller.pause()
                 }
-                Pair(pos, wasPlaying)
+                Triple(token, pos, wasPlaying)
             } else {
                 null
             }
         },
         resumePlaybackAfterWrite = { songId, playbackState ->
-            if (playbackState != null) {
-                val (seekPos, shouldPlay) = playbackState
-                refreshPlayingMediaItem(seekPos, shouldPlay)
+            val controller = mediaController
+            if (playbackState != null && controller != null) {
+                val (token, seekPos, shouldPlay) = playbackState
+                if (controller.currentMediaItem?.mediaId == songId && controller.currentMediaItem?.occurrence == token &&
+                    controller.currentPosition == seekPos && !controller.playWhenReady) {
+                    refreshPlayingMediaItem(seekPos, shouldPlay)
+                }
             }
         }
     )
@@ -248,7 +254,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val autoEQLoading: StateFlow<Boolean> = _autoEQLoading.asStateFlow()
     
     // Queue state manager
-    private val queueStateHolder = QueueStateHolder(appSettings)
+    private val queueStateHolder = QueueStateHolder()
     
     // Playback command serializer for deterministic queue operations
     private val commandSerializer = PlaybackCommandSerializer()
@@ -350,7 +356,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var lastBroadcastLyricLine: String? = null
     private var lastAppliedBluetoothLyricSongId: String? = null
     private var lastAppliedBluetoothLyricLine: String? = null
-    private var pendingQueueRestore: Pair<List<String>, Int>? = null
+    private var lastOccurrence: String? = null
     @Volatile
     private var isRestoringQueue: Boolean = false
     @Volatile
@@ -475,95 +481,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private fun refreshFavoriteSongs() {
         viewModelScope.launch {
             try {
-                // Add a small delay to ensure AppSettings StateFlow has updated
-                delay(50)
-                
-                val favoriteSongsJson = appSettings.favoriteSongs.value
-                if (favoriteSongsJson != null) {
-                    val type = object : TypeToken<Set<String>>() {}.type
-                    val newFavorites = GsonUtils.gson.fromJson<Set<String>>(favoriteSongsJson, type)
-                    _favoriteSongs.value = newFavorites
-                    Log.d(TAG, "Refreshed favorite songs: ${newFavorites.size} favorites")
-                    
-                    // Update current song favorite status if needed
-                    currentSong.value?.let { song ->
-                        val newIsFavorite = newFavorites.contains(song.id)
-                        if (_isFavorite.value != newIsFavorite) {
-                            _isFavorite.value = newIsFavorite
-                            Log.d(TAG, "Updated current song favorite status to: $newIsFavorite")
-                        }
-                    }
-                    
-                    // Sync the Liked playlist with the favorite IDs
-                    // This is needed because the service can't add songs to the playlist (only has IDs, not Song objects)
-                    syncLikedPlaylistWithFavorites(newFavorites)
-                } else {
-                    _favoriteSongs.value = emptySet()
-                    _isFavorite.value = false
-                    syncLikedPlaylistWithFavorites(emptySet())
-                }
+                syncLikedPlaylistWithFavorites(savedLibrary.favorites())
             } catch (e: Exception) {
-                Log.e(TAG, "Failed to refresh favorite songs", e)
+                Log.e(TAG, "Unable to load saved favorites", e)
             }
         }
     }
-    
-    // Sync the Liked playlist with the current favorite song IDs
+
     private suspend fun syncLikedPlaylistWithFavorites(favoriteIds: Set<String>) {
-        try {
-            if (!isPlaylistsLoaded) {
-                Log.w(TAG, "Skipping syncLikedPlaylistWithFavorites — playlists have not finished loading")
-                return
+        val songs = repository.getSongsByIds(favoriteIds.toList())
+        withContext(Dispatchers.Main) {
+            if (appSettings.favoriteSongs.value != GsonUtils.gson.toJson(favoriteIds)) return@withContext
+            _favoriteSongs.value = favoriteIds
+            _isFavorite.value = _currentSong.value?.id in favoriteIds
+            _playlists.update { lists ->
+                lists.map { if (it.id == "1") it.copy(songs = songs) else it }
             }
-
-            // Sync direction is favorites -> playlist only. Songs that were unliked (disliked)
-            // must never be re-added to favorites just because they are still listed in the
-            // Liked playlist — that would make the like reappear right after disliking.
-            val finalFavoriteIds = favoriteIds
-
-            // Update the Liked playlist directory without losing existing custom song order
-            _playlists.update { currentPlaylists ->
-                currentPlaylists.map { playlist ->
-                    if (playlist.id == "1") {
-                        // 1. Keep existing songs that are still favorites (preserves custom order)
-                        val existingSongsToKeep = playlist.songs.filter { it.id in favoriteIds }
-                        
-                        // 2. Find any new favorites that are NOT in the playlist yet
-                        val existingIds = existingSongsToKeep.map { it.id }.toSet()
-                        val newFavoriteIds = finalFavoriteIds.filter { !existingIds.contains(it) }
-                        
-                        // 3. Find the Song objects for these new favorites from _songs list OR room DB
-                        val allSongsMap = _songs.value.associateBy { it.id }
-                        val newSongs = newFavoriteIds.mapNotNull { favoriteId ->
-                            allSongsMap[favoriteId] ?: run {
-                                repository.songDao.getSongById(favoriteId)?.toSong()
-                            }
-                        }
-                        
-                        // 4. Append them
-                        val finalSongsList = existingSongsToKeep + newSongs
-                        
-                        Log.d(TAG, "Syncing Liked playlist: kept ${existingSongsToKeep.size}, added ${newSongs.size} new songs")
-                        
-                        playlist.copy(
-                            songs = finalSongsList,
-                            dateModified = System.currentTimeMillis()
-                        )
-                    } else {
-                        playlist
-                    }
-                }
-            }
-            
-            // Save updated playlists to persistent storage immediately
-            savePlaylists(immediate = true)
-            
-            Log.d(TAG, "Liked playlist synced successfully")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to sync Liked playlist with favorites", e)
         }
     }
-    
+
+    private fun changeFavorites(songs: List<Song>, change: (MutableSet<String>) -> Unit) {
+        viewModelScope.launch {
+            try {
+                syncLikedPlaylistWithFavorites(savedLibrary.favorites(songs, change))
+                notifyMediaServiceFavoriteChange()
+            } catch (e: Exception) {
+                Log.e(TAG, "Favorite update failed", e)
+                refreshFavoriteSongs()
+            }
+        }
+    }
+
     // Helper to refresh playlists from Room database
     private suspend fun refreshPlaylistsFromSettings() {
         try {
@@ -578,8 +526,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _songs = MutableStateFlow<List<Song>>(emptyList())
     val songs: StateFlow<List<Song>> = _songs.asStateFlow()
     
-    // LRU cache for file paths to avoid repeated ContentResolver queries
-    private val pathCache = LruCache<String, String>(1000)
     
     // Filter cache to optimize repeated filtering operations
     private val filterCache = mutableMapOf<String, Boolean>()
@@ -709,7 +655,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     shouldInclude = false
                 } else if (normBlacklistedFolders.isNotEmpty()) {
                     // Check if song is in a blacklisted folder
-                    val songPath = song.path ?: if (song.uri.scheme == "file") song.uri.path else getPathFromUriCached(song.uri)
+                    val songPath = song.path
                     shouldInclude = songPath == null || !isNormalizedPathInFolders(normalizeStoragePath(songPath), normBlacklistedFolders)
                 } else {
                     shouldInclude = true
@@ -722,7 +668,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     shouldInclude = true
                 } else if (normWhitelistedFolders.isNotEmpty()) {
                     // Check if song is in a whitelisted folder
-                    val songPath = song.path ?: if (song.uri.scheme == "file") song.uri.path else getPathFromUriCached(song.uri)
+                    val songPath = song.path
                     if (songPath == null) {
                         Log.w(TAG, "Whitelist: could not resolve path for song '${song.title}' (${song.uri}), excluding it")
                     }
@@ -1144,7 +1090,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val contextualQueue = createContextualQueue(song)
                 if (contextualQueue.size > 1) {
                     playQueue(
-                        contextualQueue,
+                        contextualQueue, contextual = true,
                         enableShuffle = keepShuffle,
                         startIndex = 0,
                         pinStartIndex = keepShuffle
@@ -1207,7 +1153,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         applyListQueueAction(
             songs = request.songs,
             startIndex = request.startIndex,
-            action = action
+            action = action,
+            sourceLabel = request.sourceLabel
         )
     }
 
@@ -1590,9 +1537,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // Step 6: Wait for filteredSongs to be ready and populate playlists
         populateDefaultPlaylistsSafely()
 
-        // Step 7: Initialize queue state
-        initializeQueueState()
-
         // Step 8: Mark as initialized BEFORE starting background tasks
         // This allows UI to render immediately
         _isInitialized.value = true
@@ -1737,155 +1681,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
-    private fun initializeQueueState() {
-        try {
-            if (_currentQueue.value.songs.isEmpty()) {
-                val savedIds = appSettings.savedQueue.value
-                val savedIndex = appSettings.savedQueueIndex.value
-                if (savedIds.isNotEmpty() && savedIndex >= 0 && appSettings.queuePersistenceEnabled.value) {
-                    viewModelScope.launch {
-                        try {
-                            val restoredSongs = repository.getSongsByIds(savedIds)
-                            if (restoredSongs.isNotEmpty() && _currentQueue.value.songs.isEmpty()) {
-                                val validIndex = savedIndex.coerceIn(0, restoredSongs.size - 1)
-                                _currentQueue.value = Queue(restoredSongs, validIndex)
-                                val currentSong = restoredSongs.getOrNull(validIndex)
-                                _currentSong.value = currentSong
-                                _isFavorite.value = currentSong?.let { song -> _favoriteSongs.value.contains(song.id) } ?: false
-                                Log.d(TAG, "Early pre-populated queue with ${restoredSongs.size} songs at index $validIndex")
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Error pre-populating queue from DB", e)
-                        }
-                    }
-                } else {
-                    _currentQueue.value = Queue(emptyList(), -1)
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error initializing queue state", e)
-            _currentQueue.value = Queue(emptyList(), -1)
-        }
-    }
-    
-    /**
-     * Restore the saved queue from persistence
-     */
-    private fun restoreSavedQueue(songIds: List<String>, savedIndex: Int) {
-        viewModelScope.launch {
-            try {
-                // Fetch saved queue songs directly by IDs without waiting for full library scan
-                var restoredSongs = repository.getSongsByIds(songIds)
-                if (restoredSongs.isEmpty() && !_isInitialized.value) {
-                    _isInitialized.first { it }
-                    val allSongs = _songs.value
-                    val songsById = allSongs.associateBy { it.id }
-                    restoredSongs = songIds.mapNotNull { songId -> songsById[songId] }
-                }
-                val songsById = (_songs.value + restoredSongs).associateBy { it.id }
-                
-                // Remove songs that no longer exist from the queue
-                if (restoredSongs.size != songIds.size) {
-                    val missingCount = songIds.size - restoredSongs.size
-                    Log.w(TAG, "Queue restoration: $missingCount song(s) no longer available and were removed from queue")
-                }
-
-                // Rehydrate original queue in queueStateHolder if saved and not already set
-                val savedOriginalIds = appSettings.savedOriginalQueue.value
-                if (savedOriginalIds.isNotEmpty() && !queueStateHolder.hasOriginalQueue()) {
-                    val restoredOriginalSongs = repository.getSongsByIds(savedOriginalIds).ifEmpty {
-                        savedOriginalIds.mapNotNull { origId -> songsById[origId] }
-                    }
-                    if (restoredOriginalSongs.isNotEmpty()) {
-                        queueStateHolder.restoreOriginalQueueState(
-                            restoredOriginalSongs,
-                            appSettings.savedOriginalQueueSource.value
-                        )
-                        Log.d(TAG, "Rehydrated original queue state with ${restoredOriginalSongs.size} songs")
-                    }
-                }
-                
-                if (restoredSongs.isNotEmpty()) {
-                    // Validate the saved index
-                    val validIndex = savedIndex.coerceIn(0, restoredSongs.size - 1)
-                    val savedPosition = appSettings.savedPlaybackPosition.value
-                    val restoredSongIds = restoredSongs.map { it.id }
-                    
-                    Log.d(TAG, "Successfully restored queue with ${restoredSongs.size} songs at index $validIndex, position: ${savedPosition}ms")
-                    
-                    // Restore the queue to MediaController
-                    withContext(Dispatchers.Main) {
-                        mediaController?.let { controller ->
-                            pendingQueueRestore = null
-                            isRestoringQueue = true
-                            try {
-                                _currentQueue.value = Queue(restoredSongs, validIndex)
-                                val currentSong = restoredSongs.getOrNull(validIndex)
-                                _currentSong.value = currentSong
-                                _isFavorite.value = currentSong?.let { song -> 
-                                    _favoriteSongs.value.contains(song.id) 
-                                } ?: false
-
-                                val useExoPlayerShuffle = appSettings.shuffleUsesExoplayer.value
-                                val targetControllerShuffle = useExoPlayerShuffle && appSettings.savedShuffleState.value
-                                if (controller.shuffleModeEnabled != targetControllerShuffle) {
-                                    controller.shuffleModeEnabled = targetControllerShuffle
-                                }
-
-                                val mediaItems = restoredSongs.map { song -> song.toMediaItem() }
-                                controller.setMediaItems(mediaItems, validIndex, savedPosition)
-                                controller.prepare()
-                                
-                                val playbackDuration = resolvePlaybackDuration(controller)
-                                if (playbackDuration > 0) {
-                                    _progress.value = (savedPosition.toFloat() / playbackDuration.toFloat()).coerceIn(0f, 1f)
-                                }
-                                
-                                Log.d(TAG, "Queue restored successfully, ready to continue playback from ${savedPosition}ms")
-                            } finally {
-                                isRestoringQueue = false
-                                isPendingQueueRestoreInFlight = false
-                            }
-
-                            _currentSong.value?.let { song ->
-                                fetchLyricsForCurrentSong(forceRefresh = true)
-                                extractColorsFromAlbumArt(song)
-                            }
-                            maybeAutoPlayOnLaunch(source = "restoreSavedQueue")
-                        } ?: run {
-                            Log.w(TAG, "MediaController not available yet, queue will be restored when controller is ready")
-                            // Store for later restoration when controller becomes available.
-                            // Keep UI state populated so the player screen does not fall back to empty content.
-                            pendingQueueRestore = restoredSongIds to validIndex
-                            _currentQueue.value = Queue(restoredSongs, validIndex)
-                            _currentSong.value = restoredSongs.getOrNull(validIndex)
-                            _isFavorite.value = _currentSong.value?.let { song ->
-                                _favoriteSongs.value.contains(song.id)
-                            } ?: false
-
-                            _currentSong.value?.let { song ->
-                                fetchLyricsForCurrentSong(forceRefresh = true)
-                                extractColorsFromAlbumArt(song)
-                            }
-                        }
-                    }
-                } else {
-                    Log.w(TAG, "No valid songs found in saved queue, starting with empty queue")
-                    pendingQueueRestore = null
-                    markStartupAutoPlayHandled()
-                    _currentQueue.value = Queue(emptyList(), -1)
-                    appSettings.clearSavedQueue()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error restoring saved queue", e)
-                markStartupAutoPlayHandled()
-                _currentQueue.value = Queue(emptyList(), -1)
-            } finally {
-                isPendingQueueRestoreInFlight = false
-            }
-        }
-    }
-
     private var hasHandledStartupAutoPlay = false
 
     @Volatile
@@ -1940,80 +1735,37 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Called from connectToMediaService() after controller is initialized
      */
     private fun restoreQueueAfterControllerReady() {
-        try {
-            // Check if queue persistence is enabled
-            if (!appSettings.queuePersistenceEnabled.value) {
-                Log.d(TAG, "Queue persistence is disabled, skipping restoration")
-                markStartupAutoPlayHandled()
-                return
+        val controller = mediaController ?: return
+        val live = controller.mediaItemCount > 0
+        if (live) {
+            lastOccurrence = controller.currentMediaItem?.occurrence
+            if (controller.isPlaying && currentPlaybackSongId == null) {
+                currentPlaybackSongId = controller.currentMediaItem?.mediaId
+                resumePlaybackTracking()
             }
-            
-            // Prefer a pending restore that was deferred because the controller was not ready yet.
-            val pendingRestore = pendingQueueRestore
-            val savedQueueIds = pendingRestore?.first ?: appSettings.savedQueue.value
-            val savedIndex = pendingRestore?.second ?: appSettings.savedQueueIndex.value
-            val controllerItemCount = mediaController?.mediaItemCount ?: 0
-            val hasActiveQueue = _currentQueue.value.songs.isNotEmpty() && _currentQueue.value.currentIndex >= 0
-
-            if (pendingRestore == null && controllerItemCount > 0) {
-                Log.d(TAG, "Active queue already present in controller, skipping persisted queue restore")
-                if (!hasActiveQueue) {
-                    syncQueueWithMediaController()
-                }
-                maybeAutoPlayOnLaunch(source = "controllerAlreadyLoaded")
-                return
-            }
-            
-            if (savedQueueIds.isNotEmpty() && savedIndex >= 0) {
-                Log.d(TAG, "Restoring saved queue after controller ready: ${savedQueueIds.size} songs, index: $savedIndex")
-                pendingQueueRestore = null
-                isPendingQueueRestoreInFlight = true
-                restoreSavedQueue(savedQueueIds, savedIndex)
-            } else {
-                Log.d(TAG, "No saved queue to restore")
-                pendingQueueRestore = null
-                markStartupAutoPlayHandled()
-            }
-        } catch (e: Exception) {
+            syncQueueWithMediaController()
+        }
+        isPendingQueueRestoreInFlight = true
+        isRestoringQueue = !live
+        val result = controller.sendCustomCommand(SessionCommand(RESTORE_QUEUE, Bundle.EMPTY), Bundle.EMPTY)
+        result.addListener({
+            if (mediaController !== controller) return@addListener
             isPendingQueueRestoreInFlight = false
-            Log.e(TAG, "Error in restoreQueueAfterControllerReady", e)
-        }
+            isRestoringQueue = false
+            val ack = runCatching { result.get() }.getOrNull() ?: return@addListener
+            if (ack.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) return@addListener
+            syncQueueWithMediaController()
+            val current = controller.currentMediaItem ?: return@addListener
+            if (current.occurrence != ack.extras.getString(OCCURRENCE)) return@addListener
+            lastOccurrence = current.occurrence
+            _isShuffleEnabled.value = controller.shuffleModeEnabled || ack.extras.getBoolean("manual")
+            _repeatMode.value = controller.repeatMode
+            updateProgress()
+            if (ack.extras.getBoolean("restored")) maybeAutoPlayOnLaunch("restored")
+            else markStartupAutoPlayHandled()
+        }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
     }
-    
-    /**
-     * Save the current queue to persistence
-     */
-    private fun saveQueueToPersistence() {
-        try {
-            // Check if queue persistence is enabled or if queue is actively being restored
-            if (!appSettings.queuePersistenceEnabled.value || isRestoringQueue) {
-                return
-            }
-            
-            val currentQueue = _currentQueue.value
-            if (currentQueue.songs.isNotEmpty()) {
-                val controller = mediaController
-                val songIds = currentQueue.songs.map { it.id }
-                val savedIndex = currentQueue.currentIndex
 
-                appSettings.setSavedQueue(songIds)
-                appSettings.setSavedQueueIndex(savedIndex)
-                
-                // Save current playback position
-                val currentPosition = controller?.currentPosition ?: 0L
-                appSettings.setSavedPlaybackPosition(currentPosition)
-                
-                Log.d(TAG, "Saved queue: ${songIds.size} songs, index: $savedIndex, position: ${currentPosition}ms")
-            } else {
-                // Clear saved queue if current queue is empty
-                appSettings.clearSavedQueue()
-                Log.d(TAG, "Cleared saved queue (current queue is empty)")
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error saving queue to persistence", e)
-        }
-    }
-    
     /**
      * Start background tasks with appropriate delays to allow UI to settle first.
      * This is called AFTER _isInitialized is set to true, so UI is already responsive.
@@ -3020,17 +2772,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun deleteSong(song: Song) {
         viewModelScope.launch {
-            // First remove the song from active playback queue
-            removeFromQueue(song)
-            
             val context = getApplication<Application>()
             try {
+                val version = CurrentAsset(context).previewVersion(song) ?: return@launch
                 val deletedStatus = withContext(Dispatchers.IO) {
+                    if (_pendingDeleteRequest.value != null) {
+                        return@withContext 0
+                    }
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         // On Android 11+, we must request delete permission via MediaStore
                         try {
                             val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(song.uri))
-                            _pendingDeleteRequest.value = PendingDeleteRequest(pendingIntent.intentSender, song)
+                            _pendingDeleteRequest.value = PendingDeleteRequest(pendingIntent.intentSender, song, version)
                             -1 // Signifies pending permission
                         } catch (e: Exception) {
                             Log.e(TAG, "Failed to create delete request for Android 11+", e)
@@ -3041,10 +2794,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         var success = false
                         try {
                             val count = context.contentResolver.delete(song.uri, null, null)
-                            success = count > 0
+                            success = count == 1
                         } catch (e: Exception) {
                             if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is android.app.RecoverableSecurityException) {
-                                _pendingDeleteRequest.value = PendingDeleteRequest(e.userAction.actionIntent.intentSender, song)
+                                _pendingDeleteRequest.value = PendingDeleteRequest(e.userAction.actionIntent.intentSender, song, version)
                                 return@withContext -1
                             }
                         }
@@ -3054,7 +2807,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 
                 if (deletedStatus == 1) {
-                    repository.deleteSong(song)
+                    repository.deleteSong(song, version)
                     refreshLibrary(showMediaScanLoader = false)
                     withContext(Dispatchers.Main) {
                         android.widget.Toast.makeText(context, context.getString(R.string.song_deleted_successfully), android.widget.Toast.LENGTH_SHORT).show()
@@ -3072,22 +2825,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Completes song deletion after user grants permission via dialog.
      */
     fun completeSongDeletion(song: Song) {
+        val pending = _pendingDeleteRequest.value ?: return
+        if (pending.song !== song || !_pendingDeleteRequest.compareAndSet(pending, null)) return
+        val version = pending.version
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
                     if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                        checkNotNull(CurrentAsset(getApplication()).preview(song, version))
                         check(getApplication<Application>().contentResolver.delete(song.uri, null, null) == 1)
+                    } else {
+                        val resolver = getApplication<Application>().contentResolver
+                        check(resolver.query(song.uri, arrayOf("_id"), null, null, null)?.use { it.count == 0 } == true)
                     }
                 }
-                repository.deleteSong(song)
+                repository.deleteSong(song, version)
                 refreshLibrary(showMediaScanLoader = false)
-                _pendingDeleteRequest.value = null
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(getApplication(), getApplication<Application>().getString(R.string.song_deleted_successfully), android.widget.Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error completing song deletion", e)
-                _pendingDeleteRequest.value = null
             }
         }
     }
@@ -3322,7 +3080,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             runBlocking(Dispatchers.IO) {
                 savePlaylistsToRoom()
             }
-            saveFavoriteSongs()
             Log.d(TAG, "Playlists and favorites explicitly saved to storage")
         } catch (e: Exception) {
             Log.e(TAG, "Error ensuring playlists are saved", e)
@@ -3340,41 +3097,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val playlistDao = repository.playlistDao
                 val defaultPlaylistsEnabled = appSettings.defaultPlaylistsEnabled.value
+                savedLibrary.favorites()
                 var dbPlaylists = playlistDao.getAllPlaylists()
-                
-                // Check for legacy playlists in SharedPreferences FIRST before inserting default playlists into an empty Room DB
-                if (dbPlaylists.isEmpty()) {
-                    val playlistsJson = appSettings.playlists.value
-                    if (!playlistsJson.isNullOrBlank()) {
-                        Log.i(TAG, "Legacy playlists found in SharedPreferences; starting migration to Room")
-                        try {
-                            val type = object : TypeToken<List<Playlist>>() {}.type
-                            val legacyPlaylists: List<Playlist> = GsonUtils.gson.fromJson(playlistsJson, type)
-                            
-                            legacyPlaylists.forEach { playlist ->
-                                val playlistEntity = PlaylistEntity(
-                                    id = playlist.id,
-                                    name = playlist.name,
-                                    dateCreated = playlist.dateCreated,
-                                    dateModified = playlist.dateModified,
-                                    artworkUri = playlist.artworkUri?.toString()
-                                )
-                                playlistDao.insertPlaylist(playlistEntity)
-                                
-                                val songEntities = playlist.songs.mapIndexed { index, song ->
-                                    PlaylistSongEntity(playlist.id, song.id, index)
-                                }
-                                playlistDao.insertPlaylistSongs(songEntities)
-                            }
-                            
-                            appSettings.setPlaylists(null)
-                            Log.i(TAG, "Successfully migrated ${legacyPlaylists.size} legacy playlists to Room database")
-                            dbPlaylists = playlistDao.getAllPlaylists()
-                        } catch (migrationError: Exception) {
-                            Log.e(TAG, "Error migrating legacy playlists to Room", migrationError)
-                        }
-                    }
-                }
 
                 // Ensure default playlists exist if enabled
                 val currentIds = dbPlaylists.map { it.id }.toSet()
@@ -3388,6 +3112,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
                 if (showLikedInPlaylists && !currentIds.contains("1")) {
                     playlistDao.insertPlaylist(PlaylistEntity("1", "Liked", System.currentTimeMillis(), System.currentTimeMillis(), null))
+                    savedLibrary.favorites()
                     needsReload = true
                 }
                 if (defaultPlaylistsEnabled) {
@@ -3664,6 +3389,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         )
                         playlistDao.insertPlaylist(entity)
                         
+                        if (playlist.id == "1") {
+                            playlistDao.updatePlaylistSongs("1", roomDb.savedStateDao().favorites().mapIndexed { i, id ->
+                                PlaylistSongEntity("1", id, i)
+                            })
+                            return@forEach
+                        }
                         playlistDao.deleteSongsFromPlaylist(playlist.id)
                         if (playlist.songs.isNotEmpty()) {
                             val songEntities = playlist.songs.mapIndexed { index, song ->
@@ -3688,16 +3419,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             } catch (e: Exception) {
                 Log.e(TAG, "Error saving playlists to Room", e)
             }
-        }
-    }
-
-    private fun saveFavoriteSongs() {
-        try {
-            val favoriteSongsJson = GsonUtils.gson.toJson(_favoriteSongs.value)
-            appSettings.setFavoriteSongs(favoriteSongsJson)
-            Log.d(TAG, "Saved ${_favoriteSongs.value.size} favorite songs")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error saving favorite songs", e)
         }
     }
 
@@ -3984,37 +3705,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             val controllerRepeatMode = controller.repeatMode
                             _repeatMode.value = controllerRepeatMode
-
-                            // Restore saved shuffle and repeat states if not currently playing and persistence is enabled
-                            if (!controller.isPlaying) {
-                                if (appSettings.shuffleModePersistence.value) {
-                                    val savedShuffle = appSettings.savedShuffleState.value
-                                    val useExoPlayerShuffle = appSettings.shuffleUsesExoplayer.value
-                                    val targetControllerShuffle = savedShuffle && useExoPlayerShuffle
-
-                                    Log.d(
-                                        TAG,
-                                        "Restoring saved shuffle state: $savedShuffle (useExoPlayerShuffle=$useExoPlayerShuffle, controllerTarget=$targetControllerShuffle)"
-                                    )
-
-                                    if (controller.shuffleModeEnabled != targetControllerShuffle) {
-                                        controller.shuffleModeEnabled = targetControllerShuffle
-                                    }
-
-                                    // In manual shuffle mode, keep UI state from persisted value while controller shuffle stays off.
-                                    _isShuffleEnabled.value = if (useExoPlayerShuffle) targetControllerShuffle else savedShuffle
-                                }
-
-                                if (appSettings.repeatModePersistence.value) {
-                                    val savedRepeat = appSettings.savedRepeatMode.value
-                                    Log.d(TAG, "Restoring saved repeat mode: $savedRepeat")
-
-                                    if (controller.repeatMode != savedRepeat) {
-                                        controller.repeatMode = savedRepeat
-                                        _repeatMode.value = savedRepeat
-                                    }
-                                }
-                            }
 
                             // Restore saved playback speed and pitch
                             val savedSpeed = appSettings.playbackSpeed.value
@@ -4315,6 +4005,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             Log.d(TAG, "Media item transition: ${mediaItem?.mediaId}, reason: $reason")
 
+            val previousOccurrence = lastOccurrence
+            lastOccurrence = mediaItem?.occurrence
             if (isRestoringQueue) {
                 Log.d(TAG, "Ignoring media item transition during queue restoration: ${mediaItem?.mediaId}")
                 return
@@ -4323,14 +4015,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (
                 reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED &&
                 mediaItem?.mediaId != null &&
-                mediaItem.mediaId == _currentSong.value?.id
+                mediaItem.mediaId == _currentSong.value?.id && mediaItem.occurrence == previousOccurrence
             ) {
-                val isRepeatOneSwap = mediaController?.repeatMode == Player.REPEAT_MODE_ONE &&
-                    (mediaController?.currentPosition ?: Long.MAX_VALUE) < 2000L
-                if (!isRepeatOneSwap) {
-                    Log.d(TAG, "Ignoring playlist change transition for same song: ${mediaItem.mediaId}")
-                    return
-                }
+                updateProgress()
+                return
             }
 
             // Restart/reset watchdog for the new song
@@ -4354,12 +4042,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 if (song != null) {
                     _currentSong.value = song
                     
-                    // Start tracking the new song
-                    startPlaybackTracking(song.id)
-                    
-                    // Update recently played
-                    updateRecentlyPlayed(song)
-
                     // Apply default playback speed if enabled for new songs
                     if (appSettings.useDefaultPlaybackSpeed.value) {
                         val defaultSpeed = appSettings.defaultPlaybackSpeed.value
@@ -4378,11 +4060,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     // otherwise) instead of a possibly-stale local list. This keeps the
                     // displayed index linear while shuffling instead of jumping around, and
                     // self-corrects the queue after restores or queue edits.
-                    val previousIndex = _currentQueue.value.currentIndex
                     syncQueueWithMediaController()
-                    if (_currentQueue.value.currentIndex != previousIndex) {
-                        saveQueueToPersistence()
-                    }
                     
                     // Fetch lyrics for the new song
                     fetchLyricsForCurrentSong()
@@ -4403,6 +4081,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
             }
+        }
+
+        override fun onEvents(player: Player, events: Player.Events) {
+            if (!player.isPlaying || isRhythmGuardTimeoutActive() || currentPlaybackSongId != null) return
+            val item = player.currentMediaItem ?: return
+            val song = resolveSongFromMediaItem(item) ?: return
+            startPlaybackTracking(song.id)
+            updateRecentlyPlayed(song)
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -4429,11 +4115,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 pausePlaybackTracking()
                 progressUpdateJob?.cancel()
 
-                // Persist pause position for resume-after-restart, but avoid wiping
-                // persisted queue state during early startup callbacks.
-                if (mediaController?.playWhenReady == false && _currentQueue.value.songs.isNotEmpty()) {
-                    saveQueueToPersistence()
-                }
             }
         }
         
@@ -4477,10 +4158,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (pendingMissingItemQueueSync && reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 pendingMissingItemQueueSync = false
                 syncQueueWithMediaController()
-                saveQueueToPersistence()
                 return
             }
-            if (appSettings.shuffleUsesExoplayer.value && mediaController?.shuffleModeEnabled == true) {
+            if (!isRestoringQueue && reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
                 syncQueueWithMediaController()
             }
         }
@@ -4695,7 +4375,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             controller.sendCustomCommand(
                 SessionCommand(MediaPlaybackService.UPDATE_CURRENT_ITEM_METADATA, Bundle.EMPTY),
-                payload.writeToBundle(Bundle())
+                payload.writeToBundle(Bundle().apply { putString(OCCURRENCE, currentItem.occurrence) })
             )
             true
         } catch (e: Exception) {
@@ -4854,13 +4534,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val id = it.mediaId
                 val queueSong = _currentQueue.value.songs.find { queueEntry -> queueEntry.id == id }
                 var song = _songs.value.find { localSong -> localSong.id == id } ?: queueSong
-                var isExternalSong = false
 
                 if (song == null) {
                     // Try to create song from mediaItem metadata (for external files)
                     song = mediaItemToTransientSong(it)
                     if (song != null) {
-                        isExternalSong = true
                         Log.d(TAG, "Created external song from mediaItem: ${song.title}")
                     }
                 }
@@ -4876,29 +4554,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     // Update favorite status
                     _isFavorite.value = _favoriteSongs.value.contains(song.id)
                     
-                    // Check if the song is in the current queue
-                    val currentQueue = _currentQueue.value
-                    val songIndexInQueue = currentQueue.songs.indexOfFirst { queueSong -> queueSong.id == song.id }
-                    
-                    if (songIndexInQueue != -1) {
-                        // Song is in queue - update position if different
-                        if (songIndexInQueue != currentQueue.currentIndex) {
-                            _currentQueue.value = currentQueue.copy(currentIndex = songIndexInQueue)
-                            Log.d(TAG, "Updated queue position to $songIndexInQueue on song restore")
-                        }
-                    } else {
-                        // Song is not in queue - this can happen when resuming from a previous session
-                        // or when playing external files.
-                        if (isExternalSong) {
-                            // For external songs, set queue to just this song
-                            _currentQueue.value = Queue(listOf(song), 0)
-                            Log.d(TAG, "Set queue for external song: ${song.title}")
-                        } else {
-                            Log.d(TAG, "Song not in queue, syncing entire queue from MediaController for: ${song.title}")
-                            syncQueueWithMediaController()
-                        }
-                    }
-                    
+                    syncQueueWithMediaController()
+
                     // Update duration and progress for the current song
                     val playbackDuration = resolvePlaybackDuration(controller)
                     _duration.value = playbackDuration
@@ -4926,55 +4583,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun Song.toMediaItem(): MediaItem {
-        val extension = this.path?.substringAfterLast('.', "")?.lowercase() ?: ""
-        val mimeType = when (extension) {
-            "opus", "opa" -> "audio/ogg"
-            "ogg", "oga" -> "audio/ogg"
-            "mkv", "mka" -> "audio/x-matroska"
-            "mp3" -> "audio/mpeg"
-            "m4a", "m4b", "mp4" -> "audio/mp4"
-            "flac" -> "audio/flac"
-            "wav" -> "audio/wav"
-            "aac", "adts" -> "audio/aac"
-            "ac3" -> "audio/ac3"
-            "eac", "eac3" -> "audio/eac3"
-            "ac4" -> "audio/ac4"
-            "mhm", "mhm1" -> "audio/mhm1"
-            "mid", "midi" -> "audio/midi"
-            "ape" -> "audio/x-ape"
-            "wv" -> "audio/x-wavpack"
-            "tta" -> "audio/x-tta"
-            "tak" -> "audio/x-tak"
-            "aiff", "aif" -> "audio/aiff"
-            "dsf", "dff", "dsd" -> "audio/dsd"
-            else -> null
-        }
-        return MediaItem.Builder()
-            .setMediaId(this.id)
-            .setUri(this.uri)
-            .apply {
-                if (mimeType != null) {
-                    setMimeType(mimeType)
-                }
-            }
-            .setMediaMetadata(
-                MediaMetadata.Builder()
-                    .setTitle(this.title)
-                    .setArtist(this.artist)
-                    .setAlbumTitle(this.album)
-                    .setDurationMs(this.duration)
-                    .setArtworkUri(this.artworkUri)
-                    .build()
-            )
-            .build()
-    }
+    private fun Song.toMediaItem(): MediaItem = queueItem(source = queueStateHolder.currentQueueSourceName.value)
 
     private fun mediaItemToTransientSong(mediaItem: MediaItem): Song? {
         val mediaId = mediaItem.mediaId
         val metadata = mediaItem.mediaMetadata
 
-        val title = metadata.title?.toString()?.takeIf { it.isNotBlank() } ?: return null
+        val title = metadata.title?.toString()?.takeIf { it.isNotBlank() } ?: mediaId
         val artist = metadata.artist?.toString().orEmpty().ifBlank { "Unknown Artist" }
         val album = metadata.albumTitle?.toString().orEmpty().ifBlank { "Unknown Album" }
 
@@ -4984,9 +4599,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             artist = artist,
             album = album,
             albumId = "",
-            duration = mediaController?.duration?.takeIf { it > 0 }
-                ?: metadata.durationMs?.takeIf { it > 0 }
-                ?: 0L,
+            duration = metadata.durationMs?.takeIf { it > 0 } ?: 0L,
             uri = mediaItem.localConfiguration?.uri ?: Uri.EMPTY,
             artworkUri = metadata.artworkUri,
             trackNumber = 0,
@@ -5024,75 +4637,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ?: mediaItemToTransientSong(mediaItem)
     }
 
-    private fun resolveQueueOccurrenceForSong(songId: String, queueIndex: Int): Int {
-        if (queueIndex < 0) return 1
-
-        val queueSongs = _currentQueue.value.songs
-        val safeIndex = queueIndex.coerceAtMost(queueSongs.lastIndex)
-        val occurrencesUpToIndex = queueSongs
-            .subList(0, safeIndex + 1)
-            .count { it.id == songId }
-
-        return occurrencesUpToIndex.coerceAtLeast(1)
-    }
-
-    private fun resolveQueueOccurrenceInList(queueSongs: List<Song>, songId: String, queueIndex: Int): Int {
-        if (queueSongs.isEmpty() || queueIndex < 0) return 1
-
-        val safeIndex = queueIndex.coerceIn(0, queueSongs.lastIndex)
-        val occurrencesUpToIndex = queueSongs
-            .subList(0, safeIndex + 1)
-            .count { it.id == songId }
-
-        return occurrencesUpToIndex.coerceAtLeast(1)
-    }
-
-    private fun findControllerIndexForSong(songId: String, occurrence: Int = 1): Int? {
-        val controller = mediaController ?: return null
-        if (controller.mediaItemCount <= 0) return null
-
-        val targetOccurrence = occurrence.coerceAtLeast(1)
-        var seen = 0
-        var firstMatch: Int? = null
-
-        for (index in 0 until controller.mediaItemCount) {
-            if (controller.getMediaItemAt(index).mediaId == songId) {
-                if (firstMatch == null) firstMatch = index
-                seen += 1
-                if (seen == targetOccurrence) {
-                    return index
-                }
-            }
-        }
-
-        return firstMatch
-    }
-
     private fun resolveControllerIndexForQueueSelection(song: Song, queueIndex: Int): Int? {
         val controller = mediaController ?: return null
-        if (controller.mediaItemCount <= 0) return null
-
-        if (!controller.shuffleModeEnabled) {
-            val occurrence = resolveQueueOccurrenceForSong(song.id, queueIndex)
-            return findControllerIndexForSong(song.id, occurrence)
-        } else {
-            val timeline = controller.currentTimeline
-            if (timeline.isEmpty) return null
-
-            var windowIndex = timeline.getFirstWindowIndex(true)
-            var count = 0
-            val visited = BooleanArray(timeline.windowCount)
-
-            while (windowIndex != C.INDEX_UNSET && windowIndex in visited.indices && !visited[windowIndex]) {
-                if (count == queueIndex) {
-                    return windowIndex
-                }
-                visited[windowIndex] = true
-                count++
-                windowIndex = timeline.getNextWindowIndex(windowIndex, Player.REPEAT_MODE_OFF, true)
-            }
-            return null
-        }
+        val index = if (controller.shuffleModeEnabled) {
+            controller.shuffleIndices()?.getOrNull(queueIndex) ?: return null
+        } else queueIndex
+        if (index !in 0 until controller.mediaItemCount) return null
+        return index.takeIf { controller.getMediaItemAt(it).mediaId == song.id }
     }
 
     /**
@@ -5114,7 +4665,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         
         mediaController?.let { controller ->
             val targetControllerIndex = resolveControllerIndexForQueueSelection(song, index)
-                ?: index.coerceIn(0, (controller.mediaItemCount - 1).coerceAtLeast(0))
+                ?: return@let
 
             controller.seekToDefaultPosition(targetControllerIndex)
             _currentQueue.value = _currentQueue.value.copy(currentIndex = index)
@@ -5132,9 +4683,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _isPlaying.value = true
             startProgressUpdates()
             
-            // Track song play for statistics
-            updateRecentlyPlayed(song)
-            updateListeningStats(song)
         }
     }
 
@@ -5153,8 +4701,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _currentLyrics.value = null
         currentFetchingSongId = null
 
-        updateRecentlyPlayed(song)
-        updateListeningStats(song)
         if (appSettings.colorSource.value == "ALBUM_ART") {
             extractColorsFromAlbumArt(song)
         }
@@ -5174,7 +4720,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     if (contextualQueue.size > 1) {
                         Log.d(TAG, "Clearing queue and creating contextual queue with ${contextualQueue.size} songs (clearQueueOnNewSong=true, autoAddToQueue=true)")
                         playQueue(
-                            contextualQueue,
+                            contextualQueue, contextual = true,
                             enableShuffle = keepShuffle,
                             startIndex = 0,
                             pinStartIndex = keepShuffle
@@ -5211,7 +4757,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             if (songIndexInQueue != -1) {
                 // Song is already in the queue, just play it
                 val targetControllerIndex = resolveControllerIndexForQueueSelection(song, songIndexInQueue)
-                    ?: songIndexInQueue.coerceIn(0, (controller.mediaItemCount - 1).coerceAtLeast(0))
+                    ?: return@let
 
                 controller.seekToDefaultPosition(targetControllerIndex)
                 _currentQueue.value = _currentQueue.value.copy(currentIndex = songIndexInQueue)
@@ -5227,7 +4773,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     if (contextualQueue.size > 1) {
                         // If we have a contextual queue, play that instead
                         Log.d(TAG, "Creating contextual queue with ${contextualQueue.size} songs (autoAddToQueue=true)")
-                        playQueue(contextualQueue)
+                        playQueue(contextualQueue, contextual = true)
                         return
                     }
                 }
@@ -5362,16 +4908,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         val finalQueue = listOf(song) + deduped
 
-        // Persist queue if user requested persistent context queues
-        if (appSettings.contextQueuePersistence.value == "PERSISTENT") {
-            try {
-                appSettings.setSavedQueue(finalQueue.map { it.id })
-                appSettings.setSavedQueueIndex(0)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to persist contextual queue: ${e.message}")
-            }
-        }
-
         Log.d(TAG, "Created contextual queue (pref=$pref, size=${finalQueue.size})")
         return finalQueue
     }
@@ -5403,7 +4939,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Replace the entire queue with this song and context
             val queueSongs = createContextualQueue(song)
             val songIndex = queueSongs.indexOfFirst { it.id == song.id }.coerceAtLeast(0)
-            playQueue(queueSongs, enableShuffle = shuffleQueue, startIndex = songIndex)
+            playQueue(queueSongs, contextual = true, enableShuffle = shuffleQueue, startIndex = songIndex)
         } else {
             // Add to the current queue without interrupting current playback
             addSongToQueue(song)
@@ -5804,7 +5340,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun playPlaylist(playlist: Playlist) {
         Log.d(TAG, "Playing playlist: ${playlist.name}")
         if (playlist.songs.isNotEmpty()) {
-            playSongs(playlist.songs)
+            playQueue(playlist.songs, enableShuffle = false, source = playlist.name)
         }
     }
 
@@ -5824,7 +5360,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 songs = songs,
                 enableShuffle = keepShuffle,
                 startIndex = startIndex,
-                pinStartIndex = keepShuffle
+                pinStartIndex = keepShuffle, source = sourceLabel
             )
             return
         }
@@ -5838,17 +5374,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        applyListQueueAction(songs = songs, startIndex = startIndex, action = queueRule)
+        applyListQueueAction(songs = songs, startIndex = startIndex, action = queueRule, sourceLabel = sourceLabel)
     }
 
-    private fun applyListQueueAction(songs: List<Song>, startIndex: Int, action: String) {
+    private fun applyListQueueAction(songs: List<Song>, startIndex: Int, action: String, sourceLabel: String?) {
         val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
         when (action) {
             "replace" -> playQueue(
                 songs = songs,
                 enableShuffle = keepShuffle,
                 startIndex = startIndex,
-                pinStartIndex = keepShuffle
+                pinStartIndex = keepShuffle, source = sourceLabel
             )
             "play_next" -> insertQueueListAndPlay(songs, startIndex, insertAfterCurrent = true)
             "add_to_end" -> insertQueueListAndPlay(songs, startIndex, insertAfterCurrent = false)
@@ -5858,7 +5394,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     songs = songs,
                     enableShuffle = keepShuffle,
                     startIndex = startIndex,
-                    pinStartIndex = keepShuffle
+                    pinStartIndex = keepShuffle, source = sourceLabel
                 )
             }
         }
@@ -5902,7 +5438,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         if (isPlayingOrActive) {
                             val activeIndex = currentControllerIndex.coerceIn(0, currentQueueSongs.lastIndex)
                             _currentQueue.value = Queue(currentQueueSongs, activeIndex)
-                            saveQueueToPersistence()
 
                             if (controller.shuffleModeEnabled) {
                                 viewModelScope.launch {
@@ -5928,18 +5463,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                                 .coerceIn(0, currentQueueSongs.lastIndex.coerceAtLeast(0))
                             val targetSong = currentQueueSongs[targetQueueIndex]
 
-                            val targetControllerIndex = if (controller.shuffleModeEnabled) {
-                                val occurrence = resolveQueueOccurrenceInList(
-                                    queueSongs = currentQueueSongs,
-                                    songId = targetSong.id,
-                                    queueIndex = targetQueueIndex
-                                )
-                                findControllerIndexForSong(targetSong.id, occurrence)
-                                    ?: currentControllerIndex.takeIf { it != C.INDEX_UNSET }
-                                    ?: 0
-                            } else {
-                                targetQueueIndex
-                            }
+                            val targetControllerIndex = (0 until controller.mediaItemCount).firstOrNull {
+                                controller.getMediaItemAt(it).occurrence == mediaItems[validStartIndex].occurrence
+                            } ?: return@let
 
                             _currentQueue.value = Queue(currentQueueSongs, targetQueueIndex)
 
@@ -5952,10 +5478,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             _isPlaying.value = true
                             _isFavorite.value = _favoriteSongs.value.contains(targetSong.id)
 
-                            updateRecentlyPlayed(targetSong)
-                            updateListeningStats(targetSong)
                             startProgressUpdates()
-                            saveQueueToPersistence()
 
                             if (controller.shuffleModeEnabled) {
                                 viewModelScope.launch {
@@ -5994,7 +5517,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playQueue(songs: List<Song>, enableShuffle: Boolean? = null, startIndex: Int = 0, pinStartIndex: Boolean = false) {
+    fun playQueue(songs: List<Song>, enableShuffle: Boolean? = null, startIndex: Int = 0,
+                  pinStartIndex: Boolean = false, source: String? = null, contextual: Boolean = false) {
         Log.d(TAG, "Playing queue with ${songs.size} songs, shuffle: $enableShuffle, startIndex: $startIndex, pinStartIndex: $pinStartIndex")
 
         if (!canStartPlayback("playQueue")) {
@@ -6024,11 +5548,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val isManualShuffle = enableShuffle == true && !useExoPlayerShuffle
                 val shouldPinStart = pinStartIndex || (enableShuffle == true && validStartIndex > 0)
 
-                val finalSongs = if (isManualShuffle) {
-                    QueueBoard.buildShuffledQueue(songs, validStartIndex, shouldPinStart).songs
-                } else {
-                    songs
+                val order = songs.indices.toMutableList()
+                if (isManualShuffle) {
+                    if (shouldPinStart) order.removeAt(validStartIndex)
+                    order.shuffle()
+                    if (shouldPinStart) order.add(0, validStartIndex)
                 }
+                val finalSongs = order.map { songs[it] }
 
                 // If manual shuffle was applied, the starting index in the final list is 0.
                 // If ExoPlayer shuffle is used without a pinned starting song, pick a random start index so ExoPlayer's shuffle order doesn't always start on song 0.
@@ -6039,17 +5565,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 // Create all media items on background thread
-                val mediaItems = finalSongs.map { it.toMediaItem() }
+                val ephemeral = contextual && appSettings.contextQueuePersistence.value != "PERSISTENT"
+                val mediaItems = RhythmDatabase.getInstance(getApplication()).resolveQueue(order.map { i ->
+                    songs[i].queueItem(source = source, original = i, ephemeral = ephemeral)
+                })
+                val start = finalSongs[finalStartIndex]
+                if (start.isCatalogItem()) {
+                    val asset = checkNotNull(CurrentAsset(getApplication()).resolve(start.id))
+                    check(asset.uri == mediaItems[finalStartIndex].localConfiguration?.uri)
+                }
                 
                 // Switch to main thread to interact with MediaController
                 withContext(Dispatchers.Main) {
                     mediaController?.let { controller ->
-                        // Stop playback first to prevent issues
-                        controller.stop()
-                        
-                        // Clear existing queue
-                        controller.clearMediaItems()
-                        
                         // Set shuffle mode BEFORE adding items if specified
                         if (enableShuffle != null) {
                             if (useExoPlayerShuffle) {
@@ -6066,7 +5594,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         
                         // Add all media items at once
-                        controller.addMediaItems(mediaItems)
+                        controller.setMediaItems(mediaItems, finalStartIndex, 0L)
+                        if (!useExoPlayerShuffle) acknowledgeShuffle(controller, isManualShuffle)
                         
                         // Prepare BEFORE setting queue state for better sync
                         controller.prepare()
@@ -6076,16 +5605,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         
                         // Set original queue state if shuffle is enabled
                         if (enableShuffle == true) {
-                            queueStateHolder.saveOriginalQueueState(songs, queueStateHolder.currentQueueSourceName.value)
+                            queueStateHolder.saveOriginalQueueState(songs, source)
                         } else {
                             queueStateHolder.clearOriginalQueue()
                         }
                         
-                        // Save queue to persistence
-                        saveQueueToPersistence()
+                        queueStateHolder.setQueueSourceName(source)
                         
                         // Start playback from the specified index
-                        controller.seekToDefaultPosition(finalStartIndex)
                         if (!canStartPlayback("playQueue.prepare")) return@withContext
                         controller.play()
                         
@@ -6093,12 +5620,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         val startingSong = finalSongs.getOrNull(finalStartIndex)
                         _currentSong.value = startingSong
                         _isPlaying.value = true
-                        
-                        // Add starting song to recently played and track play
-                        startingSong?.let { 
-                            updateRecentlyPlayed(it)
-                            updateListeningStats(it)
-                        }
                         
                         // Update favorite status
                         _isFavorite.value = startingSong?.let { song -> 
@@ -6132,10 +5653,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 
             } catch (e: Exception) {
                 Log.e(TAG, "Error playing queue", e)
-                // Reset queue state on error
-                withContext(Dispatchers.Main) {
-                    _currentQueue.value = Queue(emptyList(), -1)
-                }
+                withContext(Dispatchers.Main) { syncQueueWithMediaController() }
             }
         }
     }
@@ -6311,7 +5829,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         val newIndex = if (!controller.shuffleModeEnabled && nextIndex in currentQueue.songs.indices) {
                             nextIndex
                         } else {
-                            currentQueue.songs.indexOfFirst { it.id == nextSong.id }.takeIf { it >= 0 }
+                            controller.shuffleIndices()?.indexOf(nextIndex)?.takeIf { it >= 0 }
                                 ?: ((currentQueue.currentIndex + 1) % currentQueue.songs.size)
                         }
                         _currentQueue.value = currentQueue.copy(currentIndex = newIndex)
@@ -6319,7 +5837,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         // Reset progress to 0 for immediate UI feedback
                         _progress.value = 0f
                         _currentSong.value = nextSong
-                        updateRecentlyPlayed(nextSong)
                         _isFavorite.value = _favoriteSongs.value.contains(nextSong.id)
                         fetchLyricsForCurrentSong(forceRefresh = true)
                         
@@ -6364,14 +5881,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             val newIndex = if (!controller.shuffleModeEnabled && prevIndex in currentQueue.songs.indices) {
                                 prevIndex
                             } else {
-                                currentQueue.songs.indexOfFirst { it.id == prevSong.id }.takeIf { it >= 0 }
+                                controller.shuffleIndices()?.indexOf(prevIndex)?.takeIf { it >= 0 }
                                     ?: (if (currentQueue.currentIndex > 0) currentQueue.currentIndex - 1 else currentQueue.songs.size - 1)
                             }
                             _currentQueue.value = currentQueue.copy(currentIndex = newIndex)
 
                             _progress.value = 0f
                             _currentSong.value = prevSong
-                            updateRecentlyPlayed(prevSong)
                             _isFavorite.value = _favoriteSongs.value.contains(prevSong.id)
                             fetchLyricsForCurrentSong(forceRefresh = true)
 
@@ -6461,273 +5977,41 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun acknowledgeShuffle(controller: MediaController, enabled: Boolean, reorder: Boolean = false) {
+        val token = controller.currentMediaItem?.occurrence ?: return
+        val result = controller.sendCustomCommand(SessionCommand(QueueTimelinePolicy.MANUAL_SHUFFLE, Bundle.EMPTY), Bundle().apply {
+            putString("token", token)
+            putBoolean("enabled", enabled)
+            putBoolean("reorder", reorder)
+        })
+        result.addListener({
+            if (mediaController !== controller || controller.currentMediaItem?.occurrence != token) return@addListener
+            val ack = runCatching { result.get() }.getOrNull() ?: return@addListener
+            if (ack.resultCode != androidx.media3.session.SessionResult.RESULT_SUCCESS) return@addListener
+            _isShuffleEnabled.value = enabled
+            if (shuffleModePersistence.value) appSettings.setSavedShuffleState(enabled)
+            syncQueueWithMediaController()
+        }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
+    }
+
     fun toggleShuffle() {
         commandSerializer.executeCommand {
-            mediaController?.let { controller ->
-            // Don't allow shuffle toggle if queue is empty
-            if (_currentQueue.value.songs.isEmpty()) {
-                Log.w(TAG, "Cannot toggle shuffle - queue is empty")
-                return@executeCommand
-            }
+            val controller = mediaController ?: return@executeCommand
+            if (controller.mediaItemCount == 0) return@executeCommand
             RhythmThemeEffectTrigger.onPlaybackAction(RhythmThemeGlitchAction.SHUFFLE)
-
-            val currentSongs = _currentQueue.value.songs
-            val currentSong = _currentSong.value
-            val currentQueueSourceName = queueStateHolder.currentQueueSourceName.value
-            val useExoPlayerShuffle = shuffleUsesExoplayer.value
-            val newShuffleMode = !_isShuffleEnabled.value
-
-            Log.d(TAG, "Toggle shuffle mode to: $newShuffleMode (useExoPlayerShuffle=$useExoPlayerShuffle)")
-
-            if (newShuffleMode) {
-                // Enable Shuffle
-                if (!queueStateHolder.hasOriginalQueue()) {
-                    queueStateHolder.setOriginalQueueOrder(currentSongs)
-                    queueStateHolder.saveOriginalQueueState(currentSongs, currentQueueSourceName)
-                }
-
-                val currentMediaId = controller.currentMediaItem?.mediaId ?: currentSong?.id
-                val currentPosition = controller.currentPosition
-                val wasPlaying = controller.isPlaying
-
-                if (useExoPlayerShuffle) {
-                    controller.shuffleModeEnabled = true
-                    _isShuffleEnabled.value = true
-
-                    // Sync queue so UI reflects current player timeline after enabling shuffle.
-                    syncQueueWithMediaController()
-                    saveQueueToPersistence()
-
-                    if (wasPlaying && !controller.isPlaying) {
-                        if (!canStartPlayback("toggleShuffle.restoreExo")) return@let
-                        controller.play()
-                    }
-                } else {
-                    val currentIndex = currentMediaId
-                        ?.let { mediaId -> currentSongs.indexOfFirst { it.id == mediaId }.takeIf { it >= 0 } }
-                        ?: controller.currentMediaItemIndex.coerceIn(0, (currentSongs.size - 1).coerceAtLeast(0))
-
-                    // Run heavy shuffle work off main to keep UI and playback responsive.
-                    viewModelScope.launch {
-                        val shuffledQueue = withContext(Dispatchers.Default) {
-                            buildShuffleQueuePreservingPlayed(currentSongs, currentIndex)
-                        }
-
-                        withContext(Dispatchers.Main) {
-                            // For large queues, use bulk replace (1 IPC call) instead of
-                            // per-item moveMediaItem (n IPC calls) which freezes the UI.
-                            if (currentSongs.size > BULK_REPLACE_THRESHOLD) {
-                                replacePlayerQueue(controller, shuffledQueue, currentMediaId, currentPosition)
-                            } else {
-                                val reordered = reorderQueueInPlace(controller, shuffledQueue)
-                                if (!reordered) {
-                                    replacePlayerQueue(controller, shuffledQueue, currentMediaId, currentPosition)
-                                }
-                            }
-
-                            // Keep ExoPlayer shuffle disabled when using manual queue shuffling.
-                            controller.shuffleModeEnabled = false
-                            updateQueueState(shuffledQueue)
-                            _isShuffleEnabled.value = true
-                            saveQueueToPersistence()
-
-                            if (wasPlaying && !controller.isPlaying) {
-                                if (!canStartPlayback("toggleShuffle.restoreManual")) return@withContext
-                                controller.play()
-                            }
-                        }
-                    }
-                }
-
-                // Save shuffle state preference
-                if (shuffleModePersistence.value) {
-                    appSettings.setSavedShuffleState(true)
-                }
+            val enabled = !_isShuffleEnabled.value
+            if (enabled && !queueStateHolder.hasOriginalQueue()) {
+                queueStateHolder.saveOriginalQueueState(_currentQueue.value.songs, queueStateHolder.currentQueueSourceName.value)
+            }
+            if (if (enabled) shuffleUsesExoplayer.value else controller.shuffleModeEnabled) {
+                controller.shuffleModeEnabled = enabled
+                _isShuffleEnabled.value = enabled
+                if (shuffleModePersistence.value) appSettings.setSavedShuffleState(enabled)
+                syncQueueWithMediaController()
             } else {
-                // Disable Shuffle
-                // Save shuffle state preference
-                if (shuffleModePersistence.value) {
-                    appSettings.setSavedShuffleState(false)
-                }
-
-                if (useExoPlayerShuffle && !queueStateHolder.hasOriginalQueue()) {
-                    controller.shuffleModeEnabled = false
-                    _isShuffleEnabled.value = false
-                    syncQueueWithMediaController()
-                    saveQueueToPersistence()
-                    return@executeCommand
-                }
-
-                if (!queueStateHolder.hasOriginalQueue()) {
-                    controller.shuffleModeEnabled = false
-                    _isShuffleEnabled.value = false
-                    syncQueueWithMediaController()
-                    saveQueueToPersistence()
-                    return@executeCommand
-                }
-
-                val currentMediaId = controller.currentMediaItem?.mediaId ?: _currentSong.value?.id
-                val currentIndex = currentMediaId
-                    ?.let { mediaId -> currentSongs.indexOfFirst { it.id == mediaId }.takeIf { it >= 0 } }
-                    ?: controller.currentMediaItemIndex.coerceIn(0, (currentSongs.size - 1).coerceAtLeast(0))
-
-                val originalOrder = queueStateHolder.getFilteredOriginalQueue(currentSongs)
-                val wasPlaying = controller.isPlaying
-                val currentPosition = controller.currentPosition
-
-                // When disabling shuffle, preserve the played segment (0 until currentIndex)
-                // and the current song, and restore only the upcoming songs to their original relative order.
-                val restoredQueue = QueueUtils.restoreQueueOrderOnShuffleDisable(
-                    currentSongs = currentSongs,
-                    currentIndex = currentIndex,
-                    originalOrder = originalOrder
-                )
-
-                if (restoredQueue.size > BULK_REPLACE_THRESHOLD) {
-                    replacePlayerQueue(controller, restoredQueue, currentMediaId, currentPosition)
-                } else {
-                    val reordered = reorderQueueInPlace(controller, restoredQueue)
-                    if (!reordered) {
-                        replacePlayerQueue(controller, restoredQueue, currentMediaId, currentPosition)
-                    }
-                }
-
-                updateQueueState(restoredQueue)
-                controller.shuffleModeEnabled = false
-                _isShuffleEnabled.value = false
-
-                if (wasPlaying && !controller.isPlaying) {
-                    if (!canStartPlayback("toggleShuffle.disable")) return@let
-                    controller.play()
-                }
+                acknowledgeShuffle(controller, enabled, reorder = true)
             }
         }
-        }
-    }
-
-    /**
-     * Preserves the already-played segment and shuffles only upcoming songs.
-     * This prevents unplayed tracks from being moved behind the current index and skipped.
-     */
-    private fun buildShuffleQueuePreservingPlayed(currentSongs: List<Song>, currentIndex: Int): List<Song> {
-        if (currentSongs.size <= 1) return currentSongs.toList()
-
-        val safeIndex = currentIndex.coerceIn(0, currentSongs.lastIndex)
-        val played = if (safeIndex > 0) currentSongs.subList(0, safeIndex) else emptyList()
-        val current = currentSongs[safeIndex]
-        val upcoming = if (safeIndex + 1 < currentSongs.size) {
-            currentSongs.subList(safeIndex + 1, currentSongs.size)
-        } else {
-            emptyList()
-        }
-
-        val shuffledUpcoming = QueueUtils.buildShuffleQueue(upcoming)
-        return buildList(currentSongs.size) {
-            addAll(played)
-            add(current)
-            addAll(shuffledUpcoming)
-        }
-    }
-
-    /**
-     * Restores original queue ordering and preserves songs added while shuffle was enabled.
-     */
-    private fun buildRestoredQueueWithAdditions(originalQueue: List<Song>, currentSongs: List<Song>): List<Song> {
-        if (originalQueue.isEmpty()) return currentSongs.toList()
-
-        val remainingOriginalCounts = originalQueue.groupingBy { it.id }.eachCount().toMutableMap()
-        val additions = mutableListOf<Song>()
-
-        currentSongs.forEach { song ->
-            val remaining = remainingOriginalCounts[song.id] ?: 0
-            if (remaining > 0) {
-                remainingOriginalCounts[song.id] = remaining - 1
-            } else {
-                additions.add(song)
-            }
-        }
-
-        return originalQueue + additions
-    }
-
-    /**
-     * Replaces the player timeline with [newQueue] in a single setMediaItems call,
-     * preserving the currently playing song and its position. This is O(1) IPC calls
-     * versus O(n) for reorderQueueInPlace, making it suitable for large queue shuffles.
-     */
-    private fun replacePlayerQueue(player: androidx.media3.common.Player, newQueue: List<Song>, currentSongId: String?, currentPosition: Long) {
-        val wasPlaying = player.isPlaying
-        val targetIndex = if (currentSongId != null) {
-            newQueue.indexOfFirst { it.id == currentSongId }.takeIf { it != -1 } ?: 0
-        } else 0
-
-        val mediaItems = newQueue.map { it.toMediaItem() }
-
-        player.setMediaItems(mediaItems, targetIndex, currentPosition)
-        if (wasPlaying && !player.isPlaying) {
-            player.play()
-        }
-    }
-
-    /**
-     * Reorders the player queue in place by moving items to their desired positions.
-     * Returns true if successful, false if the reordering failed and a full replacement is needed.
-     */
-    private fun reorderQueueInPlace(player: androidx.media3.common.Player, desiredQueue: List<Song>): Boolean {
-        return try {
-            val currentIds = mutableListOf<String>()
-            for (i in 0 until player.mediaItemCount) {
-                currentIds.add(player.getMediaItemAt(i).mediaId)
-            }
-
-            val desiredIds = desiredQueue.map { it.id }
-            if (desiredIds.size != currentIds.size) {
-                Log.w(TAG, "Cannot reorder queue in place: size mismatch current=${currentIds.size}, desired=${desiredIds.size}")
-                return false
-            }
-
-            for (targetIndex in desiredIds.indices) {
-                val desiredId = desiredIds[targetIndex]
-                if (currentIds[targetIndex] == desiredId) continue
-
-                var fromIndex = -1
-                for (searchIndex in targetIndex + 1 until currentIds.size) {
-                    if (currentIds[searchIndex] == desiredId) {
-                        fromIndex = searchIndex
-                        break
-                    }
-                }
-
-                if (fromIndex == -1) {
-                    Log.w(TAG, "Cannot reorder queue in place: target mediaId '$desiredId' not found")
-                    return false
-                }
-
-                player.moveMediaItem(fromIndex, targetIndex)
-                val movedId = currentIds.removeAt(fromIndex)
-                currentIds.add(targetIndex, movedId)
-            }
-
-            true
-        } catch (e: Exception) {
-            Log.w(TAG, "Cannot reorder queue in place: player operation failed", e)
-            false
-        }
-    }
-
-    /**
-     * Updates the queue state and persists it.
-     */
-    private fun updateQueueState(newQueue: List<Song>) {
-        val currentSong = _currentSong.value
-        val currentIndex = if (currentSong != null) {
-            newQueue.indexOfFirst { it.id == currentSong.id }.coerceAtLeast(0)
-        } else {
-            0
-        }
-
-        _currentQueue.value = Queue(newQueue, currentIndex)
-        saveQueueToPersistence()
     }
 
     fun toggleRepeatMode() {
@@ -6773,74 +6057,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Toggle favorite status for a specific song
      */
     fun toggleFavorite(song: Song) {
-        val songId = song.id
-        val currentFavorites = _favoriteSongs.value.toMutableSet()
-        
-        if (currentFavorites.contains(songId)) {
-            Log.d(TAG, "Removing song from favorites: ${song.title}")
-            currentFavorites.remove(songId)
-            
-            // Update _isFavorite only if this is the current song
-            if (_currentSong.value?.id == songId) {
-                _isFavorite.value = false
-            }
-            
-            // Remove from Favorites playlist
-            _playlists.update { currentPlaylists ->
-                currentPlaylists.map { playlist ->
-                    if (playlist.id == "1") {
-                        playlist.copy(songs = playlist.songs.filter { it.id != song.id })
-                    } else {
-                        playlist
-                    }
-                }
-            }
-            savePlaylists(immediate = true)
-        } else {
-            Log.d(TAG, "Adding song to favorites: ${song.title}")
-            currentFavorites.add(songId)
-            
-            // Update _isFavorite only if this is the current song
-            if (_currentSong.value?.id == songId) {
-                _isFavorite.value = true
-            }
-            
-            // Add to Favorites playlist
-            _playlists.update { currentPlaylists ->
-                currentPlaylists.map { playlist ->
-                    if (playlist.id == "1") {
-                        playlist.copy(songs = playlist.songs + song)
-                    } else {
-                        playlist
-                    }
-                }
-            }
-            savePlaylists(immediate = true)
-        }
-        
-        _favoriteSongs.value = currentFavorites
-        saveFavoriteSongs()
-        
-        // Notify MediaPlaybackService about favorite state change
-        notifyMediaServiceFavoriteChange()
-        
-        // Update widget with new favorite state after a brief delay to ensure state is saved
-        if (_currentSong.value?.id == songId) {
-            viewModelScope.launch {
-                delay(100) // Brief delay to ensure state is saved
-                val isFavorite = currentFavorites.contains(songId)
-                WidgetUpdater.updateWidget(
-                    getApplication(),
-                    song,
-                    _isPlaying.value,
-                    mediaController?.hasPreviousMediaItem() ?: false,
-                    mediaController?.hasNextMediaItem() ?: false,
-                    isFavorite
-                )
-            }
+        changeFavorites(listOf(song)) { ids ->
+            if (!ids.add(song.id)) ids.remove(song.id)
         }
     }
-    
+
     private fun notifyMediaServiceFavoriteChange() {
         // Send broadcast to notify MediaPlaybackService about favorite state change
         val intent = Intent("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED").apply {
@@ -6860,8 +6081,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         _currentPositionMs.value = 0L
         _currentQueue.value = Queue(emptyList(), -1)
         progressUpdateJob?.cancel()
-        // Clear the persisted queue so it won't be restored on screen navigation or app restart
-        appSettings.clearSavedQueue()
         // Stop the player and clear media items AFTER clearing state
         mediaController?.let { controller ->
             controller.stop()
@@ -7201,8 +6420,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         
         var success = false
-        var targetOrderIndex = 0
-        var updatedPlaylistEntity: Playlist? = null
 
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -7212,7 +6429,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         showSnackbar("${song.title} is already in playlist '${playlist.name}'")
                         playlist
                     } else {
-                        targetOrderIndex = playlist.songs.size
                         val updatedSongs = playlist.songs + song
                         success = true
                         showSnackbar("Added ${song.title} to ${playlist.name}")
@@ -7220,7 +6436,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             songs = updatedSongs,
                             dateModified = System.currentTimeMillis()
                         )
-                        updatedPlaylistEntity = updated
                         updated
                     }
                 } else {
@@ -7230,46 +6445,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (success) {
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val playlistDao = repository.playlistDao
-                    repository.songDao.storeStreams(listOf(song))
-                    playlistDao.insertPlaylistSong(
-                        PlaylistSongEntity(
-                            playlistId = playlistId,
-                            songId = song.id,
-                            orderIndex = targetOrderIndex
-                        )
-                    )
-                    updatedPlaylistEntity?.let { p ->
-                        playlistDao.insertPlaylist(
-                            PlaylistEntity(
-                                id = p.id,
-                                name = p.name,
-                                dateCreated = p.dateCreated,
-                                dateModified = p.dateModified,
-                                artworkUri = p.artworkUri?.toString()
-                            )
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error performing targeted playlist song insert, queueing full save", e)
-                }
-            }
-
-            savePlaylists(immediate = true)
             if (playlistId == "1") {
-                val currentFavorites = _favoriteSongs.value.toMutableSet()
-                if (!currentFavorites.contains(song.id)) {
-                    currentFavorites.add(song.id)
-                    _favoriteSongs.value = currentFavorites
-                    if (_currentSong.value?.id == song.id) {
-                        _isFavorite.value = true
-                    }
-                    saveFavoriteSongs()
-                    notifyMediaServiceFavoriteChange()
-                }
-            }
+                changeFavorites(listOf(song)) { it.add(song.id) }
+            } else savePlaylists(immediate = true)
             Log.d(TAG, "Added song to playlist: ${song.title}")
         }
     }
@@ -7283,8 +6461,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         var successCount = 0
         var playlistName = ""
         var addedSongsList = listOf<Song>()
-        var startOrderIndex = 0
-        var updatedPlaylistEntity: Playlist? = null
         
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -7303,7 +6479,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     
                     successCount = songsToAdd.size
                     addedSongsList = songsToAdd
-                    startOrderIndex = playlist.songs.size
                     
                     if (songsToAdd.isNotEmpty()) {
                         val updatedSongs = playlist.songs + songsToAdd
@@ -7311,7 +6486,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             songs = updatedSongs,
                             dateModified = System.currentTimeMillis()
                         )
-                        updatedPlaylistEntity = updated
                         updated
                     } else {
                         playlist
@@ -7323,50 +6497,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         
         if (successCount > 0) {
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    val playlistDao = repository.playlistDao
-                    repository.songDao.storeStreams(addedSongsList)
-                    val playlistSongEntities = addedSongsList.mapIndexed { index, song ->
-                        PlaylistSongEntity(
-                            playlistId = playlistId,
-                            songId = song.id,
-                            orderIndex = startOrderIndex + index
-                        )
-                    }
-                    playlistSongEntities.chunked(500).forEach { chunk ->
-                        playlistDao.insertPlaylistSongs(chunk)
-                    }
-                    updatedPlaylistEntity?.let { p ->
-                        playlistDao.insertPlaylist(
-                            PlaylistEntity(
-                                id = p.id,
-                                name = p.name,
-                                dateCreated = p.dateCreated,
-                                dateModified = p.dateModified,
-                                artworkUri = p.artworkUri?.toString()
-                            )
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error performing targeted batch playlist song insert, queueing full save", e)
-                }
-            }
-
-            savePlaylists(immediate = true)
             if (playlistId == "1") {
-                val currentFavorites = _favoriteSongs.value.toMutableSet()
-                val targetPlaylist = _playlists.value.find { it.id == "1" }
-                if (targetPlaylist != null) {
-                    currentFavorites.addAll(targetPlaylist.songs.map { it.id })
-                    _favoriteSongs.value = currentFavorites
-                    if (_currentSong.value != null && currentFavorites.contains(_currentSong.value?.id)) {
-                        _isFavorite.value = true
-                    }
-                    saveFavoriteSongs()
-                    notifyMediaServiceFavoriteChange()
-                }
-            }
+                changeFavorites(addedSongsList) { ids -> ids.addAll(addedSongsList.map { it.id }) }
+            } else savePlaylists(immediate = true)
             Log.d(TAG, "Added $successCount songs to playlist: $playlistName")
         }
         
@@ -7375,7 +6508,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun removeSongFromPlaylist(song: Song, playlistId: String, showSnackbar: (String) -> Unit) {
         var success = false
-        var updatedPlaylistEntity: Playlist? = null
 
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -7388,7 +6520,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             songs = updatedSongs,
                             dateModified = System.currentTimeMillis()
                         )
-                        updatedPlaylistEntity = updated
                         updated
                     } else {
                         playlist // Song not found in playlist, no change
@@ -7400,36 +6531,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (success) {
-            viewModelScope.launch(Dispatchers.IO) {
-                try {
-                    repository.playlistDao.deletePlaylistSong(playlistId, song.id)
-                    updatedPlaylistEntity?.let { p ->
-                        repository.playlistDao.insertPlaylist(
-                            PlaylistEntity(
-                                id = p.id,
-                                name = p.name,
-                                dateCreated = p.dateCreated,
-                                dateModified = p.dateModified,
-                                artworkUri = p.artworkUri?.toString()
-                            )
-                        )
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error performing targeted song removal from Room", e)
-                }
-            }
-
-            savePlaylists(immediate = true)
             if (playlistId == "1") {
-                val currentFavorites = _favoriteSongs.value.toMutableSet()
-                currentFavorites.remove(song.id)
-                _favoriteSongs.value = currentFavorites
-                if (_currentSong.value?.id == song.id) {
-                    _isFavorite.value = false
-                }
-                saveFavoriteSongs()
-                notifyMediaServiceFavoriteChange()
-            }
+                changeFavorites(emptyList()) { it.remove(song.id) }
+            } else savePlaylists(immediate = true)
             Log.d(TAG, "Removed song from playlist: ${song.title}")
         } else {
             Log.d(TAG, "Song '${song.title}' not found in playlist '$playlistId' for removal.")
@@ -7439,6 +6543,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     /**
      * Reorder songs in a playlist by moving a song from one position to another
      */
+    private fun reorderFavorites(songs: List<Song>) {
+        changeFavorites(songs) { ids ->
+            val order = songs.map { it.id }.filter { it in ids } + ids
+            ids.clear()
+            ids.addAll(order)
+        }
+    }
+
     fun reorderPlaylistSongs(playlistId: String, fromIndex: Int, toIndex: Int) {
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -7460,6 +6572,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         savePlaylists(immediate = true)
+        if (playlistId == "1") _playlists.value.find { it.id == "1" }?.let { reorderFavorites(it.songs) }
         Log.d(TAG, "Reordered song in playlist from $fromIndex to $toIndex")
     }
 
@@ -7480,15 +6593,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         savePlaylists(immediate = true)
-        if (playlistId == "1") {
-            val newFavoriteIds = newSongList.map { it.id }.toSet()
-            _favoriteSongs.value = newFavoriteIds
-            if (_currentSong.value != null) {
-                _isFavorite.value = newFavoriteIds.contains(_currentSong.value?.id)
-            }
-            saveFavoriteSongs()
-            notifyMediaServiceFavoriteChange()
-        }
+        if (playlistId == "1") reorderFavorites(newSongList)
         Log.d(TAG, "Updated song list for playlist: $playlistId")
     }
 
@@ -8828,9 +7933,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     _currentQueue.value = Queue(currentQueueSongs, currentIndex)
                 }
                 
-                // Save queue to persistence
-                saveQueueToPersistence()
-                
                 val toastContext = getApplication<android.app.Application>().applicationContext
                 android.widget.Toast.makeText(toastContext, toastContext.getString(R.string.added_to_queue_simple, song.title), android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
@@ -8893,9 +7995,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 if (controller.mediaItemCount != _currentQueue.value.songs.size) {
                     Log.w(TAG, "Queue size mismatch after playNext - MediaController: ${controller.mediaItemCount}, ViewModel: ${_currentQueue.value.songs.size}")
                 }
-                // Save queue to persistence
-                saveQueueToPersistence()
-
                 val toastContext = getApplication<android.app.Application>().applicationContext
                 android.widget.Toast.makeText(toastContext, toastContext.getString(R.string.playing_next_simple, song.title), android.widget.Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
@@ -8946,32 +8045,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         mediaController?.let { controller ->
             try {
-                val controllerCurrentIndex = controller.currentMediaItemIndex
-                val currentIndexForGuard = if (
-                    controllerCurrentIndex != C.INDEX_UNSET &&
-                    controllerCurrentIndex < currentQueue.songs.size
-                ) {
-                    controllerCurrentIndex
-                } else {
-                    currentQueue.currentIndex
-                }
-
-                // Don't remove the currently playing song occurrence.
-                if (songIndex == currentIndexForGuard) {
-                    Log.d(TAG, "Cannot remove currently playing song at index: $songIndex")
+                val controllerIndex = resolveControllerIndexForQueueSelection(song, songIndex) ?: return@let
+                if (controllerIndex == controller.currentMediaItemIndex) {
                     _queueOperationError.value = "Cannot remove the currently playing song"
                     return@let
-                }
-
-                val controllerIndex = if (controller.shuffleModeEnabled) {
-                    val occurrence = resolveQueueOccurrenceInList(
-                        queueSongs = currentQueue.songs,
-                        songId = song.id,
-                        queueIndex = songIndex
-                    )
-                    findControllerIndexForSong(song.id, occurrence) ?: songIndex
-                } else {
-                    songIndex
                 }
 
                 // Check if the controller has this media item
@@ -8988,9 +8065,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val newIndex = removeUpdate.targetIndex
 
                 _currentQueue.value = Queue(updatedSongs, newIndex)
-                
-                // Save queue to persistence
-                saveQueueToPersistence()
                 
                 Log.d(TAG, "Successfully removed '${song.title}'. Queue now has ${updatedSongs.size} songs, current index: $newIndex")
                 
@@ -9053,9 +8127,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
             // Update local state optimistically
             _currentQueue.value = Queue(moveUpdate.songs, newCurrentIndex)
-            
-            // Save queue to persistence
-            saveQueueToPersistence()
             
             // Also move it in the MediaController with proper error handling
             mediaController?.let { controller ->
@@ -9162,8 +8233,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         
                         _currentQueue.value = Queue(currentQueueSongs, currentIndex)
                         
-                        // Save queue to persistence
-                        saveQueueToPersistence()
                         
                         Log.d(TAG, "Successfully added ${songs.size} songs. Queue now has ${currentQueueSongs.size} songs, current index: $currentIndex")
                     }
@@ -9203,17 +8272,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     return
                 }
                 
-                val controllerCurrentIndex = controller.currentMediaItemIndex
-                val fallbackIndexFromSong = _currentSong.value
-                    ?.let { current -> currentQueue.songs.indexOfFirst { it.id == current.id } }
-                    ?.takeIf { it >= 0 }
+                val keepIndex = controller.currentMediaItemIndex
+                if (keepIndex !in 0 until controller.mediaItemCount) return
 
-                val keepIndex = when {
-                    controllerCurrentIndex in currentQueue.songs.indices -> controllerCurrentIndex
-                    fallbackIndexFromSong != null -> fallbackIndexFromSong
-                    else -> 0
-                }
-                
                 if (currentQueue.songs.size == 1) {
                     Log.d(TAG, "Queue has only one song, nothing to clear")
                     return
@@ -9227,25 +8288,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 
-                // Update the queue in our state to contain only the current song
-                val currentSong = if (keepIndex in currentQueue.songs.indices) {
-                    currentQueue.songs[keepIndex]
-                } else {
-                    _currentSong.value
-                }
-                
-                val newQueue = if (currentSong != null) {
-                    listOf(currentSong)
-                } else {
-                    emptyList()
-                }
-                
-                _currentQueue.value = Queue(newQueue, if (newQueue.isNotEmpty()) 0 else -1)
-                
-                // Save queue to persistence
-                saveQueueToPersistence()
-                
-                Log.d(TAG, "Successfully cleared queue. Kept current song: ${currentSong?.title}")
+                syncQueueWithMediaController()
             } catch (e: Exception) {
                 Log.e(TAG, "Error clearing queue", e)
                 _queueOperationError.value = "Failed to clear queue: ${e.message}"
@@ -9324,12 +8367,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun playExternalAudioFile(song: Song, startPositionMs: Long = 0L) {
         Log.d(TAG, "Playing external audio file: ${song.title}, URI: ${song.uri}, startPos=$startPositionMs")
         
-        // Add to recently played list
-        updateRecentlyPlayed(song)
-        
-        // Create a media item from the song
-        val mediaItem = song.toMediaItem()
-        
+        val mediaItem = song.queueItem(ephemeral = song.id.startsWith("external_"))
+
         // First check if we have a valid controller
         if (mediaController == null) {
             Log.d(TAG, "Media controller is null, reconnecting to service")
@@ -9385,8 +8424,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         Log.d(TAG, "Using controller to play: ${song.title} at ${startPositionMs}ms")
         
         try {
-            // Clear existing queue to avoid conflicts
-            controller.clearMediaItems()
             if (startPositionMs > 0L) {
                 controller.setMediaItem(mediaItem, startPositionMs)
             } else {
@@ -9417,27 +8454,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Mark the service as connected
             _serviceConnected.value = true
             
-            // Double-check if playback actually started with multiple retries
-            viewModelScope.launch {
-                var retryCount = 0
-                val maxRetries = 5
-                
-                while (retryCount < maxRetries) {
-                    delay(500)
-                    if (!controller.isPlaying) {
-                        Log.d(TAG, "Playback didn't start, retry #${retryCount + 1}")
-                        if (!canStartPlayback("playExternalAudioFile.retry")) {
-                            break
-                        }
-                        controller.play()
-                        retryCount++
-                    } else {
-                        // Playback started successfully
-                        Log.d(TAG, "Playback confirmed as started")
-                        break
-                    }
-                }
-            }
         } catch (e: Exception) {
             Log.e(TAG, "Error playing external file", e)
             // Mark UI as not playing
@@ -9724,8 +8740,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Restore recently played
             val recentIds = appSettings.recentlyPlayed.value
             val recentSongCache = appSettings.recentlyPlayedSongCache.value
+            val current = repository.getSongsByIds(recentIds).associateBy { it.id }
             val recentSongs = recentIds.mapNotNull { id ->
-                _songs.value.find { it.id == id } ?: recentSongCache[id]
+                current[id] ?: recentSongCache[id]?.let {
+                    if (it.uri.scheme in setOf("http", "https", "streaming")) it
+                    else it.copy(uri = Uri.EMPTY, path = null, artworkUri = null)
+                }
             }
             _recentlyPlayed.value = recentSongs
             
@@ -9789,6 +8809,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             Log.d(TAG, "ViewModel queue: ${_currentQueue.value.songs.size} songs, current index: ${_currentQueue.value.currentIndex}")
 
             if (controller.mediaItemCount > 0) {
+                var currentIndex = controller.currentMediaItemIndex
                 val mediaItems = if (controller.shuffleModeEnabled) {
                     // Build queue in shuffle traversal order from the timeline.
                     val traversal = mutableListOf<MediaItem>()
@@ -9796,6 +8817,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     val timeline = controller.currentTimeline
                     var windowIndex = timeline.getFirstWindowIndex(true)
                     while (windowIndex != C.INDEX_UNSET && windowIndex in visited.indices && !visited[windowIndex]) {
+                        if (windowIndex == controller.currentMediaItemIndex) currentIndex = traversal.size
                         traversal.add(controller.getMediaItemAt(windowIndex))
                         visited[windowIndex] = true
                         windowIndex = timeline.getNextWindowIndex(windowIndex, Player.REPEAT_MODE_OFF, true)
@@ -9817,22 +8839,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Resolve songs via an id -> song map (O(n) even for large queues), including
                 // the current queue so streaming (Go-mode) songs keep their real duration/artwork.
                 val songsById = (_currentQueue.value.songs + _songs.value).associateBy { it.id }
-                val mediaItemSongs = mediaItems.mapNotNull { mediaItem ->
-                    songsById[mediaItem.mediaId] ?: mediaItemToTransientSong(mediaItem)
+                val mediaItemSongs = mediaItems.map { mediaItem ->
+                    val known = songsById[mediaItem.mediaId]
+                    val uri = mediaItem.localConfiguration?.uri
+                    known?.takeIf { uri == null || it.uri == uri } ?: mediaItemToTransientSong(mediaItem) ?: return
                 }
 
-                val currentMediaId = controller.currentMediaItem?.mediaId ?: _currentSong.value?.id
-                val rawCurrentMediaIndex = currentMediaId
-                    ?.let { id -> mediaItemSongs.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
-                    ?: controller.currentMediaItemIndex.takeIf { it >= 0 }
-                    ?: _currentQueue.value.currentIndex.takeIf { it in mediaItemSongs.indices }
-                    ?: 0
-                val currentMediaIndex = if (mediaItemSongs.isEmpty()) {
-                    -1
-                } else {
-                    rawCurrentMediaIndex.coerceIn(0, mediaItemSongs.lastIndex)
-                }
+                val currentMediaIndex = currentIndex.takeIf { it in mediaItemSongs.indices } ?: return
                 _currentQueue.value = Queue(mediaItemSongs, currentMediaIndex)
+                val source = controller.currentMediaItem?.mediaMetadata?.extras?.getString(SOURCE)
+                queueStateHolder.setQueueSourceName(source)
+                if (!queueStateHolder.hasOriginalQueue() && mediaItems.any {
+                        (it.mediaMetadata.extras?.getInt(ORIGINAL_INDEX, -1) ?: -1) >= 0
+                    }) {
+                    val original = mediaItems.indices.sortedBy {
+                        mediaItems[it].mediaMetadata.extras?.getInt(ORIGINAL_INDEX, -1)?.takeIf { n -> n >= 0 }
+                            ?: Int.MAX_VALUE
+                    }.map { mediaItemSongs[it] }
+                    queueStateHolder.restoreOriginalQueueState(original, source)
+                }
 
                 // Update current song if needed
                 if (mediaItemSongs.isNotEmpty() && currentMediaIndex >= 0 && currentMediaIndex < mediaItemSongs.size) {
@@ -9898,7 +8923,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 viewModelScope.launch {
                     delay(100)
                     syncQueueWithMediaController()
-                    saveQueueToPersistence()
                 }
             } else {
                 val updatedSongs = _currentQueue.value.songs + nextSongs
@@ -9908,7 +8932,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     _currentQueue.value.currentIndex
                 }
                 _currentQueue.value = Queue(updatedSongs, currentIndex)
-                saveQueueToPersistence()
             }
             Log.d(TAG, "Infinite shuffle appended ${nextSongs.size} songs (playIfEnded=$playIfEnded)")
             true
@@ -9948,8 +8971,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             for (i in count - 1 downTo 0) {
                 val mediaItem = controller.getMediaItemAt(i)
                 val songId = mediaItem.mediaId
-                val song = _songs.value.find { it.id == songId }
-                val songPath = song?.path ?: if (song?.uri?.scheme == "file") song.uri.path else getPathFromUriCached(song?.uri ?: android.net.Uri.EMPTY)
+                val song = _songs.value.find { it.id == songId } ?: continue
+                val songPath = song.path
                 
                 var shouldInclude = true
                 if (useBlacklist && hasBlacklist) {
@@ -10030,86 +9053,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun playPlaylistShuffled(playlist: Playlist) {
         Log.d(TAG, "Playing shuffled playlist: ${playlist.name}")
         if (playlist.songs.isNotEmpty()) {
-            playQueue(playlist.songs, enableShuffle = true)
+            playQueue(playlist.songs, enableShuffle = true, source = playlist.name)
         } else {
             Log.e(TAG, "No songs found in playlist: ${playlist.name}")
         }
-    }
-    
-    /**
-     * Helper function to get file path from URI
-     */
-    private fun getPathFromUri(uri: Uri): String? {
-        return try {
-            when (uri.scheme) {
-                "content" -> {
-                    val projection = arrayOf(MediaStore.Audio.Media.DATA)
-                    var path: String? = null
-                    // Direct content URI query
-                    val cursor = getApplication<Application>().contentResolver.query(
-                        uri, projection, null, null, null
-                    )
-                    cursor?.use { c ->
-                        if (c.moveToFirst()) {
-                            val dataIndex = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-                            if (!c.isNull(dataIndex)) {
-                                path = c.getString(dataIndex)
-                            }
-                        }
-                    }
-                    // Fallback: query EXTERNAL_CONTENT_URI by _ID when direct query returns null
-                    // This works around DATA column deprecation on API 30+
-                    if (path == null) {
-                        val id = uri.lastPathSegment
-                        if (id != null) {
-                            val fallbackCursor = getApplication<Application>().contentResolver.query(
-                                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                                projection,
-                                "${MediaStore.Audio.Media._ID} = ?",
-                                arrayOf(id),
-                                null
-                            )
-                            fallbackCursor?.use { c ->
-                                if (c.moveToFirst()) {
-                                    val dataIndex = c.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-                                    if (!c.isNull(dataIndex)) {
-                                        path = c.getString(dataIndex)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if (path == null) {
-                        Log.w(TAG, "Could not resolve file path for content URI: $uri")
-                    }
-                    path
-                }
-                "file" -> {
-                    uri.path
-                }
-                else -> null
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting path from URI: $uri", e)
-            null
-        }
-    }
-    
-    /**
-     * Cached version of getPathFromUri to avoid repeated ContentResolver queries
-     */
-    private fun getPathFromUriCached(uri: Uri): String? {
-        val uriString = uri.toString()
-        val cached = pathCache.get(uriString)
-        if (cached != null) {
-            return cached
-        }
-        
-        val path = getPathFromUri(uri)
-        if (path != null) {
-            pathCache.put(uriString, path)
-        }
-        return path
     }
     
     /**
@@ -10914,9 +9861,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to unregister favorite change receiver", e)
         }
-        
-        // Save current queue state before cleanup
-        saveQueueToPersistence()
         
         // Finalize any ongoing playback tracking before cleanup
         finalizePlaybackTracking()

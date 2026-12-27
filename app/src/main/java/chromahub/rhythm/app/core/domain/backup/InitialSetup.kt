@@ -232,7 +232,7 @@ private suspend fun verifyPreservation(
         check(before == after || (before.active == true && after.active == null &&
             before.copy(active = null, validUntil = after.validUntil) == after))
     }
-    for ((table, order) in SnapshotStores.tables(12)) {
+    for ((table, order) in SnapshotStores.tables(13)) {
         if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue
         val query = "SELECT * FROM $table ORDER BY $order"

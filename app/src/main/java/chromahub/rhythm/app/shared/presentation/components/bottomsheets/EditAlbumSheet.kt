@@ -63,59 +63,6 @@ import java.io.File
 import chromahub.rhythm.app.util.windowScreenWidthDp
 import chromahub.rhythm.app.util.windowScreenHeightDp
 
-private fun resolveAlbumArtworkUri(context: android.content.Context, song: Song): Uri? {
-    val currentArtworkUri = song.artworkUri
-
-    if (currentArtworkUri != null &&
-        !isMediaStoreAlbumArtworkUriForAlbumEdit(currentArtworkUri) &&
-        isUsableArtworkUriForAlbumEdit(currentArtworkUri)
-    ) {
-        return currentArtworkUri
-    }
-
-    val cachedLossless = MediaUtils.getCachedEmbeddedAlbumArtUri(
-        cacheDir = context.cacheDir,
-        songUri = song.uri,
-        lossless = true
-    )
-    if (cachedLossless != null) {
-        return cachedLossless
-    }
-
-    val cachedLossy = MediaUtils.getCachedEmbeddedAlbumArtUri(
-        cacheDir = context.cacheDir,
-        songUri = song.uri,
-        lossless = false
-    )
-    if (cachedLossy != null) {
-        return cachedLossy
-    }
-
-    val extractedEmbedded = MediaUtils.extractEmbeddedAlbumArt(
-        context = context,
-        songUri = song.uri,
-        cacheDir = context.cacheDir,
-        lossless = false
-    )
-    if (extractedEmbedded != null) {
-        return extractedEmbedded
-    }
-
-    return currentArtworkUri
-}
-
-private fun isMediaStoreAlbumArtworkUriForAlbumEdit(uri: Uri): Boolean {
-    val value = uri.toString().lowercase()
-    return value.startsWith("content://media/") && value.contains("/audio/albumart")
-}
-
-private fun isUsableArtworkUriForAlbumEdit(uri: Uri): Boolean {
-    return when (uri.scheme) {
-        "file", null -> uri.path?.let { File(it).exists() } == true
-        else -> true
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun EditAlbumSheet(
@@ -163,7 +110,7 @@ fun EditAlbumSheet(
             null
         } else {
             withContext(Dispatchers.IO) {
-                album.artworkUri ?: resolveAlbumArtworkUri(context, previewSong)
+                MediaUtils.previewArtwork(context, previewSong)
             }
         }
     }

@@ -28,7 +28,9 @@ import androidx.core.net.toUri
 @OptIn(UnstableApi::class)
 class PreloadController(
     private val context: Context,
-    private val appSettings: AppSettings
+    private val appSettings: AppSettings,
+    private val mediaSourceFactory: androidx.media3.exoplayer.source.MediaSource.Factory =
+        RhythmMediaDataSourceFactory.createMediaSourceFactory(context)
 ) {
     companion object {
         private const val TAG = "PreloadController"
@@ -45,8 +47,6 @@ class PreloadController(
         try {
             val limit = appSettings.preloadLimit.value
             targetPreloadStatusControl.preloadLimit = limit
-
-            val mediaSourceFactory = RhythmMediaDataSourceFactory.createMediaSourceFactory(context)
 
             @Suppress("DEPRECATION")
             val builder = DefaultPreloadManager.Builder(context, targetPreloadStatusControl as TargetPreloadStatusControl<Int, DefaultPreloadManager.PreloadStatus>)
@@ -68,6 +68,7 @@ class PreloadController(
     fun addOrUpdateQueue(mediaItems: List<MediaItem>) {
         val manager = preloadManager ?: return
         
+        manager.reset()
         // Add items to preload manager with their list index as ranking data
         mediaItems.forEachIndexed { index, mediaItem ->
             manager.add(mediaItem, index)

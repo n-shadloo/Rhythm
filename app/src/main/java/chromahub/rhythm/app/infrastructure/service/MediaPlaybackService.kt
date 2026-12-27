@@ -5,6 +5,15 @@
 
 package chromahub.rhythm.app.infrastructure.service
 
+import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
+import chromahub.rhythm.app.util.MediaUtils
+import chromahub.rhythm.app.infrastructure.service.player.ServiceQueue
+import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
+import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
+import chromahub.rhythm.app.infrastructure.service.player.occurrence
+import chromahub.rhythm.app.infrastructure.service.player.queueItem
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import android.app.PendingIntent
 import android.content.Intent
 import android.content.IntentFilter
@@ -64,7 +73,6 @@ import chromahub.rhythm.app.infrastructure.widget.WidgetUpdater
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
-import java.util.concurrent.ConcurrentHashMap
 import java.util.Locale
 import kotlinx.coroutines.*
 import android.app.NotificationChannel
@@ -75,7 +83,6 @@ import androidx.media3.common.AudioAttributes as ExoAudioAttributes
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import chromahub.rhythm.app.util.GsonUtils
-import chromahub.rhythm.app.shared.data.model.Playlist
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
@@ -98,6 +105,7 @@ import kotlinx.coroutines.flow.first
 @OptIn(UnstableApi::class)
 class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     private var mediaSession: MediaLibrarySession? = null
+    private lateinit var serviceQueue: ServiceQueue
     private lateinit var player: Player
     private lateinit var customCommands: List<CommandButton>
     private lateinit var preloadController: PreloadController
@@ -420,7 +428,6 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     }
 
     // Track external files that have been played
-    private val externalUriCache = ConcurrentHashMap<String, MediaItem>()
 
     // Settings manager
     private lateinit var appSettings: AppSettings
@@ -913,6 +920,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         playbackMonitorJob = serviceScope.launch {
             while (isActive && ::player.isInitialized && ServiceIdlePolicy.shouldRunPlaybackMonitor(player.isPlaying)) {
                 try {
+                    serviceQueue.capture()
                     sampleStreamHealthAndGuardTick(isPlaying = true)
                     evaluateRhythmGuardDuringPlayback()
                 } catch (e: CancellationException) {
@@ -987,13 +995,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                     )
                 ) {
                     Log.d(TAG, "Idle grace period elapsed in background; persisting state and stopping MediaPlaybackService")
-                    if (appSettings.queuePersistenceEnabled.value) {
-                        val currentIndex = player.currentMediaItemIndex
-                        if (currentIndex != C.INDEX_UNSET) {
-                            appSettings.setSavedQueueIndex(currentIndex)
-                            appSettings.setSavedPlaybackPosition(player.currentPosition)
-                        }
-                    }
+                    serviceQueue.capture()
                     if (::transitionController.isInitialized) {
                         transitionController.cancelPendingTransition()
                     }
@@ -1148,6 +1150,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             Log.d(TAG, "Restored player repeat mode: ${player.repeatMode}")
         }
         
+        serviceQueue = ServiceQueue(this, serviceScope, { rhythmPlayerEngine.masterPlayer as ExoPlayer }) {
+            if (::transitionController.isInitialized) transitionController.cancelPendingTransition()
+            rhythmPlayerEngine.cancelNext()
+            lastPreloadedQueueSnapshot = null
+        }
+        serviceQueue.observe()
+
         // Register player swap listener for crossfade transitions
         val swapListener: (Player) -> Unit = { newPlayer ->
             Log.d(TAG, "Player swapped during crossfade transition")
@@ -1163,6 +1172,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             
             // Update the MediaSession to use the new player
             mediaSession?.player = wrappedNewPlayer
+            serviceQueue.capture()
             
             // Force custom layout update for the new player
             scheduleCustomLayoutUpdate(50)
@@ -1189,6 +1199,15 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         // Add listener to initialize audio effects when session ID is ready and handle errors
         // Store reference for proper cleanup in onDestroy
         playerListener = object : Player.Listener {
+            override fun onEvents(player: Player, events: Player.Events) {
+                if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_POSITION_DISCONTINUITY,
+                        Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
+                        Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED)) {
+                    serviceQueue.capture()
+                }
+            }
+
+
             override fun onRepeatModeChanged(repeatMode: Int) {
                 this@MediaPlaybackService.onRepeatModeChanged(repeatMode)
             }
@@ -1206,7 +1225,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         requireSameCurrentIndex = false
                     )
                     lastPreloadedQueueSnapshot = snapshot
-                    if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED && !changed) {
+                    if (!changed) {
                         return
                     }
                     val mediaItems = mutableListOf<MediaItem>()
@@ -1302,22 +1321,13 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     )
                 }
 
-                // Persist playback position when paused and queue persistence is enabled
-                if (!isPlaying && appSettings.queuePersistenceEnabled.value) {
-                    val currentIndex = player.currentMediaItemIndex
-                    if (currentIndex != androidx.media3.common.C.INDEX_UNSET) {
-                        appSettings.setSavedQueueIndex(currentIndex)
-                        appSettings.setSavedPlaybackPosition(player.currentPosition)
-                        Log.d(TAG, "Persisted queue index $currentIndex and position ${player.currentPosition} on pause")
-                    }
-                }
             }
             
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (
                     QueueTimelinePolicy.shouldIgnoreMetadataOnlyTransition(
                         reason = reason,
-                        currentMediaId = mediaItem?.mediaId,
+                        currentMediaId = mediaItem?.occurrence ?: mediaItem?.mediaId,
                         lastHandledMediaId = lastHandledPlayerTransitionMediaId
                     )
                 ) {
@@ -1915,6 +1925,54 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
     
+    private fun refreshFavoriteWidget() {
+        val currentMediaItem = player.currentMediaItem
+        if (currentMediaItem != null) {
+            updateWidgetFromMediaItem(currentMediaItem)
+        } else {
+            // Update only the favorite state in the widget without clearing it!
+            val prefs = getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
+            val songId = prefs.getString("song_id", null)
+            if (songId != null && songId.isNotEmpty()) {
+                val favoriteSongsJson = appSettings.favoriteSongs.value
+                val currentFavorites = if (favoriteSongsJson != null && favoriteSongsJson.isNotEmpty()) {
+                    try {
+                        val type = object : TypeToken<Set<String>>() {}.type
+                        GsonUtils.gson.fromJson<Set<String>>(favoriteSongsJson, type)
+                    } catch (e: Exception) {
+                        emptySet()
+                    }
+                } else {
+                    emptySet()
+                }
+                val isFavorite = currentFavorites.contains(songId)
+
+                val song = Song(
+                    id = songId,
+                    title = prefs.getString("song_title", "Rhythm") ?: "Rhythm",
+                    artist = prefs.getString("artist_name", "") ?: "",
+                    album = prefs.getString("album_name", "") ?: "",
+                    uri = Uri.EMPTY,
+                    artworkUri = prefs.getString("artwork_uri", null)?.let {
+                        try { (it).toUri() } catch (_: Exception) { null }
+                    },
+                    duration = 0L,
+                    trackNumber = 0,
+                    year = 0,
+                    genre = "",
+                    albumId = ""
+                )
+                val isPlaying = prefs.getBoolean("is_playing", false)
+                val hasPrevious = prefs.getBoolean("has_previous", false)
+                val hasNext = prefs.getBoolean("has_next", false)
+                val isShuffleEnabled = prefs.getBoolean("is_shuffle", false)
+                val repeatMode = prefs.getInt("repeat_mode", 0)
+
+                WidgetUpdater.updateWidget(this, song, isPlaying, hasPrevious, hasNext, isFavorite, isShuffleEnabled, repeatMode)
+            }
+        }
+    }
+
     private fun toggleCurrentSongFavorite() {
         val currentMediaItem = player.currentMediaItem
         val songId = currentMediaItem?.mediaId?.takeIf { it.isNotEmpty() } ?: run {
@@ -1926,98 +1984,25 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         if (songId != null) {
             try {
-                val favoriteSongsJson = appSettings.favoriteSongs.value
-                val currentFavorites = if (favoriteSongsJson != null && favoriteSongsJson.isNotEmpty()) {
+                val song = currentMediaItem?.let(::convertMediaItemToSong)
+                serviceScope.launch {
                     try {
-                        val type = object : TypeToken<Set<String>>() {}.type
-                        GsonUtils.gson.fromJson<Set<String>>(favoriteSongsJson, type).toMutableSet()
+                        SavedLibrary(this@MediaPlaybackService).favorites(listOfNotNull(song)) { ids ->
+                            if (!ids.add(songId)) ids.remove(songId)
+                        }
+                        sendBroadcast(Intent("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED").setPackage(packageName))
+                        scheduleCustomLayoutUpdate(120)
+                        refreshFavoriteWidget()
                     } catch (e: Exception) {
-                        Log.e(TAG, "Error parsing favorite songs", e)
-                        mutableSetOf<String>()
+                        Log.e(TAG, "Favorite update failed", e)
                     }
-                } else {
-                    mutableSetOf<String>()
                 }
-
-                val isAdding = !currentFavorites.contains(songId)
-
-                if (isAdding) {
-                    currentFavorites.add(songId)
-                    Log.d(TAG, "Added song to favorites via widget/notification: $songId")
-                } else {
-                    currentFavorites.remove(songId)
-                    Log.d(TAG, "Removed song from favorites via widget/notification: $songId")
-                }
-
-                appSettings.setFavoriteSongs(GsonUtils.gson.toJson(currentFavorites))
-                
-                // Fetch song details from mediaItem or construct fallback Song using preferences
-                val song = if (currentMediaItem != null) {
-                    convertMediaItemToSong(currentMediaItem)
-                } else {
-                    val prefs = getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
-                    Song(
-                        id = songId,
-                        title = prefs.getString("song_title", "Rhythm") ?: "Rhythm",
-                        artist = prefs.getString("artist_name", "") ?: "",
-                        album = prefs.getString("album_name", "") ?: "",
-                        uri = Uri.EMPTY,
-                        artworkUri = prefs.getString("artwork_uri", null)?.let { 
-                            try { (it).toUri() } catch (_: Exception) { null } 
-                        },
-                        duration = 0L,
-                        trackNumber = 0,
-                        year = 0,
-                        genre = "",
-                        albumId = ""
-                    )
-                }
-                updateFavoritesPlaylist(songId = songId, song = song, isAdding = isAdding)
-
-                val notifyIntent = Intent("${BuildConfig.APPLICATION_ID}.action.FAVORITE_CHANGED").apply {
-                    setPackage(packageName)
-                }
-                sendBroadcast(notifyIntent)
-                Log.d(TAG, "Sent FAVORITE_CHANGED broadcast to notify ViewModel")
-
-                scheduleCustomLayoutUpdate(120)
             } catch (e: Exception) {
                 Log.e(TAG, "Error toggling favorite", e)
             }
         }
     }
 
-    private fun updateFavoritesPlaylist(songId: String, song: Song?, isAdding: Boolean) {
-        try {
-            val playlistsJson = appSettings.playlists.value
-            if (playlistsJson.isNullOrEmpty()) return
-            
-            val type = object : TypeToken<List<Playlist>>() {}.type
-            val playlists: MutableList<Playlist> = GsonUtils.gson.fromJson(playlistsJson, type)
-            
-            val favoritesPlaylist = playlists.find { it.id == "1" && it.name == "Liked" } ?: return
-            val existingSongs = favoritesPlaylist.songs
-            val updatedSongs = when {
-                isAdding && song != null && existingSongs.none { it.id == songId } -> existingSongs + song
-                isAdding -> existingSongs
-                else -> existingSongs.filterNot { it.id == songId }
-            }
-
-            if (updatedSongs == existingSongs) return
-
-            val updatedPlaylist = favoritesPlaylist.copy(
-                songs = updatedSongs,
-                dateModified = System.currentTimeMillis()
-            )
-
-            val updatedPlaylists = playlists.map { if (it.id == "1") updatedPlaylist else it }
-            appSettings.setPlaylists(GsonUtils.gson.toJson(updatedPlaylists))
-            Log.d(TAG, "Updated Liked playlist: ${if (isAdding) "added" else "removed"} song $songId")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error updating favorites playlist", e)
-        }
-    }
-    
     private fun updateCustomLayout() {
         try {
             // Create a new instance of the favorite command to avoid reference issues
@@ -2415,51 +2400,6 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             ACTION_TOGGLE_FAVORITE -> {
                 Log.d(TAG, "Widget toggle favorite action")
                 toggleCurrentSongFavorite()
-                val currentMediaItem = player.currentMediaItem
-                if (currentMediaItem != null) {
-                    updateWidgetFromMediaItem(currentMediaItem)
-                } else {
-                    // Update only the favorite state in the widget without clearing it!
-                    val prefs = getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
-                    val songId = prefs.getString("song_id", null)
-                    if (songId != null && songId.isNotEmpty()) {
-                        val favoriteSongsJson = appSettings.favoriteSongs.value
-                        val currentFavorites = if (favoriteSongsJson != null && favoriteSongsJson.isNotEmpty()) {
-                            try {
-                                val type = object : TypeToken<Set<String>>() {}.type
-                                GsonUtils.gson.fromJson<Set<String>>(favoriteSongsJson, type)
-                            } catch (e: Exception) {
-                                emptySet()
-                            }
-                        } else {
-                            emptySet()
-                        }
-                        val isFavorite = currentFavorites.contains(songId)
-                        
-                        val song = Song(
-                            id = songId,
-                            title = prefs.getString("song_title", "Rhythm") ?: "Rhythm",
-                            artist = prefs.getString("artist_name", "") ?: "",
-                            album = prefs.getString("album_name", "") ?: "",
-                            uri = Uri.EMPTY,
-                            artworkUri = prefs.getString("artwork_uri", null)?.let { 
-                                try { (it).toUri() } catch (_: Exception) { null }
-                            },
-                            duration = 0L,
-                            trackNumber = 0,
-                            year = 0,
-                            genre = "",
-                            albumId = ""
-                        )
-                        val isPlaying = prefs.getBoolean("is_playing", false)
-                        val hasPrevious = prefs.getBoolean("has_previous", false)
-                        val hasNext = prefs.getBoolean("has_next", false)
-                        val isShuffleEnabled = prefs.getBoolean("is_shuffle", false)
-                        val repeatMode = prefs.getInt("repeat_mode", 0)
-                        
-                        WidgetUpdater.updateWidget(this, song, isPlaying, hasPrevious, hasNext, isFavorite, isShuffleEnabled, repeatMode)
-                    }
-                }
             }
             ACTION_TOGGLE_SHUFFLE -> {
                 Log.d(TAG, "Widget toggle shuffle action")
@@ -2740,94 +2680,19 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     Log.d(TAG, "Refusing to play external file due to active Rhythm Guard timeout: $uri")
                     return@launch
                 }
-                // Check if we've seen this URI before (on main thread - quick cache lookup)
-                val cachedItem = externalUriCache[uri.toString()]
-                if (cachedItem != null) {
-                    Log.d(TAG, "Using cached media item for URI: $uri")
-                    
-                    // Clear the player first to avoid conflicts with existing items
-                    player.clearMediaItems()
-                    
-                    // Play the media item
-                    player.setMediaItem(cachedItem)
-                    player.prepare()
-                    player.play()
-                    
-                    return@launch
-                }
-                
-                // Add a small delay before processing to allow previous operations to complete
-                delay(500)
-                
                 // Extract metadata from the audio file in a background thread
                 val mediaItem = withContext(Dispatchers.IO) {
-                    val resolvedMimeType = chromahub.rhythm.app.util.MediaUtils.getMediaMimeType(this@MediaPlaybackService, uri)
-                    try {
-                        val song = chromahub.rhythm.app.util.MediaUtils.extractMetadataFromUri(this@MediaPlaybackService, uri)
-                        Log.d(TAG, "Extracted metadata for external file: ${song.title} by ${song.artist}")
-                        
-                        // Create a media item with the extracted metadata
-                        MediaItem.Builder()
-                            .setUri(uri)
-                            .setMediaId(uri.toString())
-                            .apply {
-                                if (resolvedMimeType != null) {
-                                    setMimeType(resolvedMimeType)
-                                }
-                            }
-                                .setMediaMetadata(
-                                    MediaMetadata.Builder()
-                                        .setTitle(song.title)
-                                        .setArtist(song.artist)
-                                        .setAlbumTitle(song.album)
-                                        .setDurationMs(song.duration)
-                                        .setArtworkUri(song.artworkUri)
-                                        .build()
-                                )
-                            .build()
-                            
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error extracting metadata from external file", e)
-                        
-                        // Fall back to basic playback if metadata extraction fails
-                        Log.d(TAG, "Falling back to basic playback with mime type: $resolvedMimeType")
-                        
-                        MediaItem.Builder()
-                            .setUri(uri)
-                            .apply {
-                                if (resolvedMimeType != null) {
-                                    setMimeType(resolvedMimeType)
-                                }
-                            }
-                            .setMediaMetadata(
-                                MediaMetadata.Builder()
-                                    .setTitle(uri.lastPathSegment ?: "Unknown")
-                                    .build()
-                            )
-                            .build()
+                    val local = MediaUtils.findSongInMediaStore(this@MediaPlaybackService, uri)
+                    if (local != null) {
+                        RhythmDatabase.getInstance(this@MediaPlaybackService)
+                            .resolveQueue(listOf(local.queueItem())).single()
+                    } else {
+                        MediaUtils.extractMetadataFromUri(this@MediaPlaybackService, uri).queueItem(ephemeral = true)
                     }
                 }
-                
-                // Back on main thread - set up playback
-                player.clearMediaItems()
                 player.setMediaItem(mediaItem)
                 player.prepare()
                 player.play()
-                
-                // Cache the media item
-                externalUriCache[uri.toString()] = mediaItem
-                
-                // Force a recheck of playback state in case it doesn't start
-                player.addListener(object : Player.Listener {
-                    override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_READY) {
-                            Log.d(TAG, "Playback ready, ensuring play is called")
-                            player.play()
-                            player.removeListener(this)
-                        }
-                    }
-                })
-                
             } catch (e: Exception) {
                 Log.e(TAG, "Error in playExternalFile coroutine", e)
             }
@@ -2836,18 +2701,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     override fun onDestroy() {
         if (setupBlocked) return super.onDestroy()
+        if (::serviceQueue.isInitialized) serviceQueue.capture(final = true)
         instanceForWidgetAndLyricsOnly = null
         Log.d(TAG, "Service being destroyed")
-
-        // Persist final playback position and index on destroy
-        if (::player.isInitialized && appSettings.queuePersistenceEnabled.value) {
-            val currentIndex = player.currentMediaItemIndex
-            if (currentIndex != androidx.media3.common.C.INDEX_UNSET) {
-                appSettings.setSavedQueueIndex(currentIndex)
-                appSettings.setSavedPlaybackPosition(player.currentPosition)
-                Log.d(TAG, "Persisted queue index $currentIndex and position ${player.currentPosition} on service destroy")
-            }
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
@@ -2975,6 +2831,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             availableCommands.add(SessionCommand("UPDATE_ACTIVE_LYRIC", Bundle.EMPTY))
             availableCommands.add(SessionCommand("UPDATE_LYRICS_DATA", Bundle.EMPTY))
             availableCommands.add(SessionCommand(UPDATE_CURRENT_ITEM_METADATA, Bundle.EMPTY))
+            if (controllerPkg == packageName) {
+                availableCommands.add(SessionCommand(RESTORE_QUEUE, Bundle.EMPTY))
+                availableCommands.add(SessionCommand(QueueTimelinePolicy.MANUAL_SHUFFLE, Bundle.EMPTY))
+            }
             return MediaSession.ConnectionResult.accept(
                 availableCommands.build(),
                 MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS
@@ -2994,6 +2854,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_SESSION_DISCONNECTED))
             }
             
+            if (customCommand.customAction == QueueTimelinePolicy.MANUAL_SHUFFLE && controller.packageName == packageName) {
+                val applied = serviceQueue.manualShuffle(args.getString("token"), args.getBoolean("enabled"),
+                    args.getBoolean("reorder"))
+                return Futures.immediateFuture(SessionResult(
+                    if (applied) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
+                ))
+            }
+            if (customCommand.customAction == RESTORE_QUEUE && controller.packageName == packageName) {
+                return serviceQueue.restoreReply()
+            }
             return Futures.immediateFuture(
                 when (customCommand.customAction) {
                     "UPDATE_LYRICS_DATA" -> {
@@ -3049,7 +2919,11 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                             val currentIndex = player.currentMediaItemIndex
                             if (currentIndex != C.INDEX_UNSET && currentIndex in 0 until player.mediaItemCount) {
                                 val currentItem = player.getMediaItemAt(currentIndex)
-                                if (currentItem.mediaId == payload.expectedMediaId) {
+                                if (currentItem.mediaId != payload.expectedMediaId || currentItem.occurrence == null ||
+                                    currentItem.occurrence != args.getString(OCCURRENCE) ||
+                                    (payload.forcePrepare && player.currentPosition != payload.seekPositionMs)) {
+                                    return Futures.immediateFuture(SessionResult(SessionError.ERROR_INVALID_STATE))
+                                } else {
                                     // Apply metadata edits on the service ExoPlayer instead of MediaController.replaceMediaItem
                                     // to avoid Media3 MediaControllerImplBase's Repeat-One index-0 masking jump.
                                     val updatedItem = QueueTimelinePolicy.applyMetadataUpdateToMediaItem(
@@ -3223,23 +3097,18 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         ): ListenableFuture<List<MediaItem>> {
             Log.d(TAG, "onAddMediaItems: ${mediaItems.size} items")
             
-            val updatedMediaItems = mediaItems.map { mediaItem ->
-                if (mediaItem.requestMetadata.searchQuery != null) {
-                    // This is a search request
-                    Log.d(TAG, "Search request: ${mediaItem.requestMetadata.searchQuery}")
-                    mediaItem
-                } else if (mediaItem.mediaId.isNotEmpty()) {
-                    // Check if this is an external URI that we've cached
-                    val cachedItem = externalUriCache[mediaItem.mediaId]
-                    cachedItem ?: mediaItem
-                } else {
-                    mediaItem
+            val result = com.google.common.util.concurrent.SettableFuture.create<List<MediaItem>>()
+            serviceScope.launch {
+                try {
+                    val db = RhythmDatabase.getInstance(this@MediaPlaybackService)
+                    result.set(db.resolveQueue(mediaItems))
+                } catch (e: Exception) {
+                    result.setException(e)
                 }
             }
-            
-            return Futures.immediateFuture(updatedMediaItems)
+            return result
         }
-        
+
         override fun onGetLibraryRoot(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
@@ -3344,7 +3213,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         if (
             QueueTimelinePolicy.shouldIgnoreMetadataOnlyTransition(
                 reason = reason,
-                currentMediaId = transitionMediaId,
+                currentMediaId = mediaItem?.occurrence ?: transitionMediaId,
                 lastHandledMediaId = lastHandledControllerTransitionMediaId
             )
         ) {
@@ -3362,7 +3231,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         updateWidgetFromMediaItem(mediaItem)
         updatePlaybackQuality()
 
-        lastHandledControllerTransitionMediaId = transitionMediaId
+        lastHandledControllerTransitionMediaId = mediaItem?.occurrence ?: transitionMediaId
     }
     
     override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -3402,19 +3271,6 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
         }
 
-        if (appSettings.queuePersistenceEnabled.value) {
-            val currentIndex = player.currentMediaItemIndex
-            if (currentIndex != C.INDEX_UNSET) {
-                appSettings.setSavedQueueIndex(currentIndex)
-                // Reset position to 0L only when transitioning automatically to the next track.
-                // Do NOT wipe saved position on playlist change or seek (e.g. queue restoration).
-                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-                    appSettings.setSavedPlaybackPosition(0L)
-                }
-                Log.d(TAG, "Persisted queue index $currentIndex on track transition (reason=$reason)")
-            }
-        }
-
         if (transitionMediaId != null && ::rhythmPlayerEngine.isInitialized) {
             val cachedTags = ReplayGainCache.get(transitionMediaId)
             if (cachedTags != null) {
@@ -3447,7 +3303,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             updateWidgetFromMediaItem(mediaItem)
         }
 
-        lastHandledPlayerTransitionMediaId = transitionMediaId
+        lastHandledPlayerTransitionMediaId = mediaItem?.occurrence ?: transitionMediaId
     }
 
     private fun isPlaybackActiveForBroadcast(targetPlayer: Player = player): Boolean {
@@ -3481,7 +3337,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     ?.takeIf { it.isNotBlank() }
                     ?: mediaItem.mediaMetadata.albumTitle?.toString()
                     ?: "",
-                uri = mediaItem.requestMetadata.mediaUri ?: Uri.EMPTY,
+                uri = mediaItem.localConfiguration?.uri ?: mediaItem.requestMetadata.mediaUri ?: Uri.EMPTY,
                 artworkUri = mediaItem.mediaMetadata.artworkUri,
                 duration = player.duration.takeIf { it > 0 }
                     ?: mediaItem.mediaMetadata.durationMs?.takeIf { it > 0 }

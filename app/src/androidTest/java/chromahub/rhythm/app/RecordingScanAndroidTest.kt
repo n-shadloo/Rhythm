@@ -1,6 +1,14 @@
 package chromahub.rhythm.app
 
 import android.content.ContextWrapper
+import chromahub.rhythm.app.infrastructure.service.player.queueItem
+import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
+import chromahub.rhythm.app.infrastructure.service.player.occurrence
+import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
+import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
+import chromahub.rhythm.app.util.StoragePathUtils
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -57,6 +65,10 @@ class RecordingScanAndroidTest {
         var stamps = listOf(VolumeStamp("external_primary", "epoch", 3L))
         var fault = ""
         var onRead: suspend () -> Unit = {}
+        override fun current(asset: AssetEvidence) = volumes().any { it.volume == asset.volume &&
+            it.epoch == asset.epoch } && rows.any {
+                it.id.toString() == asset.alias && it.path == asset.path && it.volume == asset.volume
+            }
         override fun volumes(): List<VolumeStamp> {
             if (fault == "permission") throw SecurityException()
             return stamps
@@ -94,6 +106,134 @@ class RecordingScanAndroidTest {
             db.close()
             prefs.forEach(app::deleteSharedPreferences)
         }
+    }
+
+    @Test fun artworkUsesRecordingKeyAndNeverBareRow() = fixture { _, settings, engine ->
+        settings.setPreferSongArtwork(true)
+        val song = engine.performScan().single()
+        assertEquals(song.id, song.artworkUri?.lastPathSegment)
+    }
+
+    @Test fun disablingPersistenceAlsoDisablesOriginalQueueWrites() = fixture { _, settings, engine ->
+        settings.setQueuePersistenceEnabled(false)
+        val holder = chromahub.rhythm.app.features.local.presentation.viewmodel.QueueStateHolder()
+        holder.saveOriginalQueueState(engine.performScan(), "source")
+        assertTrue(settings.savedOriginalQueue.value.isEmpty())
+        assertEquals(null, settings.savedOriginalQueueSource.value)
+    }
+
+    @Test fun staleAndCrossVolumePreviewsCannotRedirectOrMutate() = fixture { db, _, engine ->
+        val assets = CurrentAsset(context, db, provider)
+        val first = engine.performScan().single()
+        assertEquals(first, assets.preview(first))
+        assertEquals(null, assets.preview(first.copy(uri = Uri.parse("content://media/other/audio/media/7"))))
+        assertEquals(null, assets.preview(first.copy(id = "7")))
+        val stream = first.copy(id = "provider::7", uri = Uri.parse("streaming://server/7"))
+        val queue = listOf(first.queueItem(), first.queueItem(), stream.queueItem())
+        assertNotEquals(queue[0].occurrence, queue[1].occurrence)
+        provider.rows = listOf(Row(digest = "b"))
+        assertEquals(null, assets.preview(first))
+        provider.rows = listOf(Row(id = 8))
+        val moved = engine.performScan().single()
+        assertEquals(null, assets.preview(first))
+        assertEquals(moved.uri, assets.resolve(first.id)?.uri)
+        val resolved = db.resolveQueue(queue)
+        assertEquals(queue.map { it.occurrence }, resolved.map { it.occurrence })
+        assertEquals(listOf(moved.uri, moved.uri, stream.uri), resolved.map { it.localConfiguration?.uri })
+        provider.rows = listOf(Row(id = 8, digest = "b"))
+        engine.performScan()
+        assertTrue(runCatching { db.resolveQueue(resolved) }.isFailure)
+        assertEquals(null, assets.resolve(first.id))
+        assertEquals(null, assets.forUri(first.uri))
+    }
+
+    @Test fun rejectsUngrantableOrCrossVolumeTrees() {
+        for (document in listOf("primary:Music", "home:Music", "primary:../Music", "missing:Music")) {
+            val tree = android.provider.DocumentsContract.buildTreeDocumentUri(
+                "com.android.externalstorage.documents", document)
+            assertEquals(null, StoragePathUtils.getPathFromTreeUri(context, tree))
+        }
+        assertEquals(null, StoragePathUtils.getPathFromTreeUri(context,
+            android.provider.DocumentsContract.buildTreeDocumentUri(
+                "com.android.providers.downloads.documents", "raw:/storage/other/Music")))
+    }
+
+    @Test fun importAndWritersSurviveInterruptionStaleFilesAndReopen() = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("INSERT INTO playlists VALUES('1','Liked',1,2,NULL)")
+        sql.execSQL("INSERT INTO playlist_songs VALUES('1','gone',9)")
+        sql.execSQL("INSERT INTO audio_bookmarks VALUES (1,?,'Original',246,'Label',5)", arrayOf(song.id))
+        sql.execSQL("INSERT INTO transition_rules VALUES ('p','PAIR',NULL,?,'gone','fade',3,'a','b',0,0,0,4)", arrayOf(song.id))
+        settings.prefs.edit().putString("favorite_songs", """["gone","provider::7"]""")
+            .putString("saved_queue", """["provider::7","gone","${song.id}","${song.id}"]""")
+            .putString("saved_original_queue", """["${song.id}","provider::7","${song.id}","gone"]""")
+            .putInt("saved_queue_index", 3).putLong("saved_playback_position", 233)
+            .putString("saved_original_queue_source", "Original list").putInt("saved_repeat_mode", 2)
+            .putBoolean("saved_shuffle_state", true)
+            .putString("recently_played", """["7","gone"]""")
+            .putString("blacklisted_songs", """["7"]""")
+            .putString("time_based_preferences", """{"12":["7","gone","provider::7"]}""")
+            .putString("mood_preferences", """{"morning":["gone","7"]}""")
+            .putString("song_lyrics_preferences", """{"${song.id}":"lrc"}""").commit()
+        context.getSharedPreferences("artwork_overrides", 0).edit().putBoolean("removed_${song.id}", true).commit()
+        fun store() = SavedLibrary(context, AppSettings(context, setup = true), db)
+        sql.execSQL("CREATE TRIGGER stop BEFORE INSERT ON personal_checkpoint BEGIN SELECT RAISE(ABORT,'full'); END")
+        assertTrue(runCatching { store().load() }.isFailure)
+        assertTrue(db.savedStateDao().links().isEmpty())
+        assertEquals(9, db.playlistDao().members("1").single().orderIndex)
+        sql.execSQL("DROP TRIGGER stop")
+        val initial = store().load()
+        val queue = SavedQueue.decode(checkNotNull(initial.payload))
+        assertEquals(3, queue.index)
+        assertEquals("Original list", queue.source)
+        assertEquals(233L, queue.position)
+        assertEquals(2, queue.repeat)
+        assertTrue(queue.shuffle)
+        val links = db.savedStateDao().links()
+        assertTrue(links.any { it.source == "bookmark" && it.original.contains("Original") })
+        assertTrue(links.any { it.source == "transition/to" && it.songId == "gone" })
+        assertTrue(links.any { it.source == "artwork_overrides" && it.songId == song.id })
+        assertTrue(links.any { it.source == "blacklisted_songs" && it.songId == "7" })
+        assertTrue(links.any { it.source == "song_lyrics_preferences" && it.songId == song.id })
+        assertEquals(listOf("7", "gone", "provider::7"), links.filter { it.source == "time_based_preferences/12" }.map { it.songId })
+        assertEquals(listOf("gone", "7"), links.filter { it.source == "mood_preferences/morning" }.map { it.songId })
+        val writers = List(3) { store() }
+        coroutineScope {
+            (0..20).map { i ->
+                async(kotlinx.coroutines.Dispatchers.IO) {
+                    writers[i % writers.size].favorites { ids ->
+                        if (!ids.add(song.id)) ids.remove(song.id)
+                        ids.add("other-$i")
+                    }
+                }
+            }.awaitAll()
+        }
+        val ids = db.savedStateDao().favorites()
+        assertEquals(24, ids.size)
+        assertEquals(listOf("gone", "provider::7"), ids.take(2))
+        assertTrue(song.id in ids)
+        assertEquals(ids, db.playlistDao().getSongIdsForPlaylist("1"))
+        val saved = checkNotNull(store().save(initial, queue.copy(position = 333), emptyList()))
+        assertEquals(null, store().save(initial, queue, emptyList()))
+        settings.prefs.edit().putString("saved_queue", """["stale"]""").putString("favorite_songs", "[]").commit()
+        val reopened = RhythmDatabase.openLibrary(context)
+        try {
+            val fresh = SavedLibrary(context, AppSettings(context, setup = true), reopened)
+            assertEquals(saved, fresh.load())
+            assertEquals(333L, settings.prefs.getLong("saved_playback_position", -1))
+            assertEquals(queue.slots.map { it.id }, AppSettings(context, setup = true).savedQueue.value)
+            assertEquals(null, fresh.save(saved.copy(epoch = saved.epoch + 1), queue, emptyList()))
+            assertEquals(ids, fresh.favorites().toList())
+            assertEquals(links, reopened.savedStateDao().links())
+        } finally { reopened.close() }
+        settings.setQueuePersistenceEnabled(false)
+        assertEquals(null, store().save(saved, queue, emptyList()))
+        settings.setQueuePersistenceEnabled(true)
+        assertEquals(null, store().load().payload)
+        assertEquals(null, store().save(saved, queue, emptyList()))
+        settings.setQueuePersistenceEnabled(false)
+        assertEquals(null, store().load().payload)
     }
 
     @Test fun incompleteInventoriesNeverPublishOrAdvanceBaseline() = fixture { db, settings, engine ->
@@ -164,6 +304,10 @@ class RecordingScanAndroidTest {
             assertEquals(listOf("7", "8"), buildList { while (it.moveToNext()) add(it.getString(0)) })
         }
         assertEquals(listOf(first.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        val saved = SavedLibrary(context, settings, db)
+        saved.favorites { it.add(first.id) }
+        val queue = SavedQueue.import(listOf(first.id, first.id), emptyList(), 1, 427, "source", false, 1)
+        checkNotNull(saved.save(saved.load(), queue, emptyList()))
         val copy = ForkArchive.publish(temp.root, "fixture") { SnapshotCapture(context, db).capture(it, null) { null } }
         val target = object : ContextWrapper(context) {
             override fun getApplicationContext() = this
@@ -179,6 +323,9 @@ class RecordingScanAndroidTest {
                 session.selected { _, restored ->
                     assertEquals(dao.recordings(), restored.recordingDao().recordings())
                     assertEquals(dao.history(), restored.recordingDao().history())
+                    assertEquals(db.savedStateDao().links(), restored.savedStateDao().links())
+                    assertEquals(listOf(first.id), restored.savedStateDao().favorites())
+                    assertEquals(db.savedStateDao().checkpoint(), restored.savedStateDao().checkpoint())
                     assertEquals(dao.inventory(), restored.recordingDao().inventory())
                     assertEquals(db.listeningStatsDao().getAllEngagements(), restored.listeningStatsDao().getAllEngagements())
                     assertEquals(listOf(first.id), restored.playlistDao().getSongIdsForPlaylist("p"))
@@ -290,9 +437,10 @@ class RecordingScanAndroidTest {
         assertEquals(old.uri, db.songDao().searchSongsFts("Saved").single().uri)
         sql.execSQL("DROP TRIGGER block_inventory")
         val moved = engine.performScan().single()
-        assertFalse(db.retireDeletedAsset(settings, first.id, old.uri))
-        assertTrue(db.retireDeletedAsset(settings, first.id, moved.uri.toString()))
-        assertFalse(db.retireDeletedAsset(settings, first.id, moved.uri.toString()))
+        assertFalse(db.retireDeletedAsset(settings, first.id, old.uri, 1))
+        assertFalse(db.retireDeletedAsset(settings, first.id, moved.uri.toString(), 1))
+        assertTrue(db.retireDeletedAsset(settings, first.id, moved.uri.toString(), 2))
+        assertFalse(db.retireDeletedAsset(settings, first.id, moved.uri.toString(), 2))
         assertEquals("deleted", dao.recordings().single().status)
         assertEquals("Saved", dao.recordings().single().song.title)
         assertNotEquals(first.id, engine.performScan().single().id)

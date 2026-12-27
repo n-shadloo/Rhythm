@@ -7,6 +7,8 @@
 
 package chromahub.rhythm.app.shared.presentation.components.bottomsheets
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
+import kotlinx.coroutines.launch
 import android.content.Context
 import android.content.Intent
 import android.widget.Toast
@@ -541,29 +543,33 @@ private fun SongShareGridItem(
 }
 
 fun shareSongAudioFile(context: Context, song: Song) {
-    try {
-        val resolvedUri = if (song.uri.scheme == "file" && !song.uri.path.isNullOrBlank()) {
-            runCatching {
-                FileProvider.getUriForFile(
-                    context,
-                    "${context.packageName}.provider",
-                    File(song.uri.path!!)
-                )
-            }.getOrDefault(song.uri)
-        } else {
-            song.uri
-        }
+    kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch {
+        try {
+            val target = if (song.uri.scheme in setOf("http", "https", "streaming") ||
+                song.id.startsWith("external_")) song else checkNotNull(CurrentAsset(context).resolve(song.id))
+            val resolvedUri = if (target.uri.scheme == "file" && !target.uri.path.isNullOrBlank()) {
+                runCatching {
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.provider",
+                        File(target.uri.path!!)
+                    )
+                }.getOrThrow()
+            } else {
+                target.uri
+            }
 
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/*"
-            putExtra(Intent.EXTRA_STREAM, resolvedUri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, resolvedUri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(
+                Intent.createChooser(shareIntent, context.getString(R.string.action_share))
+            )
+        } catch (_: Exception) {
+            Toast.makeText(context, R.string.materialplayerscreen_unable_to_share_file, Toast.LENGTH_SHORT).show()
         }
-        context.startActivity(
-            Intent.createChooser(shareIntent, context.getString(R.string.action_share))
-        )
-    } catch (_: Exception) {
-        Toast.makeText(context, R.string.materialplayerscreen_unable_to_share_file, Toast.LENGTH_SHORT).show()
     }
 }
 

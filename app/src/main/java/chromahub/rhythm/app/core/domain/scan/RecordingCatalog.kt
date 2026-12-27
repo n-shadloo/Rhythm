@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.core.domain.scan
 
+import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 import androidx.room.withTransaction
 import chromahub.rhythm.app.core.domain.backup.indexArtists
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
@@ -81,11 +82,17 @@ internal suspend fun RhythmDatabase.publishInventory(
         check(seen.add(id))
         val last = previous[id] ?: old?.song
         val reusedDate = Triple(asset.installation, asset.locator, asset.rawAdded) in priorDates
+        val art = fresh.artworkUri?.let { uri ->
+            if (uri.contains(".albumart/song/")) RhythmAlbumArtProvider.buildSongUri(
+                id, fresh.path, fresh.albumId, android.net.Uri.parse(fresh.uri),
+                settings.isLosslessArtworkActive.value
+            ).toString() else uri
+        }
         val song = last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
             dateAdded = old?.originalMs ?: 0L, albumId = fresh.albumId,
             artworkUri = last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") }
-                ?: fresh.artworkUri)
-            ?: fresh.copy(id = id, dateAdded = if (reusedDate) 0L else fresh.dateAdded)
+                ?: art)
+            ?: fresh.copy(id = id, artworkUri = art, dateAdded = if (reusedDate) 0L else fresh.dateAdded)
         visible.add(song)
         if (old == null) {
             val added = song.dateAdded.takeIf { it > 0 }
@@ -168,11 +175,11 @@ internal suspend fun RhythmDatabase.editCatalog(
 
 /** Only a confirmed device deletion can retire the binding and its live memberships. */
 internal suspend fun RhythmDatabase.retireDeletedAsset(
-    settings: AppSettings, id: String, locator: String
+    settings: AppSettings, id: String, locator: String, version: Long
 ): Boolean = withTransaction {
     val dao = recordingDao()
     val record = dao.active(listOf(id)).singleOrNull() ?: return@withTransaction false
-    if (record.song.uri != locator) return@withTransaction false
+    if (record.song.uri != locator || dao.binding(id)?.version != version) return@withTransaction false
     dao.close(id, System.currentTimeMillis())
     dao.update(listOf(record.copy(status = "deleted", revision = record.revision + 1)))
     songDao().deleteByIds(listOf(id))

@@ -5,10 +5,12 @@
 
 package chromahub.rhythm.app.util
 
+import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
+import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.app.PendingIntent
 import android.app.RemoteAction
 import android.content.ContentResolver
-import android.content.ContentUris
 import android.content.Context
 import android.content.IntentSender
 import android.graphics.Bitmap
@@ -57,6 +59,7 @@ class RecoverableSecurityExceptionWrapper(
  * This is used when the system needs user permission to modify a file
  */
 data class PendingWriteRequest(
+    val version: Long,
     val intentSender: IntentSender,
     val song: Song,
     val newTitle: String,
@@ -78,6 +81,7 @@ data class PendingWriteRequest(
  * This is used when the system needs user permission to modify multiple files at once
  */
 data class PendingBatchWriteRequest(
+    val versions: Map<String, Long>,
     val intentSender: android.content.IntentSender,
     val songs: List<Song>,
     val artist: String?,
@@ -94,6 +98,7 @@ data class PendingBatchWriteRequest(
  * Data class representing a pending lyrics write request for Android 11+
  */
 data class PendingLyricsWriteRequest(
+    val version: Long,
     val intentSender: IntentSender,
     val song: Song,
     val lyrics: String,
@@ -105,7 +110,8 @@ data class PendingLyricsWriteRequest(
  */
 data class PendingDeleteRequest(
     val intentSender: IntentSender,
-    val song: Song
+    val song: Song,
+    val version: Long
 )
 
 /**
@@ -325,8 +331,8 @@ object MediaUtils {
         }
     }
 
-    fun openArtworkDiskCacheDescriptor(baseCacheDir: File, filePath: String?): AssetFileDescriptor? {
-        val key = rawArtworkCacheKey(filePath) ?: return null
+    fun openArtworkDiskCacheDescriptor(baseCacheDir: File, filePath: String?, recordingId: String): AssetFileDescriptor? {
+        val key = rawArtworkCacheKey(filePath)?.let { "$recordingId|$it" } ?: return null
         return try {
             val l2Key = l2KeyForFile(key)
             if (!artL2FileNameRegex.matches(l2Key)) return null
@@ -381,6 +387,15 @@ object MediaUtils {
         }
     }
 
+    internal suspend fun previewArtwork(context: Context, song: Song): Uri? {
+        if (!song.isCatalogItem()) return song.artworkUri
+        val current = CurrentAsset(context).resolve(song.id) ?: return null
+        val uri = current.artworkUri
+        if (uri != null && uri.authority != MediaStore.AUTHORITY &&
+            (uri.scheme != "file" || uri.path?.let { File(it).isFile } == true)) return uri
+        return RhythmAlbumArtProvider.buildSongUri(current.id, current.path, current.albumId, current.uri)
+    }
+
     /**
      * Finds a song in MediaStore that matches the given external file URI.
      * This helps identify if an external file is actually in the user's library,
@@ -390,137 +405,13 @@ object MediaUtils {
      * @param uri The URI of the external file
      * @return A Song object from MediaStore if found, null otherwise
      */
-    fun findSongInMediaStore(context: Context, uri: Uri): Song? {
-        return try {
-            // Get the file path from the URI
-            val filePath = when (uri.scheme) {
-                "content" -> {
-                    val projection = arrayOf(MediaStore.Audio.Media.DATA)
-                    context.contentResolver.query(uri, projection, null, null, null)
-                        ?.use { cursor ->
-                            if (cursor.moveToFirst()) {
-                                val dataIndex =
-                                    cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
-                                cursor.getString(dataIndex)
-                            } else null
-                        }
-                }
-
-                "file" -> uri.path
-                else -> null
-            } ?: return null
-
-            Log.d(TAG, "Searching MediaStore for file: $filePath")
-
-            // Search MediaStore for this file path
-            val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-            } else {
-                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-            }
-
-            val projection = mutableListOf(
-                MediaStore.Audio.Media._ID,
-                MediaStore.Audio.Media.TITLE,
-                MediaStore.Audio.Media.ARTIST,
-                MediaStore.Audio.Media.ALBUM,
-                MediaStore.Audio.Media.ALBUM_ID,
-                MediaStore.Audio.Media.DURATION,
-                MediaStore.Audio.Media.TRACK,
-                MediaStore.Audio.Media.YEAR
-            ).apply {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    add(MediaStore.Audio.Media.DISC_NUMBER)
-                }
-            }.toTypedArray()
-
-            val selection = "${MediaStore.Audio.Media.DATA} = ?"
-            val selectionArgs = arrayOf(filePath)
-
-            context.contentResolver.query(collection, projection, selection, selectionArgs, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
-                        val titleIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
-                        val artistIndex =
-                            cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
-                        val albumIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
-                        val albumIdIndex =
-                            cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
-                        val durationIndex =
-                            cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
-                        val trackIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TRACK)
-                        val yearIndex = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.YEAR)
-
-                        val id = cursor.getLong(idIndex)
-                        val contentUri = ContentUris.withAppendedId(
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                            id
-                        )
-                        val albumArtUri = ContentUris.withAppendedId(
-                            ("content://media/external/audio/albumart").toUri(),
-                            cursor.getLong(albumIdIndex)
-                        )
-
-                        val rawArtist = cursor.getString(artistIndex) ?: "Unknown Artist"
-                        val rawTitle = cursor.getString(titleIndex)
-                        val rawAlbum = cursor.getString(albumIndex)
-                        val rawTrack = cursor.getInt(trackIndex)
-                        val rawYear = cursor.getInt(yearIndex)
-                        val discNumberIndex = cursor.getColumnIndex(MediaStore.Audio.Media.DISC_NUMBER)
-
-                        val parsedArtist = MetadataHeuristics.normalizeMetadataText(rawArtist) ?: "Unknown Artist"
-                        val parsedTitle = MetadataHeuristics.normalizeMetadataText(rawTitle) ?: "Unknown Title"
-                        val parsedAlbum = MetadataHeuristics.normalizeMetadataText(rawAlbum) ?: "Unknown Album"
-                        val parsedTrack = if (rawTrack >= 1000) rawTrack % 1000 else rawTrack
-                        val parsedDisc = if (discNumberIndex >= 0 && !cursor.isNull(discNumberIndex)) {
-                            cursor.getInt(discNumberIndex).takeIf { it > 0 }
-                                ?: if (rawTrack >= 1000) rawTrack / 1000 else 1
-                        } else if (rawTrack >= 1000) {
-                            rawTrack / 1000
-                        } else {
-                            1
-                        }
-                        var parsedYear = rawYear
-
-                        if (parsedYear == 0 && filePath.lowercase().endsWith(".flac")) {
-                            try {
-                                val file = File(filePath)
-                                if (file.exists() && file.canRead()) {
-                                    ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
-                                        val metadata = TagLib.getMetadata(fd.detachFd())
-                                        val dateVal = metadata?.propertyMap?.get("DATE")?.firstOrNull() ?: metadata?.propertyMap?.get("YEAR")?.firstOrNull()
-                                        parsedYear = MetadataHeuristics.parseYear(dateVal)
-                                    }
-                                }
-                            } catch (_: Exception) {}
-                        }
-
-                        Log.d(TAG, "Found matching song in MediaStore with ID: $id")
-
-                        return Song(
-                            id = "external_${java.util.UUID.randomUUID()}",
-                            dateAdded = 0L,
-                            dateModified = 0L,
-                            title = parsedTitle,
-                            artist = parsedArtist,
-                            album = parsedAlbum,
-                            albumId = cursor.getLong(albumIdIndex).toString(),
-                            duration = cursor.getLong(durationIndex),
-                            uri = contentUri,
-                            artworkUri = albumArtUri,
-                            trackNumber = parsedTrack,
-                            discNumber = parsedDisc,
-                            year = parsedYear
-                        )
-                    }
-                }
-
-            null
-        } catch (e: Exception) {
-            Log.e(TAG, "Error searching MediaStore", e)
-            null
+    suspend fun findSongInMediaStore(context: Context, uri: Uri): Song? {
+        val current = CurrentAsset(context).forUri(uri)
+        // A failed catalog lookup must not fall through to an unverified playback request.
+        if (uri.authority == MediaStore.AUTHORITY || uri.scheme == "file") {
+            requireNotNull(current) { "Unavailable audio asset" }
         }
+        return current
     }
 
     /**
@@ -859,7 +750,7 @@ object MediaUtils {
                     val songId = if (songIdIndex != -1) cursor.getLong(songIdIndex) else null
 
                     // Use enhanced genre detection with multiple fallbacks
-                    if (genre.isNullOrEmpty() && songId != null) {
+                    if (genre.isNullOrEmpty() && songId != null && songId in 1..Int.MAX_VALUE.toLong()) {
                         genre = getGenreForSong(context, song.uri, songId.toInt())
                     }
 
@@ -1473,7 +1364,7 @@ object MediaUtils {
      * Creates a write request for Android 11+ to get permission to embed lyrics in a file
      */
     @androidx.annotation.RequiresApi(android.os.Build.VERSION_CODES.R)
-    fun createWriteRequestForLyrics(
+    suspend fun createWriteRequestForLyrics(
         context: Context,
         song: Song,
         lyrics: String
@@ -1482,6 +1373,7 @@ object MediaUtils {
             val contentResolver = context.contentResolver
             Log.d(TAG, "Creating lyrics write request for song: ${song.title}")
 
+            val version = CurrentAsset(context).previewVersion(song) ?: return null
             val urisToModify = listOf(song.uri)
             val pendingIntent = MediaStore.createWriteRequest(contentResolver, urisToModify)
 
@@ -1495,6 +1387,7 @@ object MediaUtils {
             }
 
             PendingLyricsWriteRequest(
+                version = version,
                 intentSender = pendingIntent.intentSender,
                 song = song,
                 lyrics = lyrics,
@@ -2076,7 +1969,7 @@ object MediaUtils {
      * @return PendingWriteRequest with the IntentSender if successful, null otherwise
      */
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
-    fun createWriteRequestForSong(
+    suspend fun createWriteRequestForSong(
         context: Context,
         song: Song,
         newTitle: String,
@@ -2095,6 +1988,7 @@ object MediaUtils {
             val contentResolver = context.contentResolver
             Log.d(TAG, "Creating write request for song: ${song.title}")
 
+            val version = CurrentAsset(context).previewVersion(song) ?: return null
             val urisToModify = listOf(song.uri)
             val pendingIntent = MediaStore.createWriteRequest(contentResolver, urisToModify)
 
@@ -2122,6 +2016,7 @@ object MediaUtils {
             }
 
             PendingWriteRequest(
+                version = version,
                 intentSender = pendingIntent.intentSender,
                 song = song,
                 newTitle = newTitle,
@@ -2445,7 +2340,7 @@ object MediaUtils {
                         // Now get the genre name from the genres table
                         val genreNameProjection = arrayOf(MediaStore.Audio.Genres.NAME)
                         val genreNameCursor = contentResolver.query(
-                            MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI,
+                            MediaStore.Audio.Genres.getContentUri(songUri.pathSegments.first()),
                             genreNameProjection,
                             "${MediaStore.Audio.Genres._ID} = ?",
                             arrayOf(genreId.toString()),
@@ -2565,7 +2460,7 @@ object MediaUtils {
                             val genreId = genreValue.toLongOrNull()
                             if (genreId != null && genreId > 0) {
                                 // It's a genre ID, try to convert it to name
-                                return getGenreNameFromId(context.contentResolver, genreId)
+                                return getGenreNameFromId(context.contentResolver, songUri, genreId)
                             } else {
                                 // It's already a genre name
                                 return genreValue
@@ -2584,14 +2479,14 @@ object MediaUtils {
     /**
      * Converts a genre ID to genre name using the Genres table
      */
-    private fun getGenreNameFromId(contentResolver: ContentResolver, genreId: Long): String? {
+    private fun getGenreNameFromId(contentResolver: ContentResolver, songUri: Uri, genreId: Long): String? {
         return try {
             val projection = arrayOf(MediaStore.Audio.Genres.NAME)
             val selection = "${MediaStore.Audio.Genres._ID} = ?"
             val selectionArgs = arrayOf(genreId.toString())
 
             contentResolver.query(
-                MediaStore.Audio.Genres.EXTERNAL_CONTENT_URI,
+                MediaStore.Audio.Genres.getContentUri(songUri.pathSegments.first()),
                 projection,
                 selection,
                 selectionArgs,
@@ -2740,7 +2635,8 @@ object MediaUtils {
     fun extractRawEmbeddedArtworkBytes(
         context: Context,
         songUri: Uri,
-        filePath: String? = null
+        filePath: String? = null,
+        recordingId: String? = null
     ): ByteArray? {
         var embeddedArt: ByteArray? = null
         var fromTag = false
@@ -2751,7 +2647,7 @@ object MediaUtils {
             resolveFilePathFromUri(context, songUri)
         }
 
-        val cacheKey = rawArtworkCacheKey(resolvedFilePath)
+        val cacheKey = rawArtworkCacheKey(resolvedFilePath)?.let { "$recordingId|$it" }
         cacheKey?.let { key ->
             val cached = synchronized(rawArtworkCacheLock) { rawArtworkCache[key] }
             if (cached != null) {
@@ -3347,8 +3243,7 @@ object MediaUtils {
         }
     }
 
-    fun getSpecificVolumeUri(context: Context, songId: Long): Uri? =
-        UriMetadataUtils.getSpecificVolumeUri(context, songId)
+
 
     private fun updateFileMetadataWithTagLib(
         context: Context,

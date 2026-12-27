@@ -170,7 +170,7 @@ class TransitionController(
         expectedMediaId: String,
         player: Player = engine.masterPlayer,
     ): Boolean {
-        return generation == scheduleGeneration && player.currentMediaItem?.mediaId == expectedMediaId
+        return generation == scheduleGeneration && (player.currentMediaItem?.occurrence ?: player.currentMediaItem?.mediaId) == expectedMediaId
     }
 
     /** Re-attaches the listener when RhythmPlayerEngine swaps players */
@@ -377,7 +377,7 @@ class TransitionController(
             return
         }
 
-        val expectedMediaId = currentMediaItem.mediaId
+        val expectedMediaId = currentMediaItem.occurrence ?: currentMediaItem.mediaId
         val generation = nextScheduleGeneration()
         transitionSchedulerJob?.cancel()
 

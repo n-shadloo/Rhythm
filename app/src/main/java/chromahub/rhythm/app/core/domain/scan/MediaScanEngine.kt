@@ -292,7 +292,7 @@ class MediaScanEngine internal constructor(
                 }
 
                 val defaultArtworkUri = Uri.withAppendedPath(
-                    ("content://media/external/audio/albumart").toUri(),
+                    "content://media/${stamp.volume}/audio/albumart".toUri(),
                     albumId
                 ).toString()
 

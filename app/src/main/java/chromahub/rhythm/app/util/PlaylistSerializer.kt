@@ -5,7 +5,7 @@
 
 package chromahub.rhythm.app.util
 
-import chromahub.rhythm.app.core.domain.backup.BackupSongResolver
+import java.io.File
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
 import org.w3c.dom.Element
@@ -19,7 +19,7 @@ import javax.xml.parsers.DocumentBuilderFactory
  * XSPF (XML Shareable Playlist Format), and WPL (Windows Media Playlist).
  *
  * All XML parsing enforces strict XXE protection (external DTDs and entities disabled),
- * and song resolution delegates uniformly to [BackupSongResolver].
+ * and file entries must match an unambiguous location on the same volume.
  */
 object PlaylistSerializer {
 
@@ -227,31 +227,22 @@ object PlaylistSerializer {
     fun resolveEntries(
         entries: List<ParsedTrackEntry>,
         availableSongs: List<Song>,
-        extraFilePaths: Map<String, Song> = emptyMap(),
         baseDirectory: String? = null
     ): List<Song> {
-        if (entries.isEmpty() || availableSongs.isEmpty()) return emptyList()
-        val index = BackupSongResolver.SongIndex(availableSongs, extraFilePaths)
-        val matched = mutableListOf<Song>()
-        val seenIds = HashSet<String>()
-
-        entries.forEach { entry ->
-            val hit = index.resolve(
-                BackupSongResolver.ResolutionQuery(
-                    uri = entry.location,
-                    filePath = entry.location,
-                    title = entry.title,
-                    artist = entry.artist,
-                    album = entry.album,
-                    durationMs = entry.durationMs,
-                    baseDirectory = baseDirectory
-                )
-            )
-            if (hit != null && seenIds.add(hit.id)) {
-                matched.add(hit)
+        val locations = availableSongs.flatMap { song ->
+            listOfNotNull(song.uri.toString(), song.path).distinct().filter { it.isNotBlank() }.map { it to song }
+        }.groupBy({ it.first }, { it.second })
+        return entries.mapNotNull { entry ->
+            val location = entry.location
+            locations[location]?.let { return@mapNotNull it.singleOrNull() }
+            val path = when {
+                location.startsWith("file:///") -> runCatching { File(java.net.URI(location)).path }.getOrNull()
+                baseDirectory != null && !location.startsWith('/') && ':' !in location &&
+                    ".." !in location.split('/') -> File(baseDirectory, location.removePrefix("./")).path
+                else -> null
             }
-        }
-        return matched
+            path?.let { locations[it]?.singleOrNull() }
+        }.distinctBy { it.id }
     }
 
     private fun parseSecureXml(xmlContent: String): org.w3c.dom.Document {

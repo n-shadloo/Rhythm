@@ -9,6 +9,7 @@
 
 package chromahub.rhythm.app.util.coil
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.content.Context
 import android.net.Uri
 import android.provider.MediaStore
@@ -25,8 +26,6 @@ import okio.buffer
 import okio.source
 import java.io.ByteArrayInputStream
 
-import android.content.ContentUris
-import androidx.core.net.toUri
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 
@@ -43,61 +42,16 @@ class AudioArtworkFetcher(
 
     override suspend fun fetch(): FetchResult? {
         if (uri.authority == RhythmAlbumArtProvider.PROVIDER_AUTHORITY) {
-            val pathSegments = uri.pathSegments
-            val type = pathSegments.firstOrNull() ?: ""
-            val targetId = pathSegments.getOrNull(1) ?: ""
-            val songFilePath = uri.getQueryParameter("songFile")
-            val albumId = uri.getQueryParameter("albumId")
-
-            val songUri = if (type == "song") {
-                targetId.toLongOrNull()?.let { idLong ->
-                    ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, idLong)
-                } ?: Uri.EMPTY
-            } else {
-                Uri.EMPTY
-            }
-
-            val bytes = MediaUtils.extractRawEmbeddedArtworkBytes(context, songUri, songFilePath)
-            if (bytes != null && bytes.isNotEmpty()) {
-                val bufferedSource = ByteArrayInputStream(bytes).source().buffer()
-                val imageSource = ImageSource(source = bufferedSource, context = context)
-                return SourceResult(
-                    source = imageSource,
-                    mimeType = null,
-                    dataSource = DataSource.DISK
-                )
-            }
-
-            // Fallback to MediaStore album art if no embedded art is found
-            if (!albumId.isNullOrBlank()) {
-                val albumIdLong = albumId.toLongOrNull()
-                if (albumIdLong != null) {
-                    val mediaStoreAlbumArtUri = ContentUris.withAppendedId(
-                        "content://media/external/audio/albumart".toUri(),
-                        albumIdLong
-                    )
-                    try {
-                        context.contentResolver.openInputStream(mediaStoreAlbumArtUri)?.use { input ->
-                            val albumBytes = input.readBytes()
-                            if (albumBytes.isNotEmpty()) {
-                                val bufferedSource = ByteArrayInputStream(albumBytes).source().buffer()
-                                val imageSource = ImageSource(source = bufferedSource, context = context)
-                                return SourceResult(
-                                    source = imageSource,
-                                    mimeType = null,
-                                    dataSource = DataSource.DISK
-                                )
-                            }
-                        }
-                    } catch (_: Exception) {
-                    }
-                }
-            }
-
-            return null
+            val input = context.contentResolver.openInputStream(uri) ?: return null
+            return SourceResult(
+                source = ImageSource(source = input.source().buffer(), context = context),
+                mimeType = null,
+                dataSource = DataSource.DISK
+            )
         }
 
-        val bytes = MediaUtils.extractRawEmbeddedArtworkBytes(context, uri) ?: return null
+        val asset = CurrentAsset(context).forUri(uri) ?: return null
+        val bytes = MediaUtils.extractRawEmbeddedArtworkBytes(context, asset.uri, asset.path, asset.id) ?: return null
         val bufferedSource = ByteArrayInputStream(bytes).source().buffer()
         val imageSource = ImageSource(source = bufferedSource, context = context)
         return SourceResult(

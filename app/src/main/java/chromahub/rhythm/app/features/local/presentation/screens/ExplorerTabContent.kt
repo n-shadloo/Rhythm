@@ -1710,7 +1710,7 @@ fun Song.getSongPath(context: android.content.Context): String? {
         val uriPath = uri.path
         if (!uriPath.isNullOrBlank()) return uriPath
     }
-    return getFilePathFromUri(uri, context)
+    return null
 }
 
 fun findSongsInFolder(
@@ -1736,89 +1736,11 @@ fun findSongsInFolder(
 }
 
 fun buildSongPathMap(songs: List<Song>, context: android.content.Context): Map<String, Song> {
-    val pathMap = mutableMapOf<String, Song>()
-    val songsNeedingResolution = mutableListOf<Song>()
-
-    songs.forEach { song ->
-        val directPath = song.path?.takeIf { it.isNotBlank() }
-            ?: (if (song.uri.scheme == "file") song.uri.path?.takeIf { it.isNotBlank() } else null)
-
-        if (directPath != null) {
-            val normalizedPath = directPath.replace("//", "/").trimEnd('/')
-            pathMap[normalizedPath] = song
-        } else if (song.uri.scheme == "content") {
-            songsNeedingResolution.add(song)
-        }
-    }
-
-    if (songsNeedingResolution.isNotEmpty()) {
-        try {
-            val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.DATA)
-            val idToSongMap = songsNeedingResolution.associateBy { it.id }
-
-            songsNeedingResolution.chunked(500).forEach { chunk ->
-                val ids = chunk.map { it.id }
-                val selection = "${MediaStore.Audio.Media._ID} IN (${ids.joinToString(",") { "?" }})"
-                context.contentResolver.query(
-                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                    projection,
-                    selection,
-                    ids.toTypedArray(),
-                    null
-                )?.use { cursor ->
-                    val idCol = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
-                    val dataCol = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
-                    if (idCol >= 0 && dataCol >= 0) {
-                        while (cursor.moveToNext()) {
-                            val id = cursor.getString(idCol)
-                            val data = cursor.getString(dataCol)
-                            if (!data.isNullOrBlank()) {
-                                idToSongMap[id]?.let { song ->
-                                    val normalizedPath = data.replace("//", "/").trimEnd('/')
-                                    pathMap[normalizedPath] = song
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // Fallback to individual resolution if batch query fails
-            songsNeedingResolution.forEach { song ->
-                try {
-                    val resolved = song.getSongPath(context)
-                    if (!resolved.isNullOrBlank()) {
-                        val normalizedPath = resolved.replace("//", "/").trimEnd('/')
-                        pathMap[normalizedPath] = song
-                    }
-                } catch (_: Exception) {}
-            }
-        }
-    }
-
-    return pathMap
-}
-
-fun getFilePathFromUri(uri: android.net.Uri, context: android.content.Context): String? {
-    return try {
-        val projection = arrayOf(android.provider.MediaStore.Audio.Media.DATA)
-        val cursor = context.contentResolver.query(
-            uri,
-            projection,
-            null,
-            null,
-            null
-        )
-        
-        cursor?.use {
-            if (it.moveToFirst()) {
-                val columnIndex = it.getColumnIndexOrThrow(android.provider.MediaStore.Audio.Media.DATA)
-                it.getString(columnIndex)
-            } else null
-        }
-    } catch (e: Exception) {
-        null
-    }
+    return songs.mapNotNull { song ->
+        song.getSongPath(context)?.let { it.replace("//", "/").trimEnd('/') to song }
+    }.groupBy({ it.first }, { it.second }).mapNotNull { (path, candidates) ->
+        candidates.singleOrNull()?.let { path to it }
+    }.toMap()
 }
 
 fun countAudioFilesInDirectory(directory: File, audioExtensions: Set<String>): Int {

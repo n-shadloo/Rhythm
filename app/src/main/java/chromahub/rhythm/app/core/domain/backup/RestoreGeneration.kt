@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.core.domain.backup
 
+import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.room.Room
@@ -150,7 +151,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                     else -> error("Unknown preference type")
                 }
                 require(!sensitiveKey.containsMatchIn(key) && AppSettings.portableKey(key))
-                if (store in runtimeStores || runtimeKey.containsMatchIn(key)) {
+                if (store in runtimeStores || (key != "saved_playback_position" && runtimeKey.containsMatchIn(key))) {
                     hold(path, key, row.toString())
                 } else {
                     expected[key] = decoded
@@ -331,6 +332,15 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             db.query("PRAGMA foreign_key_check").use { check(!it.moveToFirst()) }
             db.query("SELECT 1 FROM playlist_songs GROUP BY playlistId,orderIndex HAVING count(*)>1 OR orderIndex<0").use {
                 check(!it.moveToFirst())
+            }
+            db.query("SELECT slot,revision,epoch,payload FROM personal_checkpoint").use { rows ->
+                if (rows.moveToFirst()) {
+                    check(rows.count == 1 && rows.getLong(0) == 1L && rows.getLong(1) >= 0 && rows.getLong(2) >= 0)
+                    if (!rows.isNull(3)) SavedQueue.decode(rows.getString(3))
+                }
+            }
+            db.query("SELECT songId,ordinal FROM personal_favorites ORDER BY ordinal").use { rows ->
+                while (rows.moveToNext()) check(rows.getString(0).isNotBlank() && rows.getLong(1) == rows.position.toLong())
             }
             db.query("""SELECT 1 FROM personal_recordings r
                 LEFT JOIN personal_bindings b ON b.recordingId=r.id AND b.active=1

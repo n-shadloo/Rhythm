@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.presentation.components.lyrics
 
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.RhythmAdaptiveModalSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.SheetAdaptiveType
 
@@ -499,7 +500,13 @@ fun LyricsEditorBottomSheet(
     ): Boolean = withContext(Dispatchers.IO) {
         if (parentDir == null || !parentDir.exists()) return@withContext false
         try {
+            val target = song?.let { CurrentAsset(context).preview(it) } ?: return@withContext false
+            val audio = File(target.path ?: return@withContext false)
+            if (audio.parentFile != parentDir || parentDir.canonicalFile != parentDir ||
+                File(destFileName).name != destFileName || File(destFileName).nameWithoutExtension != audio.nameWithoutExtension ||
+                File(destFileName).extension.lowercase() !in setOf("lrc", "txt", "srt", "ttml")) return@withContext false
             val destFile = File(parentDir, destFileName)
+            if (sourceUri == Uri.fromFile(destFile) || !destFile.createNewFile()) return@withContext false
             destFile.writeText(content)
             true
         } catch (e: Exception) {
