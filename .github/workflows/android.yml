@@ -32,7 +32,10 @@ jobs:
             caches/modules-2
             caches/build-cache-1
           gradle-home-cache-excludes: |
-            **/*.properties
+            caches/**/*.properties
+            **/gradle.properties
+            **/local.properties
+            **/signing.properties
             **/*.keystore
             **/*.jks
             **/*.p12
@@ -41,6 +44,15 @@ jobs:
             **/*.key
             **/*.apk
             **/*.aab
+      - name: Set aside incomplete Gradle distributions
+        shell: bash
+        run: |
+          # Older cache entries kept the wrapper's completion marker but stripped module descriptors.
+          for dist in "$GRADLE_USER_HOME"/wrapper/dists/gradle-9.9.3-bin/*/gradle-9.9.3; do
+            if [[ -d "$dist" && ! -f "$dist/lib/ant.properties" ]]; then
+              mv "${dist%/*}" "$RUNNER_TEMP/"
+            fi
+          done
       - name: Install Android build tools
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
