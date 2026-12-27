@@ -62,6 +62,8 @@ import chromahub.rhythm.app.shared.presentation.viewmodel.rememberMusicViewModel
 import chromahub.rhythm.app.shared.data.model.Artist
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
+import chromahub.rhythm.app.shared.data.repository.HistoryIndex
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.shared.presentation.components.Material3SettingsGroup
 import chromahub.rhythm.app.shared.presentation.components.Material3SettingsItem
 import chromahub.rhythm.app.shared.presentation.components.SettingsPalettes
@@ -110,8 +112,21 @@ fun RhythmStatsScreen(
         tabRowState.animateScrollToItem(index)
     }
 
+    var reviewing by remember { mutableStateOf(false) }
+    if (reviewing) {
+        val app = context.applicationContext
+        val index = remember { HistoryIndex(RhythmDatabase.getInstance(app)) }
+        HistoryReview(
+            load = { index.review(app, viewModel.getPlaybackStatsRepository()) },
+            decide = index::decide,
+            dismiss = { reviewing = false }
+        )
+    }
     CollapsibleHeaderScreen(
         title = context.getString(R.string.stats_title),
+        actions = {
+            TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.history_review)) }
+        },
         showBackButton = true,
         onBackClick = {
             HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
