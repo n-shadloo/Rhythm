@@ -157,6 +157,7 @@ class RhythmPlayerEngine(
     private val _pipelineTelemetry = MutableStateFlow(AudioPipelineTelemetry())
     val pipelineTelemetry: StateFlow<AudioPipelineTelemetry> = _pipelineTelemetry.asStateFlow()
 
+    internal var beforeHandoff: (suspend () -> Boolean)? = null
     private val onPlayerSwappedListeners = mutableListOf<(Player) -> Unit>()
 
     // Active Audio Session ID Flow — used for equalizer re-attachment
@@ -980,6 +981,7 @@ class RhythmPlayerEngine(
             .takeIf { it in 0 until outgoingMediaItemCount }
             ?: 0
 
+        val slot = outgoingPlayer.currentMediaItem?.occurrence
         val incomingMediaId = incomingPlayer.currentMediaItem?.mediaId
         val isSelfTransition = outgoingPlayer.currentMediaItem?.mediaId == incomingMediaId &&
             outgoingPlayer.currentMediaItem?.occurrence == incomingPlayer.currentMediaItem?.occurrence
@@ -1047,10 +1049,17 @@ class RhythmPlayerEngine(
             readinessChecks++
         }
 
+        val ready = try {
+            beforeHandoff?.invoke() != false
+        } catch (e: Exception) {
+            outgoingPlayer.removeListener(outgoingWatch)
+            throw e
+        }
         val userPausedDuringPriming = !outgoingPlayer.playWhenReady && !outgoingDeckFinished
         val incomingPrimed = incomingPlayer.playbackState == Player.STATE_READY &&
             incomingPlayer.playWhenReady
-        if (userPausedDuringPriming || (!incomingPrimed && !settings.isManualSkip)) {
+        if (!ready || outgoingPlayer.currentMediaItem?.occurrence != slot ||
+            userPausedDuringPriming || (!incomingPrimed && !settings.isManualSkip)) {
             Log.d(
                 TAG,
                 "Aborting transition before swap (userPaused=$userPausedDuringPriming, primed=$incomingPrimed, " +

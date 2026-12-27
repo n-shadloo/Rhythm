@@ -33,11 +33,16 @@ internal suspend fun RhythmDatabase.resolveQueue(items: List<MediaItem>): List<M
             mediaMetadata.extras?.getBoolean(LOCAL) == true || mediaId.startsWith("local_")
     }
     val local = items.filter { it.local() }
-    if (local.isEmpty()) return items
-    val byId = recordingDao().playable(local.map { it.mediaId }.distinct())
+    val byId = if (local.isEmpty()) emptyMap() else recordingDao().playable(local.map { it.mediaId }.distinct())
         .associateBy { it.song.id }
     return items.map { item ->
-        if (!item.local()) return@map item
+        if (!item.local()) {
+            if (item.occurrence != null) return@map item
+            val extras = Bundle(item.mediaMetadata.extras ?: Bundle()).apply {
+                putString(OCCURRENCE, UUID.randomUUID().toString())
+            }
+            return@map item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setExtras(extras).build()).build()
+        }
         val binding = checkNotNull(byId[item.mediaId]) { "Unavailable recording" }
         val song = binding.song.toSong()
         val extras = item.mediaMetadata.extras

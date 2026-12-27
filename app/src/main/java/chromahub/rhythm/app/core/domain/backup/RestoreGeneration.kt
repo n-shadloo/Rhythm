@@ -1,6 +1,7 @@
 package chromahub.rhythm.app.core.domain.backup
 
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.features.local.data.database.verifyListening
 import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import android.content.Context
 import android.content.ContextWrapper
@@ -307,6 +308,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         }
         if (version >= 15) read { room ->
             HistoryIndex(room).reports()
+            if (version >= 16) verifyListening(room.openHelper.readableDatabase)
         }
         checkpoint("compared")
         // Compare the exact source first. Preserve its rows in the archive,

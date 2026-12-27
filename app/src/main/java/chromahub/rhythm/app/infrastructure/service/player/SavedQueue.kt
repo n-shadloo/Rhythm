@@ -17,7 +17,8 @@ internal data class SavedQueue(
     val position: Long,
     val source: String?,
     val shuffle: Boolean,
-    val repeat: Int
+    val repeat: Int,
+    val listenToken: String? = null
 ) {
     fun validate(): SavedQueue {
         val tokens = slots.map { it.token }.toSet()

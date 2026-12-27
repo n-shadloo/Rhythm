@@ -13,6 +13,8 @@ import chromahub.rhythm.app.core.domain.backup.ForkArchive
 import chromahub.rhythm.app.core.domain.backup.RoomEvidence
 import chromahub.rhythm.app.core.domain.backup.SnapshotStores
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
+import chromahub.rhythm.app.infrastructure.service.player.ListeningItem
+import chromahub.rhythm.app.infrastructure.service.player.ListeningMeter
 import chromahub.rhythm.app.shared.data.repository.HistoryIndex
 import chromahub.rhythm.app.shared.data.repository.HistoryTotal
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
@@ -235,6 +237,14 @@ class SnapshotAndroidTest {
     @Test fun coldRestoreReplayRollbackAndSecondInstallation() = runBlocking {
         fixture { db ->
             db.openHelper.writableDatabase.seed(5001)
+            val meter = ListeningMeter("test", java.time.ZoneId.of("UTC"))
+            val item = ListeningItem("slot", "local", "42", 1)
+            db.listeningDao().commit(meter.sample(1, item, true, 100, 86397000))
+            db.listeningDao().commit(meter.sample(1, item, true, 5100, 86402000))
+            val listen = checkNotNull(db.listeningDao().latest())
+            val facts = db.listeningDao().deltas(listen.token)
+            assertEquals(listOf(0L, 3000L, 2000L), facts.map { it.durationMs })
+            assertEquals("1970-01-02", listen.qualifiedDay)
             seedPrivateData()
             val prefs = context.getSharedPreferences("rhythm_preferences", 0)
             prefs.edit().putBoolean("auto_play_on_launch", true).commit()
@@ -245,6 +255,8 @@ class SnapshotAndroidTest {
             val uri = FileProvider.getUriForFile(app, "${app.packageName}.provider", destination)
             suspend fun verify(session: RestoreSession) {
                 session.selected { scope, room ->
+                    assertEquals(listen, room.listeningDao().latest())
+                    assertEquals(facts, room.listeningDao().deltas(listen.token))
                     assertEquals(5001, room.listeningStatsDao().getSpanCount())
                     assertEquals(listOf("gone", "remote::9", "42"), room.playlistDao().getSongIdsForPlaylist("p"))
                     assertEquals(listOf(9L), room.audioBookmarkDao().getAllBookmarks().map { it.id })
@@ -480,7 +492,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(15, sql.version)
+                        assertEquals(16, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -863,7 +875,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(15, before.version)
+            assertEquals(16, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

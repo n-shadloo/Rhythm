@@ -81,6 +81,8 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     private var anrWatchdog: ANRWatchdog? = null
     private var previousLaunchSession: chromahub.rhythm.app.util.diagnostics.SessionMarker.PreviousSession? = null
 
+    internal lateinit var setup: SetupRun
+        private set
     private var library: RestoreGeneration? = null
 
     override fun getFilesDir() = library?.filesDir ?: super.getFilesDir()
@@ -94,6 +96,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
         else super.getDatabasePath(name)
 
     private fun select(run: SetupRun) {
+        setup = run
         if (run.source != null) {
             library = RestoreGeneration(baseContext, noBackupFilesDir.resolve("restore-v1/${run.id}"))
         }

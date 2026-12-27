@@ -7,6 +7,7 @@ package chromahub.rhythm.app.infrastructure.service
 
 import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
 import chromahub.rhythm.app.util.MediaUtils
+import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 import chromahub.rhythm.app.infrastructure.service.player.ServiceQueue
 import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
 import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
@@ -106,6 +107,7 @@ import kotlinx.coroutines.flow.first
 class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     private var mediaSession: MediaLibrarySession? = null
     private lateinit var serviceQueue: ServiceQueue
+    private lateinit var listening: ListeningRecorder
     private lateinit var player: Player
     private lateinit var customCommands: List<CommandButton>
     private lateinit var preloadController: PreloadController
@@ -1150,7 +1152,19 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             Log.d(TAG, "Restored player repeat mode: ${player.repeatMode}")
         }
         
-        serviceQueue = ServiceQueue(this, serviceScope, { rhythmPlayerEngine.masterPlayer as ExoPlayer }) {
+        val setup = RhythmApplication.instance.setup
+        listening = ListeningRecorder(RhythmDatabase.getInstance(this), serviceScope, setup.installation,
+            java.time.ZoneId.of(setup.zone)) { interrupted ->
+            val message = if (interrupted) chromahub.rhythm.app.R.string.listening_interrupted
+                else chromahub.rhythm.app.R.string.listening_failed
+            ContextCompat.getMainExecutor(applicationContext).execute {
+                Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+            }
+        }
+        listening.attach(rhythmPlayerEngine.masterPlayer)
+        rhythmPlayerEngine.beforeHandoff = { listening.cutoff() }
+        serviceQueue = ServiceQueue(this, serviceScope, { rhythmPlayerEngine.masterPlayer as ExoPlayer },
+            listening = listening) {
             if (::transitionController.isInitialized) transitionController.cancelPendingTransition()
             rhythmPlayerEngine.cancelNext()
             lastPreloadedQueueSnapshot = null
@@ -1159,6 +1173,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         // Register player swap listener for crossfade transitions
         val swapListener: (Player) -> Unit = { newPlayer ->
+            listening.attach(newPlayer)
             Log.d(TAG, "Player swapped during crossfade transition")
             val oldPlayer = player
             val wrappedNewPlayer = wrapPlayer(newPlayer)
@@ -2701,6 +2716,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     override fun onDestroy() {
         if (setupBlocked) return super.onDestroy()
+        if (::listening.isInitialized) listening.release()
         if (::serviceQueue.isInitialized) serviceQueue.capture(final = true)
         instanceForWidgetAndLyricsOnly = null
         Log.d(TAG, "Service being destroyed")
