@@ -1150,8 +1150,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">إحصائيات Rhythm.</string>
     <string name="stats_today">اليوم</string>
-    <string name="stats_this_week">هذا الأسبوع</string>
-    <string name="stats_this_month">هذا الشهر</string>
+    <string name="stats_last_seven">آخر 7 أيام</string>
+    <string name="stats_last_thirty">آخر 30 يومًا</string>
     <string name="stats_all_time">في كل الأوقات</string>
     <string name="stats_total_listening_time">إجمالي وقت الاستماع</string>
     <!-- Cache Management Complete -->

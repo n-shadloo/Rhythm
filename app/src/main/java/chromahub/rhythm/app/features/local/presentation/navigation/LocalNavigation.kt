@@ -129,7 +129,13 @@ import chromahub.rhythm.app.util.rememberOffMain
 import chromahub.rhythm.app.util.DevicePosture
 import chromahub.rhythm.app.util.rememberDevicePosture
 import androidx.navigation.NavHostController
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavType
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import chromahub.rhythm.app.shared.data.repository.StatsOrder
+import chromahub.rhythm.app.shared.presentation.screens.CategoryDimension
+import chromahub.rhythm.app.shared.presentation.screens.STATS_DETAIL
+import chromahub.rhythm.app.shared.presentation.screens.StatsDetail
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
@@ -1033,8 +1039,6 @@ private fun LocalNavigationContent(
     val streamingAlbumCatalog = remember(streamingSavedAlbums, streamingNewReleases, streamingDownloadedAlbums) {
         (streamingSavedAlbums + streamingNewReleases + streamingDownloadedAlbums).distinctBy { it.id }
     }
-    val playbackStatsSummary by viewModel.playbackStatsSummary.collectAsState()
-    val listeningTime by viewModel.listeningTime.collectAsState()
 
     var showStreamingAddToPlaylist by remember { mutableStateOf(false) }
     var selectedStreamingSongForPlaylist by remember { mutableStateOf<StreamingSong?>(null) }
@@ -2659,6 +2663,8 @@ private fun LocalNavigationContent(
                         RhythmStatsScreen(navController = navController, viewModel = viewModel)
                     }
                 }
+
+                statsDetail(navController, viewModel.getPlaybackStatsRepository(), appSettings)
 
                 composable(
                     route = Screen.ReRhythm.route,
@@ -5415,5 +5421,23 @@ private fun FloatingNavSearchButton(
             contentDescription = stringResource(R.string.cd_search),
             modifier = Modifier.size(25.dp)
         )
+    }
+}
+
+internal fun NavGraphBuilder.statsDetail(
+    nav: androidx.navigation.NavController, repo: PlaybackStatsRepository, settings: AppSettings
+) {
+    composable(STATS_DETAIL, arguments = listOf(navArgument("song") {
+        type = NavType.StringType
+        nullable = true
+        defaultValue = null
+    })) { entry ->
+        val args = requireNotNull(entry.arguments)
+        val hours by settings.useHoursInTimeFormat.collectAsState()
+        SlideUpCornerWrapper {
+            StatsDetail(nav, repo, CategoryDimension.valueOf(requireNotNull(args.getString("category"))),
+                requireNotNull(args.getString("period")), StatsOrder.valueOf(requireNotNull(args.getString("order"))),
+                args.getString("song"), hours)
+        }
     }
 }

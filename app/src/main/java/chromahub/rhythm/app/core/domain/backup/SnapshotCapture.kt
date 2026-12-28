@@ -5,6 +5,7 @@ import android.util.AtomicFile
 import androidx.room.withTransaction
 import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import com.google.gson.JsonArray
@@ -125,12 +126,14 @@ internal class SnapshotCapture(
             addProperty("versionCode", BuildConfig.VERSION_CODE)
             addProperty("package", context.packageName)
             addProperty("historyPolicy", "legacy_observations")
+            addProperty("shadowPolicy", 1)
+            addProperty("listeningPolicy", chromahub.rhythm.app.features.local.data.database.LIVE_POLICY)
             add("referenceRoots", JsonObject().apply {
                 addProperty("files", context.filesDir.absolutePath)
                 addProperty("cache", context.cacheDir.absolutePath)
             })
             addProperty("pendingActions", "hold_for_review")
-            addProperty("zone", ZoneId.systemDefault().id)
+            addProperty("zone", playback?.zone?.id ?: installedRun(context)?.zone ?: ZoneId.systemDefault().id)
             add("gaps", gaps)
             add("excluded", JsonArray().apply {
                 add("credentials_and_sessions")
@@ -141,10 +144,10 @@ internal class SnapshotCapture(
                 add("derived_streaming_catalog_and_fetch_checkpoints")
             })
         }
-        suspend fun pin() = database.withTransaction {
+        suspend fun pin(through: Long?) = database.withTransaction {
             val prefs = preferences()
             val checkpoint = boundary()
-            val cutoff = System.currentTimeMillis()
+            val cutoff = through ?: System.currentTimeMillis()
             check(prefs == preferences()) { "Preferences changed at cutoff" }
             manifest.addProperty("cutoffMs", cutoff)
             if (checkpoint != null) {
@@ -194,7 +197,8 @@ internal class SnapshotCapture(
                 absent.remove(name)
             }
         }
-        if (playback == null) pin() else playback.withWriterCutoff { pin() }
+        playback?.activate()
+        ListeningRecorder.withCutoff(database) { pin(it) }
 
         // Attachments can be large. Do not block playback during their transfer.
         // Verify the same bytes on both sides of the database cutoff.

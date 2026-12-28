@@ -1,6 +1,7 @@
 package chromahub.rhythm.app.features.local.data.database.dao
 
 import androidx.room.Dao
+import chromahub.rhythm.app.features.local.data.database.CreditRevision
 import androidx.room.Embedded
 import androidx.room.Insert
 import androidx.room.Query
@@ -13,6 +14,17 @@ import chromahub.rhythm.app.features.local.data.database.entity.VolumeInventory
 
 @Dao
 interface RecordingDao {
+    @Insert suspend fun recordCredits(rows: List<CreditRevision>)
+
+    @Query("SELECT * FROM personal_credit_revisions ORDER BY recordingId,revision")
+    suspend fun credits(): List<CreditRevision>
+
+    @Query("SELECT * FROM personal_credit_revisions WHERE recordingId=:id ORDER BY revision DESC LIMIT 1")
+    suspend fun lastCredits(id: String): CreditRevision?
+
+    @Query("SELECT * FROM personal_recordings WHERE id=:id")
+    suspend fun recording(id: String): Recording?
+
     @Query("SELECT * FROM personal_bindings WHERE recordingId=:id AND active=1")
     suspend fun binding(id: String): AssetBinding?
 
@@ -42,6 +54,9 @@ interface RecordingDao {
 
     @Query("SELECT * FROM personal_recordings")
     suspend fun recordings(): List<Recording>
+
+    @Query("SELECT * FROM personal_recordings WHERE id IN (:ids)")
+    suspend fun forStats(ids: List<String>): List<Recording>
 
     @Query("SELECT * FROM personal_bindings ORDER BY recordingId,version")
     suspend fun history(): List<AssetBinding>

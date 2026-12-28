@@ -363,9 +363,9 @@ internal fun ReRhythmTopSongSlide(reRhythm: ReRhythm, palette: StoryPalette, pau
                 Spacer(Modifier.height(if (metrics.isCompactHeight) 14.dp else 20.dp))
 
                 StoryReveal(paused, delayMs = 480) {
-                    val playCount = song?.playCount ?: 0
+                    val playCount = song?.playCount ?: 0L
                     Text(
-                        text = pluralStringResource(R.plurals.recap_plays, playCount, playCount) + "  ·  " +
+                        text = pluralStringResource(R.plurals.recap_plays, playCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), playCount) + "  ·  " +
                             stringResource(
                                 R.string.recap_story_minutes_short,
                                 shortDuration(song?.totalDurationMs ?: 0L)
@@ -633,7 +633,7 @@ internal fun ReRhythmTopArtistsSlide(
                         Spacer(Modifier.height(4.dp))
                         StoryReveal(paused, delayMs = 280) {
                             Text(
-                                text = pluralStringResource(R.plurals.recap_artist_stats, hero.playCount, hero.playCount),
+                                text = pluralStringResource(R.plurals.recap_artist_stats, hero.playCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), hero.playCount),
                                 style = StoryStyles.label(15, secondaryText, FontWeight.Medium)
                             )
                         }
@@ -684,7 +684,7 @@ internal fun ReRhythmTopArtistsSlide(
                             )
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = pluralStringResource(R.plurals.recap_plays, artist.playCount, artist.playCount),
+                                text = pluralStringResource(R.plurals.recap_plays, artist.playCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), artist.playCount),
                                 style = StoryStyles.label(14, secondaryText, FontWeight.Medium)
                             )
                         }
@@ -1247,7 +1247,7 @@ internal fun ReRhythmHabitsSlide(reRhythm: ReRhythm, palette: StoryPalette, paus
                     }
                     StoryReveal(paused, delayMs = 480, popFrom = 0.55f, modifier = Modifier.weight(1f).fillMaxHeight()) {
                         HabitTile(
-                            value = numberText(reRhythm.sessionCount.toLong()),
+                            value = numberText(reRhythm.sessionCount),
                             label = stringResource(R.string.recap_story_habit_sessions),
                             container = tile,
                             content = onTile,

@@ -1114,8 +1114,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm Statistiques</string>
     <string name="stats_today">Aujourd\'hui</string>
-    <string name="stats_this_week">Cette semaine</string>
-    <string name="stats_this_month">Ce mois-ci</string>
+    <string name="stats_last_seven">7 derniers jours</string>
+    <string name="stats_last_thirty">30 derniers jours</string>
     <string name="stats_all_time">Tout le temps</string>
     <string name="stats_total_listening_time">Durée totale d\'écoute</string>
     <!-- Cache Management Complete -->

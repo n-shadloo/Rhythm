@@ -17,6 +17,9 @@ import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
 import chromahub.rhythm.app.infrastructure.service.player.PreloadController
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.infrastructure.service.player.ListeningItem
+import chromahub.rhythm.app.infrastructure.service.player.ListeningMeter
+import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 import chromahub.rhythm.app.infrastructure.service.player.ServiceQueue
 import chromahub.rhythm.app.infrastructure.service.player.occurrence
 import kotlinx.coroutines.CoroutineScope
@@ -201,7 +204,7 @@ class InitialSetupAndroidTest {
         val history = context.filesDir.resolve("playback_history.json")
         history.writeText("""[{"songId":"gone","timestamp":20,"durationMs":10}]""")
         val sql = db.openHelper.writableDatabase
-        sql.execSQL("""CREATE TRIGGER block_insert BEFORE INSERT ON listening_spans
+        sql.execSQL("""CREATE TRIGGER block_insert BEFORE INSERT ON personal_occurrences
             BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
         val setup = InitialSetup(context, db, session, { "one" })
         check(runCatching { setup.start(false) }.isFailure)
@@ -210,7 +213,8 @@ class InitialSetupAndroidTest {
         assertNull(session.catalog.setup().jobs().single { it.name == "history" }.outcome)
         sql.execSQL("DROP TRIGGER block_insert")
         repeat(2) { setup.start(false) }
-        assertEquals(1, db.listeningStatsDao().getSpanCount())
+        assertEquals(0, db.listeningStatsDao().getSpanCount())
+        assertEquals("gone", db.historyDao().occurrences("library").single().originalId)
     }
 
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->
@@ -311,7 +315,12 @@ class InitialSetupAndroidTest {
         val library = SavedLibrary(context, settings, db)
         val original = checkNotNull(SavedQueue.import(listOf(song.id, song.id, song.id),
             listOf(song.id, song.id, song.id), 1, 313, "Synthetic", true, Player.REPEAT_MODE_ALL))
-        val queue = original.copy(traversal = original.slots.reversed().map { it.token })
+        val zone = java.time.ZoneId.of("UTC")
+        val meter = ListeningMeter("test", zone)
+        val current = ListeningItem(original.slots[1].token, "local", song.id, 1)
+        db.listeningDao().commit(meter.sample(1, current, true, 1, 1))
+        db.listeningDao().commit(meter.sample(1, current, false, 3001, 3001))
+        val queue = original.copy(traversal = original.slots.reversed().map { it.token }, listenToken = meter.token)
         checkNotNull(library.save(library.load(), queue, emptyList()))
         withContext(Dispatchers.Main) {
             val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
@@ -319,7 +328,9 @@ class InitialSetupAndroidTest {
             val factory = RhythmMediaDataSourceFactory.createMediaSourceFactory(app, assets)
             val player = ExoPlayer.Builder(app).setMediaSourceFactory(factory).build()
             var resets = 0
-            val service = ServiceQueue(context, scope, { player }, db, settings) { resets++ }
+            val recorder = ListeningRecorder(db, scope, "test", zone) { error("Cannot save listen") }
+            recorder.attach(player)
+            val service = ServiceQueue(context, scope, { player }, db, settings, recorder) { resets++ }
             val command = SessionCommand(RESTORE_QUEUE, Bundle.EMPTY)
             val callback = object : MediaSession.Callback {
                 override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo) =
@@ -364,7 +375,16 @@ class InitialSetupAndroidTest {
                 preload.addOrUpdateQueue(before)
                 preload.setPlayingIndex(1)
                 assertTrue(preload.getPreloadedMediaSource(before[2]) != null)
+                assertEquals(queue.listenToken, recorder.token)
+                player.seekTo(2, 100)
+                player.play()
+                withTimeout(6000) { while (!player.isPlaying) delay(10) }
+                delay(100)
+                player.pause()
                 player.seekTo(2, 427)
+                check(recorder.cutoff())
+                val paused = checkNotNull(db.listeningDao().latest())
+                check(paused.slot == queue.slots[2].token && paused.durationMs > 0)
                 service.capture()
                 assertFalse(requestQueue().getBoolean("restored"))
                 assertEquals(2, player.currentMediaItemIndex)
@@ -382,6 +402,11 @@ class InitialSetupAndroidTest {
                 withTimeout(6000) { while (resets < 2) delay(20) }
                 withTimeout(6000) { while (player.playbackState != Player.STATE_READY) delay(20) }
                 assertNull(player.playerError)
+                check(recorder.cutoff())
+                assertEquals(paused.token, recorder.token)
+                assertEquals(paused.durationMs, db.listeningDao().latest()?.durationMs)
+                val rebound = db.listeningDao().deltas(paused.token).mapNotNull { it.rebind }
+                assertTrue(rebound.size >= 2 && rebound.distinct().size == 1)
                 val after = List(3) { player.getMediaItemAt(it) }
                 preload.addOrUpdateQueue(after)
                 assertNull(preload.getPreloadedMediaSource(before[2]))
@@ -421,6 +446,8 @@ class InitialSetupAndroidTest {
                 assertEquals(427L, player.currentPosition)
                 assertFalse(player.isPlaying)
             } finally {
+                recorder.release()
+                ListeningRecorder.withCutoff(db) {}
                 scope.cancel()
                 controller.release()
                 session.release()

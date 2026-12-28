@@ -2,6 +2,8 @@ package chromahub.rhythm.app.core.domain.scan
 
 import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 import androidx.room.withTransaction
+import chromahub.rhythm.app.features.local.data.database.CreditRevision
+import chromahub.rhythm.app.features.local.data.database.Credits
 import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
 import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
 import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
@@ -104,7 +106,7 @@ internal suspend fun RhythmDatabase.publishInventory(
                 if (added != null) "mediastore_seconds" else "unknown", "active", 1, 1))
         } else if (old.song != song || old.status != "active" || binding.asset != asset) {
             updates.add(old.copy(song = song, status = "active", revision = old.revision + 1,
-                metadataRevision = old.metadataRevision + if (last != old.song) 1 else 0))
+                metadataRevision = old.metadataRevision + if (last != old.song || Credits(song) != Credits(old.song)) 1 else 0))
         }
         if (binding?.active != true || binding.asset != asset) {
             if (binding?.active == true) close.add(id)
@@ -132,6 +134,7 @@ internal suspend fun RhythmDatabase.publishInventory(
     check(updates.none { workDao().owner(it.song.id) != null }) { "Recording still reserved" }
     close.forEach { dao.close(it, now) }
     dao.insert(additions)
+    dao.recordCredits(updates.mapNotNull { CreditRevision.between(records.getValue(it.song.id), it) })
     dao.update(updates)
     dao.bind(bindings)
     // Commit enrollment with publication. No gap between a visible change
@@ -182,6 +185,7 @@ internal suspend fun RhythmDatabase.editCatalog(
         }
         old.copy(song = next, revision = old.revision + 1, metadataRevision = old.metadataRevision + 1)
     }
+    dao.recordCredits(updated.mapNotNull { CreditRevision.between(current.getValue(it.song.id), it) })
     dao.update(updated)
     songDao().upsertAll(changes)
     val artistsChanged = changes.any {
@@ -190,6 +194,28 @@ internal suspend fun RhythmDatabase.editCatalog(
     }
     if (artistsChanged) indexArtists(this, settings, songDao().getAllSongs())
     true
+}
+
+/** A deleted recording has no searchable song row. Its protected identity and credits survive. */
+internal suspend fun RhythmDatabase.reviseCredits(
+    settings: AppSettings, id: String, expected: Long, credits: Credits
+): Boolean = withTransaction {
+    val dao = recordingDao()
+    val old = dao.recording(id) ?: return@withTransaction false
+    if (old.metadataRevision != expected || workDao().owner(id) != null) return@withTransaction false
+    val song = credits.applyTo(old.song)
+    if (song == old.song) return@withTransaction true
+    if (old.status == "active") return@withTransaction editCatalog(settings, dao.revision(), listOf(song))
+    val next = old.copy(song = song, revision = old.revision + 1, metadataRevision = expected + 1)
+    dao.recordCredits(listOf(checkNotNull(CreditRevision.between(old, next))))
+    dao.update(listOf(next))
+    true
+}
+
+internal suspend fun RhythmDatabase.undoCredits(settings: AppSettings, id: String, revision: Long) = withTransaction {
+    val last = recordingDao().lastCredits(id) ?: return@withTransaction false
+    last.checkIntegrity()
+    last.revision == revision && reviseCredits(settings, id, revision, last.previous())
 }
 
 /** Only a confirmed device deletion can retire the binding and its live memberships. */

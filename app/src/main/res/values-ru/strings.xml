@@ -1126,8 +1126,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm Статистика</string>
     <string name="stats_today">Сегодня</string>
-    <string name="stats_this_week">На этой неделе</string>
-    <string name="stats_this_month">В этом месяце</string>
+    <string name="stats_last_seven">Последние 7 дней</string>
+    <string name="stats_last_thirty">Последние 30 дней</string>
     <string name="stats_all_time">Все время</string>
     <string name="stats_total_listening_time">Общее время прослушивания</string>
     <!-- Cache Management Complete -->

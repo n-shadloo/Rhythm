@@ -7,6 +7,7 @@
 
 package chromahub.rhythm.app.shared.presentation.screens.settings
 
+import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.AdaptiveSheetScrollContainer
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.RhythmAdaptiveModalSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.SheetAdaptiveType
@@ -103,7 +104,6 @@ import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.util.GsonUtils
 import chromahub.rhythm.app.util.HapticUtils
 import chromahub.rhythm.app.util.HapticType
@@ -189,7 +189,6 @@ fun RhythmGuardSettingsScreen(onBackClick: () -> Unit) {
     val timeoutStartedAtMs by appSettings.rhythmGuardTimeoutStartedAtMs.collectAsState()
     val timeoutCooldownUntilMs by appSettings.rhythmGuardTimeoutCooldownUntilMs.collectAsState()
 
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
 
     val stopPlaybackOnZeroVolume by appSettings.stopPlaybackOnZeroVolume.collectAsState()
     val rhythmGuardApplyVolumeLimitOnSpeaker by appSettings.rhythmGuardApplyVolumeLimitOnSpeaker.collectAsState()
@@ -200,16 +199,12 @@ fun RhythmGuardSettingsScreen(onBackClick: () -> Unit) {
     var todayExposureMs by remember { mutableLongStateOf(0L) }
     var weeklyAverageSessions by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(dailyListeningStats) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val weekSummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.WEEK)
-        }.getOrNull()
-
-        todayExposureMs = todaySummary?.totalDurationMs ?: 0L
-        weeklyAverageSessions = weekSummary?.averageSessionsPerDay ?: 0f
+    LaunchedEffect(playbackStatsRepository) {
+        playbackStatsRepository.changes.collectLatest {
+            val (today, week) = playbackStatsRepository.guard()
+            todayExposureMs = today.totalDurationMs
+            weeklyAverageSessions = week.averageSessionsPerDay
+        }
     }
 
     val nowEpochMs = System.currentTimeMillis()
@@ -1151,21 +1146,6 @@ fun RhythmGuardSettingsScreen(onBackClick: () -> Unit) {
         }
     }
 }
-
-
-
-fun rhythmGuardWeeklyAverageSessions(stats: Map<String, Long>): Float {
-    if (stats.isEmpty()) return 0f
-    val recentDays = stats.toList()
-        .sortedByDescending { it.first }
-        .take(7)
-        .map { it.second }
-
-    if (recentDays.isEmpty()) return 0f
-    return recentDays.average().toFloat()
-}
-
-
 
 internal data class RhythmGuardSafetySnapshot(
     val riskScore: Float,

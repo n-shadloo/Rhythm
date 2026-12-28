@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.presentation.navigation
 
+import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
@@ -103,7 +104,6 @@ import chromahub.rhythm.app.core.domain.model.AppMode
 import chromahub.rhythm.app.features.local.presentation.navigation.LocalNavigation
 import chromahub.rhythm.app.shared.data.repository.UserPreferencesRepository
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmWavyProgressLoader
 import chromahub.rhythm.app.shared.presentation.viewmodel.AppModeViewModel
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
@@ -389,14 +389,8 @@ private fun RhythmGuardWarningHost(
     val configuredBreakResumeMinutes by appSettings.rhythmGuardBreakResumeMinutes.collectAsState()
     val timeoutCooldownUntilMs by appSettings.rhythmGuardTimeoutCooldownUntilMs.collectAsState()
     val nextAllowedLimit by appSettings.rhythmGuardNextAllowedLimitMinutes.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
-    val songsPlayed by appSettings.songsPlayed.collectAsState()
-    val listeningTime by appSettings.listeningTime.collectAsState()
 
     val currentSong by musicViewModel.currentSong.collectAsState()
-    val currentProgress by musicViewModel.progress.collectAsState()
-    val currentDurationMs by musicViewModel.duration.collectAsState()
-    val currentIsPlaying by musicViewModel.isPlaying.collectAsState()
     val currentPlaybackDevice by musicViewModel.currentDevice.collectAsState()
     val currentSystemVolume = rememberSystemMusicVolumeFraction(context)
     var todayExposureMinutes by remember { mutableIntStateOf(0) }
@@ -556,28 +550,12 @@ private fun RhythmGuardWarningHost(
         }
     }
 
-    var cachedTodayDbDurationMs by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(auraMode, dailyListeningStats, songsPlayed, listeningTime, currentSong?.id) {
+    LaunchedEffect(auraMode, playbackStatsRepository) {
         if (auraMode == AppSettings.RHYTHM_GUARD_MODE_OFF) {
-            cachedTodayDbDurationMs = 0L
-            return@LaunchedEffect
+            todayExposureMinutes = 0
+        } else playbackStatsRepository.changes.collectLatest {
+            todayExposureMinutes = playbackStatsRepository.todayMinutes()
         }
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        cachedTodayDbDurationMs = todaySummary?.totalDurationMs ?: 0L
-    }
-
-    val activeSessionDurationMs = if (currentIsPlaying && currentDurationMs > 0) {
-        (currentProgress * currentDurationMs).toLong()
-    } else {
-        0L
-    }
-    val wholeExposureMinutes = ((cachedTodayDbDurationMs + activeSessionDurationMs) / 60000L)
-        .toInt()
-        .coerceAtLeast(0)
-    LaunchedEffect(wholeExposureMinutes) {
-        todayExposureMinutes = wholeExposureMinutes
     }
 
     LaunchedEffect(auraMode, manualWarningsEnabled, currentSong) {

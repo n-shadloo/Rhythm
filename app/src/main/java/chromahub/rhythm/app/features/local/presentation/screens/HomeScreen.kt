@@ -7,6 +7,7 @@
 
 package chromahub.rhythm.app.features.local.presentation.screens
 
+import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
@@ -331,27 +332,23 @@ fun HomeScreen(
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    var currentDate by remember { mutableStateOf(LocalDate.now()) }
+    val homeStatsRepo = remember(context) { PlaybackStatsRepository.getInstance(context) }
+    var currentDate by remember { mutableStateOf(LocalDate.now(homeStatsRepo.zone)) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                currentDate = LocalDate.now()
+                currentDate = LocalDate.now(homeStatsRepo.zone)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val homeStatsRepo = remember(context) { PlaybackStatsRepository.getInstance(context) }
-    val homeReRhythmSongs = if (isStreamingMode) streamingSongs else songs
     var activeHomeReRhythm by remember { mutableStateOf<ReRhythm?>(null) }
-    LaunchedEffect(currentDate, homeReRhythmSongs, isStreamingMode) {
-        activeHomeReRhythm = if (ReRhythmMath.isReRhythmSeason(currentDate)) {
-            runCatching {
-                homeStatsRepo.loadReRhythm(currentDate.year, homeReRhythmSongs)
-            }.getOrNull()
-        } else {
-            null
+    LaunchedEffect(currentDate, homeStatsRepo) {
+        homeStatsRepo.changes.collectLatest {
+            val date = LocalDate.now(homeStatsRepo.zone)
+            activeHomeReRhythm = if (ReRhythmMath.isReRhythmSeason(date)) homeStatsRepo.loadReRhythm(date.year) else null
         }
     }
 
@@ -773,9 +770,6 @@ private fun StreamingHomeBody(
     val rhythmGuardAge by appSettings.rhythmGuardAge.collectAsState()
     val rhythmGuardAlertThresholdMinutes by appSettings.rhythmGuardAlertThresholdMinutes.collectAsState()
     val rhythmGuardTimeoutUntilMs by appSettings.rhythmGuardTimeoutUntilMs.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
-    val persistedSongsPlayed by appSettings.songsPlayed.collectAsState()
-    val listeningTimeMs by appSettings.listeningTime.collectAsState()
 
     val rhythmGuardPolicy = remember(rhythmGuardAge) { appSettings.getRhythmGuardPolicy(rhythmGuardAge) }
     val rhythmGuardRecommendedMinutes = when (rhythmGuardMode) {
@@ -787,22 +781,10 @@ private fun StreamingHomeBody(
     val playbackStatsRepository = remember(context) { PlaybackStatsRepository.getInstance(context) }
     var todayListeningMinutes by remember { mutableIntStateOf(0) }
 
-    val currentProgress by musicViewModel.progress.collectAsState()
-    val currentDurationMs by musicViewModel.duration.collectAsState()
-    val currentIsPlaying by musicViewModel.isPlaying.collectAsState()
-
-    LaunchedEffect(dailyListeningStats, persistedSongsPlayed, listeningTimeMs, currentProgress, currentDurationMs, currentIsPlaying) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-        val activeSessionDurationMs = if (currentIsPlaying && currentDurationMs > 0) {
-            (currentProgress * currentDurationMs).toLong()
-        } else {
-            0L
+    LaunchedEffect(playbackStatsRepository) {
+        playbackStatsRepository.changes.collectLatest {
+            todayListeningMinutes = playbackStatsRepository.todayMinutes()
         }
-        val totalMs = dbDurationMs + activeSessionDurationMs
-        todayListeningMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)
     }
 
     val horizontalPadding = when (widthSizeClass) {
@@ -1463,9 +1445,6 @@ private fun ModernScrollableContent(
     val rhythmGuardAge by appSettings.rhythmGuardAge.collectAsState()
     val rhythmGuardAlertThresholdMinutes by appSettings.rhythmGuardAlertThresholdMinutes.collectAsState()
     val rhythmGuardTimeoutUntilMs by appSettings.rhythmGuardTimeoutUntilMs.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
-    val persistedSongsPlayed by appSettings.songsPlayed.collectAsState()
-    val listeningTimeMs by appSettings.listeningTime.collectAsState()
 
     val rhythmGuardPolicy = remember(rhythmGuardAge) { appSettings.getRhythmGuardPolicy(rhythmGuardAge) }
     val rhythmGuardRecommendedMinutes = when (rhythmGuardMode) {
@@ -1477,22 +1456,10 @@ private fun ModernScrollableContent(
     val playbackStatsRepository = remember(context) { PlaybackStatsRepository.getInstance(context) }
     var todayListeningMinutes by remember { mutableIntStateOf(0) }
 
-    val currentProgress by musicViewModel.progress.collectAsState()
-    val currentDurationMs by musicViewModel.duration.collectAsState()
-    val currentIsPlaying by musicViewModel.isPlaying.collectAsState()
-
-    LaunchedEffect(dailyListeningStats, persistedSongsPlayed, listeningTimeMs, currentProgress, currentDurationMs, currentIsPlaying) {
-        val todaySummary = runCatching {
-            playbackStatsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-        val activeSessionDurationMs = if (currentIsPlaying && currentDurationMs > 0) {
-            (currentProgress * currentDurationMs).toLong()
-        } else {
-            0L
+    LaunchedEffect(playbackStatsRepository) {
+        playbackStatsRepository.changes.collectLatest {
+            todayListeningMinutes = playbackStatsRepository.todayMinutes()
         }
-        val totalMs = dbDurationMs + activeSessionDurationMs
-        todayListeningMinutes = (totalMs / 60000L).toInt().coerceAtLeast(0)
     }
 
     // Discover widget card content visibility settings
@@ -2978,7 +2945,9 @@ private fun ModernListeningStatsSection(
     var statsSummary by remember { mutableStateOf<chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository.PlaybackStatsSummary?>(null) }
 
     LaunchedEffect(songs) {
-        statsSummary = viewModel.loadPlaybackStats(chromahub.rhythm.app.shared.data.repository.StatsTimeRange.ALL_TIME)
+        viewModel.getPlaybackStatsRepository().changes.collectLatest {
+            statsSummary = viewModel.loadPlaybackStats(StatsTimeRange.ALL_TIME)
+        }
     }
 
     val listeningTimeHours = remember(statsSummary) {

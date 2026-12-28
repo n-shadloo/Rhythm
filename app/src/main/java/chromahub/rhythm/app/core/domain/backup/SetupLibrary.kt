@@ -21,7 +21,6 @@ import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.network.NetworkClient
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRoomBridge
 import chromahub.rhythm.app.util.ArtistSeparator
 import chromahub.rhythm.app.util.AudioFormatDetector
 import com.google.gson.Gson
@@ -176,9 +175,6 @@ internal suspend fun checkHistory(
         Gson().fromJson(it, Array<PlaybackStatsRepository.PlaybackEvent>::class.java).toList()
     }
     check(events.all { it.songId.isNotBlank() })
-    val before = db.listeningStatsDao().getSpanCount()
-    val inserted = PlaybackStatsRoomBridge.backfillIfNeeded(context, db, events)
-    check(db.listeningStatsDao().getSpanCount() == before + inserted)
 }
 
 internal suspend fun preparePlaylists(db: RhythmDatabase, settings: AppSettings, cutoff: Long) {

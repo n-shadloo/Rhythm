@@ -1629,13 +1629,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     private val _smartPlaylistRecentlyPlayed = MutableStateFlow(prefs.getBoolean(KEY_SMART_PLAYLIST_RECENTLY_PLAYED, true))
     val smartPlaylistRecentlyPlayed: StateFlow<Boolean> = _smartPlaylistRecentlyPlayed.asStateFlow()
     
-    // User Statistics
-    private val _listeningTime = MutableStateFlow(safeLong(KEY_LISTENING_TIME, 0L))
-    val listeningTime: StateFlow<Long> = _listeningTime.asStateFlow()
-    
-    private val _songsPlayed = MutableStateFlow(prefs.getInt(KEY_SONGS_PLAYED, 0))
-    val songsPlayed: StateFlow<Int> = _songsPlayed.asStateFlow()
-
     private val _rhythmAuraMode = MutableStateFlow(
         sanitizeRhythmGuardMode(
             prefs.getString(
@@ -1753,23 +1746,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         _homeShowRhythmGuard.value = value
         prefs.edit { putBoolean(KEY_HOME_SHOW_RHYTHM_GUARD, value) }
     }
-    
-    private val _uniqueArtists = MutableStateFlow(prefs.getInt(KEY_UNIQUE_ARTISTS, 0))
-    val uniqueArtists: StateFlow<Int> = _uniqueArtists.asStateFlow()
-    
-    private val _genrePreferences = MutableStateFlow<Map<String, Int>>(
-        try {
-            val json = prefs.getString(KEY_GENRE_PREFERENCES, null)
-            if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
-            } else {
-                emptyMap()
-            }
-        } catch (e: Exception) {
-            emptyMap()
-        }
-    )
-    val genrePreferences: StateFlow<Map<String, Int>> = _genrePreferences.asStateFlow()
     
     private val _timeBasedPreferences = MutableStateFlow<Map<Int, List<String>>>(
         try {
@@ -1933,34 +1909,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     )
     val favoriteGenres: StateFlow<Map<String, Int>> = _favoriteGenres.asStateFlow()
     
-    private val _dailyListeningStats = MutableStateFlow<Map<String, Long>>(
-        try {
-            val json = prefs.getString(KEY_DAILY_LISTENING_STATS, null)
-            if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Long>>() {}.type)
-            } else {
-                emptyMap()
-            }
-        } catch (e: Exception) {
-            emptyMap()
-        }
-    )
-    val dailyListeningStats: StateFlow<Map<String, Long>> = _dailyListeningStats.asStateFlow()
-    
-    private val _weeklyTopArtists = MutableStateFlow<Map<String, Int>>(
-        try {
-            val json = prefs.getString(KEY_WEEKLY_TOP_ARTISTS, null)
-            if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
-            } else {
-                emptyMap()
-            }
-        } catch (e: Exception) {
-            emptyMap()
-        }
-    )
-    val weeklyTopArtists: StateFlow<Map<String, Int>> = _weeklyTopArtists.asStateFlow()
-    
     private val _moodPreferences = MutableStateFlow<Map<String, List<String>>>(
         try {
             val json = prefs.getString(KEY_MOOD_PREFERENCES, null)
@@ -1974,20 +1922,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         }
     )
     val moodPreferences: StateFlow<Map<String, List<String>>> = _moodPreferences.asStateFlow()
-
-    private val _songPlayCounts = MutableStateFlow<Map<String, Int>>(
-        try {
-            val json = prefs.getString(KEY_SONG_PLAY_COUNTS, null)
-            if (json != null) {
-                Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type)
-            } else {
-                emptyMap()
-            }
-        } catch (e: Exception) {
-            emptyMap()
-        }
-    )
-    val songPlayCounts: StateFlow<Map<String, Int>> = _songPlayCounts.asStateFlow()
 
     // Onboarding
     private val _onboardingCompleted = MutableStateFlow(prefs.getBoolean(KEY_ONBOARDING_COMPLETED, false))
@@ -3796,17 +3730,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         _smartPlaylistRecentlyPlayed.value = enabled
     }
     
-    // User Statistics Methods
-    fun setListeningTime(time: Long) {
-        prefs.edit { putLong(KEY_LISTENING_TIME, time) }
-        _listeningTime.value = time
-    }
-    
-    fun setSongsPlayed(count: Int) {
-        prefs.edit { putInt(KEY_SONGS_PLAYED, count) }
-        _songsPlayed.value = count
-    }
-
     fun setRhythmGuardMode(mode: String) {
         val normalizedMode = sanitizeRhythmGuardMode(mode)
         prefs.edit {
@@ -3987,29 +3910,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     @Deprecated("Use getRhythmGuardPolicy")
     fun getRhythmAuraPolicy(age: Int = _rhythmAuraAge.value): RhythmAuraPolicyBand = getRhythmGuardPolicy(age)
 
-    fun estimateRhythmGuardTodayListeningMinutes(
-        dailyListeningStats: Map<String, Long>,
-        songsPlayed: Int,
-        listeningTimeMs: Long
-    ): Int {
-        val today = java.time.LocalDate.now().toString()
-        val songsToday = (dailyListeningStats[today] ?: 0L).coerceAtLeast(0L)
-        if (songsToday == 0L) return 0
-
-        val safeSongsPlayed = songsPlayed.coerceAtLeast(1)
-        val averageSongMinutes = ((listeningTimeMs / (1000f * 60f)) / safeSongsPlayed)
-            .coerceIn(2.0f, 6.0f)
-
-        return (songsToday * averageSongMinutes).toInt().coerceAtLeast(0)
-    }
-
-    @Deprecated("Use estimateRhythmGuardTodayListeningMinutes")
-    fun estimateRhythmAuraTodayListeningMinutes(
-        dailyListeningStats: Map<String, Long>,
-        songsPlayed: Int,
-        listeningTimeMs: Long
-    ): Int = estimateRhythmGuardTodayListeningMinutes(dailyListeningStats, songsPlayed, listeningTimeMs)
-
     fun applyRhythmGuardAutoProfileForAge(age: Int) {
         val safeAge = age.coerceIn(8, 80)
         val policy = getRhythmGuardPolicy(safeAge)
@@ -4040,17 +3940,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
 
     @Deprecated("Use sanitizeRhythmGuardMode")
     private fun sanitizeRhythmAuraMode(mode: String?): String = sanitizeRhythmGuardMode(mode)
-    
-    fun setUniqueArtists(count: Int) {
-        prefs.edit { putInt(KEY_UNIQUE_ARTISTS, count) }
-        _uniqueArtists.value = count
-    }
-    
-    fun setGenrePreferences(preferences: Map<String, Int>) {
-        val json = Gson().toJson(preferences)
-        prefs.edit { putString(KEY_GENRE_PREFERENCES, json) }
-        _genrePreferences.value = preferences
-    }
     
     fun setTimeBasedPreferences(preferences: Map<Int, List<String>>) {
         val json = Gson().toJson(preferences)
@@ -4185,29 +4074,10 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         _favoriteGenres.value = genres
     }
     
-    fun updateDailyListeningStats(stats: Map<String, Long>) {
-        val json = Gson().toJson(stats)
-        prefs.edit { putString(KEY_DAILY_LISTENING_STATS, json) }
-        _dailyListeningStats.value = stats
-    }
-    
-    fun updateWeeklyTopArtists(artists: Map<String, Int>) {
-        val json = Gson().toJson(artists)
-        prefs.edit { putString(KEY_WEEKLY_TOP_ARTISTS, json) }
-        _weeklyTopArtists.value = artists
-    }
-    
     fun updateMoodPreferences(preferences: Map<String, List<String>>) {
         val json = Gson().toJson(preferences)
         prefs.edit { putString(KEY_MOOD_PREFERENCES, json) }
         _moodPreferences.value = preferences
-    }
-
-    // Song Play Counts Methods
-    fun setSongPlayCounts(counts: Map<String, Int>) {
-        val json = Gson().toJson(counts)
-        prefs.edit { putString(KEY_SONG_PLAY_COUNTS, json) }
-        _songPlayCounts.value = counts
     }
 
     // Onboarding Methods
@@ -5738,10 +5608,6 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         _playlists.value = prefs.getString(KEY_PLAYLISTS, null)
         _favoriteSongs.value = prefs.getString(KEY_FAVORITE_SONGS, null)
         
-        // User Statistics
-        _listeningTime.value = safeLong(KEY_LISTENING_TIME, 0L)
-        _songsPlayed.value = prefs.getInt(KEY_SONGS_PLAYED, 0)
-        _uniqueArtists.value = prefs.getInt(KEY_UNIQUE_ARTISTS, 0)
         _rhythmAuraMode.value = sanitizeRhythmGuardMode(
             prefs.getString(KEY_RHYTHM_GUARD_MODE, prefs.getString(KEY_RHYTHM_AURA_MODE, RHYTHM_GUARD_MODE_OFF))
         )
@@ -5780,24 +5646,9 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
             if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
-        _dailyListeningStats.value = try {
-            val json = prefs.getString(KEY_DAILY_LISTENING_STATS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Long>>() {}.type) else emptyMap()
-        } catch (e: Exception) { emptyMap() }
-        
-        _weeklyTopArtists.value = try {
-            val json = prefs.getString(KEY_WEEKLY_TOP_ARTISTS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
-        } catch (e: Exception) { emptyMap() }
-        
         _moodPreferences.value = try {
             val json = prefs.getString(KEY_MOOD_PREFERENCES, null)
             if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, List<String>>>() {}.type) else emptyMap()
-        } catch (e: Exception) { emptyMap() }
-        
-        _songPlayCounts.value = try {
-            val json = prefs.getString(KEY_SONG_PLAY_COUNTS, null)
-            if (json != null) Gson().fromJson(json, object : TypeToken<Map<String, Int>>() {}.type) else emptyMap()
         } catch (e: Exception) { emptyMap() }
         
         // Recently Played

@@ -1090,8 +1090,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm Statistik</string>
     <string name="stats_today">Hari ini</string>
-    <string name="stats_this_week">Minggu ini</string>
-    <string name="stats_this_month">Bulan Ini</string>
+    <string name="stats_last_seven">7 hari terakhir</string>
+    <string name="stats_last_thirty">30 hari terakhir</string>
     <string name="stats_all_time">Sepanjang Waktu</string>
     <string name="stats_total_listening_time">Total Waktu Mendengarkan</string>
     <!-- Cache Management Complete -->

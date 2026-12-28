@@ -86,9 +86,7 @@ import chromahub.rhythm.app.util.ImageUtils
 import chromahub.rhythm.app.util.ColorExtractor
 import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.MoreExecutors
-import com.google.gson.JsonObject
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.channels.Channel
@@ -139,6 +137,8 @@ import chromahub.rhythm.app.util.LyricsParser
 import chromahub.rhythm.app.util.ServiceStartUtils
 import chromahub.rhythm.app.utils.StatusBroadcaster
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import chromahub.rhythm.app.shared.data.repository.DynamicStats
+import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -380,11 +380,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Playback session tracking for accurate stats
-    private var currentPlaybackStartTime: Long = 0L
-    private var currentPlaybackAccumulatedTime: Long = 0L
-    private var currentPlaybackSongId: String? = null
-    private var isCurrentlyPlaying: Boolean = false
+    private var recentItemStarted = false
 
     // Broadcast receiver for service/widget state changes
     private val favoriteChangeReceiver = object : BroadcastReceiver() {
@@ -978,25 +974,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     )
     val sortOrder: StateFlow<SortOrder> = _sortOrder.asStateFlow()
 
-    // User preferences and statistics
-    private val _listeningTime = MutableStateFlow(appSettings.listeningTime.value)
-    val listeningTime: StateFlow<Long> = _listeningTime.asStateFlow()
-    
-    private val _songsPlayed = MutableStateFlow(appSettings.songsPlayed.value)
-    val songsPlayed: StateFlow<Int> = _songsPlayed.asStateFlow()
-    
-    private val _uniqueArtists = MutableStateFlow(appSettings.uniqueArtists.value)
-    val uniqueArtists: StateFlow<Int> = _uniqueArtists.asStateFlow()
-    
-    private val _genrePreferences = MutableStateFlow<Map<String, Int>>(appSettings.genrePreferences.value)
-    val genrePreferences: StateFlow<Map<String, Int>> = _genrePreferences.asStateFlow()
-    
+    private var listening: DynamicStats? = null
     private val _timeBasedPreferences = MutableStateFlow<Map<Int, List<String>>>(appSettings.timeBasedPreferences.value)
     val timeBasedPreferences: StateFlow<Map<Int, List<String>>> = _timeBasedPreferences.asStateFlow()
-
-    // Song play counts
-    private val _songPlayCounts = MutableStateFlow<Map<String, Int>>(appSettings.songPlayCounts.value)
-    val songPlayCounts: StateFlow<Map<String, Int>> = _songPlayCounts.asStateFlow()
 
     // Add initialization state tracking
     private val _isInitialized = MutableStateFlow(false)
@@ -1740,10 +1720,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val live = controller.mediaItemCount > 0
         if (live) {
             lastOccurrence = controller.currentMediaItem?.occurrence
-            if (controller.isPlaying && currentPlaybackSongId == null) {
-                currentPlaybackSongId = controller.currentMediaItem?.mediaId
-                resumePlaybackTracking()
-            }
+            recentItemStarted = controller.isPlaying
             syncQueueWithMediaController()
         }
         isPendingQueueRestoreInFlight = true
@@ -1779,15 +1756,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // causing severe UI lag and DB writes.
         // We now rely on the MediaStoreObserver to detect actual changes and trigger updates.
 
-        // Start listening time tracking (lightweight, can start immediately)
         viewModelScope.launch {
-            try {
-                startListeningTimeTracking()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error starting listening time tracking", e)
+            playbackStatsRepository.changes.collectLatest {
+                val next = playbackStatsRepository.dynamic()
+                val previous = listening
+                listening = next
+                if (appSettings.defaultPlaylistsEnabled.value && isPlaylistsLoaded) {
+                    if (next.mostPlayed != previous?.mostPlayed && appSettings.smartPlaylistMostPlayed.value) populateMostPlayedPlaylist()
+                    if (next.repeat != previous?.repeat && appSettings.smartPlaylistOnRepeat.value) populateOnRepeatPlaylist()
+                    if (next.forgotten != previous?.forgotten && appSettings.smartPlaylistForgottenFavorites.value) populateForgottenFavoritesPlaylist()
+                    if (next.recent != previous?.recent && appSettings.smartPlaylistRecentlyPlayed.value) populateRecentlyPlayedPlaylist()
+                }
             }
         }
-        
+
         // Startup staleness check: If MediaStore has changes, run background differential sync
         viewModelScope.launch(Dispatchers.IO) {
             delay(1200) // Allow UI transition to complete smoothly
@@ -2224,30 +2206,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 Log.d(TAG, "Background audio metadata extraction completed, updated $songsWithMetadata songs")
             }
         )
-    }
-    
-    private fun startListeningTimeTracking() {
-        viewModelScope.launch {
-            try {
-                // Only track listening time while actually playing
-                isPlaying.collectLatest { playing ->
-                    if (playing && _currentSong.value != null) {
-                        while (isActive) {
-                            delay(60000) // 1 minute
-                            // Double-check still playing after delay
-                            if (isPlaying.value && _currentSong.value != null) {
-                                val newTime = _listeningTime.value + 60000
-                                _listeningTime.value = newTime
-                                appSettings.setListeningTime(newTime)
-                            }
-                        }
-                    }
-                    // When not playing, collectLatest suspends until next change — no polling needed
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in listening time tracking", e)
-            }
-        }
     }
     
     private fun handleInitializationFailure(error: Exception) {
@@ -2906,25 +2864,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         metadataManagerHelper.cancelPendingBatchMetadataWrite()
     }
     
-    private val pendingPlays = java.util.concurrent.ConcurrentHashMap.newKeySet<Job>()
-
     suspend fun exportSnapshot(destination: Uri, passphrase: String) = withContext(Dispatchers.IO) {
-        pendingPlays.toList().joinAll()
         if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
         repository.backupRestoreManager.exportSnapshot(destination, passphrase, playbackStatsRepository) {
             withContext(Dispatchers.Main.immediate) {
-                check(pendingPlays.isEmpty() && !playbackStatsRepository.hasPendingWrites() &&
-                    savedPlaylistRevision == playlistRevision.get()) {
+                check(savedPlaylistRevision == playlistRevision.get()) {
                     "Playback or playlist changed during snapshot"
                 }
-                // Evidence of the open occurrence, never a finalized play or scrobble.
-                currentPlaybackSongId?.let { id ->
-                    JsonObject().apply {
-                        addProperty("songId", id)
-                        addProperty("elapsedMs", calculateActualPlaybackTime())
-                        addProperty("playing", isCurrentlyPlaying)
-                    }
-                }
+                // The snapshot pins the service ledger, including the open occurrence.
+                null
             }
         }
     }
@@ -2941,19 +2889,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun prepareRestore(): Boolean {
         fun idle() = !_isLibraryRefreshing.value && !_isMediaScanning.value &&
-            !_isPlaying.value && !isCurrentlyPlaying && mediaController?.playWhenReady != true
+            !_isPlaying.value && mediaController?.playWhenReady != true
         if (!idle()) return false
         return withContext(Dispatchers.IO) {
-            pendingPlays.toList().joinAll()
             if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
-            playbackStatsRepository.withWriterCutoff {
-                val app = getApplication<Application>()
+            val app = getApplication<Application>()
+            ListeningRecorder.withCutoff(RhythmDatabase.getInstance(app)) {
                 for (name in chromahub.rhythm.app.core.domain.backup.SnapshotStores.preferences) {
-                    if (!app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit()) return@withWriterCutoff false
+                    if (!app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit()) return@withCutoff false
                 }
                 withContext(Dispatchers.Main.immediate) {
-                    idle() && pendingPlays.isEmpty() && !playbackStatsRepository.hasPendingWrites() &&
-                        savedPlaylistRevision == playlistRevision.get() &&
+                    idle() && savedPlaylistRevision == playlistRevision.get() &&
                         chromahub.rhythm.app.core.domain.backup.RestoreSession.directory(app).mkdir()
                 }
             }
@@ -4029,9 +3975,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 stopPlaybackWatchdog()
             }
             
-            // Finalize stats for the previous song before switching
-            finalizePlaybackTracking()
-            
+            recentItemStarted = false
+
             // Reset progress to 0 for immediate UI feedback
             _progress.value = 0f
             
@@ -4085,10 +4030,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
-            if (!player.isPlaying || isRhythmGuardTimeoutActive() || currentPlaybackSongId != null) return
+            if (!player.isPlaying || isRhythmGuardTimeoutActive() || recentItemStarted) return
             val item = player.currentMediaItem ?: return
             val song = resolveSongFromMediaItem(item) ?: return
-            startPlaybackTracking(song.id)
+            recentItemStarted = true
             updateRecentlyPlayed(song)
         }
 
@@ -4108,12 +4053,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Check watchdog state when isPlaying changes
             checkPlaybackWatchdogState()
             
-            // Track play/pause for accurate stats
             if (isPlaying) {
-                resumePlaybackTracking()
                 startProgressUpdates()
             } else {
-                pausePlaybackTracking()
                 progressUpdateJob?.cancel()
 
             }
@@ -4879,13 +4821,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val recommended = getRecommendedSongs()
 
         // Scoring function using per-user play counts, favorites and recency
-        val playCounts = _songPlayCounts.value
+        val playCounts = listening?.counts.orEmpty()
         val favorites = _favoriteSongs.value
         val recentlyIds = _recentlyPlayed.value.map { it.id }.toSet()
         val recommendedIds = recommended.map { it.id }.toSet()
 
-        fun score(s: Song): Int {
-            var sc = (playCounts[s.id] ?: 0) * 2
+        fun score(s: Song): Long {
+            var sc = (playCounts[s.id] ?: 0L).coerceAtMost(Long.MAX_VALUE / 4) * 2
             if (favorites.contains(s.id)) sc += 50
             if (recentlyIds.contains(s.id)) sc += 10
             if (recommendedIds.contains(s.id)) sc += 20
@@ -5017,156 +4959,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         addSongsToQueue(songsToAdd)
     }
 
-    /**
-     * Calculate actual playback time for the current song
-     * Returns the accumulated listening time in milliseconds
-     */
-    private fun calculateActualPlaybackTime(): Long {
-        if (!isCurrentlyPlaying || currentPlaybackStartTime == 0L) {
-            return currentPlaybackAccumulatedTime
-        }
-        
-        // Add time since last play started
-        val currentTime = System.currentTimeMillis()
-        val additionalTime = (currentTime - currentPlaybackStartTime).coerceAtLeast(0L)
-        val totalTime = currentPlaybackAccumulatedTime + additionalTime
-        
-        // Cap at a reasonable maximum (4 hours) to prevent bugs from causing massive values
-        val maxReasonableDuration = 4 * 60 * 60 * 1000L // 4 hours in milliseconds
-        return totalTime.coerceAtMost(maxReasonableDuration)
-    }
-    
-    /**
-     * Start tracking playback time for a new song
-     * Note: We don't set isCurrentlyPlaying here - that's handled by onIsPlayingChanged
-     * to ensure we only track actual playback time, not buffering/loading time
-     */
-    private fun startPlaybackTracking(songId: String) {
-        val now = System.currentTimeMillis()
-        currentPlaybackSongId = songId
-        currentPlaybackAccumulatedTime = 0L
-        
-        val startedSong = _songs.value.find { it.id == songId } ?: _recentlyPlayed.value.find { it.id == songId }
-        if (startedSong != null) {
-            chromahub.rhythm.app.infrastructure.network.scrobble.MultiScrobblerManager
-                .getInstance(getApplication())
-                .nowPlaying(startedSong)
-        }
-        if (songId.startsWith("streaming://") || songId.contains("::")) {
-            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                try {
-                    val repository = chromahub.rhythm.app.features.streaming.di.StreamingMusicModule.provideStreamingMusicRepository(getApplication())
-                    repository.reportPlaybackStart(songId)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to scrobble playback start for song: $songId", e)
-                }
-            }
-        }
-        
-        // Check if player is actually playing right now
-        val actuallyPlaying = mediaController?.isPlaying == true
-        if (actuallyPlaying) {
-            currentPlaybackStartTime = now
-            isCurrentlyPlaying = true
-            Log.d(TAG, "Started playback tracking for song: $songId at $now (playing)")
-        } else {
-            // Reset start time - will be set when playback actually starts
-            currentPlaybackStartTime = 0L
-            isCurrentlyPlaying = false
-            Log.d(TAG, "Started playback tracking for song: $songId (not playing yet)")
-        }
-    }
-    
-    /**
-     * Resume playback tracking (after pause or when playback starts)
-     */
-    private fun resumePlaybackTracking() {
-        if (currentPlaybackSongId != null && !isCurrentlyPlaying) {
-            currentPlaybackStartTime = System.currentTimeMillis()
-            isCurrentlyPlaying = true
-            Log.d(TAG, "Resumed playback tracking at ${currentPlaybackStartTime}")
-        }
-    }
-    
-    /**
-     * Pause playback tracking
-     */
-    private fun pausePlaybackTracking() {
-        if (isCurrentlyPlaying && currentPlaybackStartTime > 0) {
-            val now = System.currentTimeMillis()
-            val sessionDuration = now - currentPlaybackStartTime
-            currentPlaybackAccumulatedTime += sessionDuration
-            isCurrentlyPlaying = false
-            Log.d(TAG, "Paused playback tracking. Session duration: ${sessionDuration}ms, Total accumulated: ${currentPlaybackAccumulatedTime}ms")
-        }
-    }
-    
-    /**
-     * Finalize playback tracking and record stats for the previous song
-     */
-    private fun finalizePlaybackTracking() {
-        val songId = currentPlaybackSongId
-        if (songId != null) {
-            val actualDuration = calculateActualPlaybackTime()
-            
-            // Only record if meaningful playback occurred (more than 3 seconds)
-            if (actualDuration >= 3000) {
-                val song = _songs.value.find { it.id == songId } ?: _recentlyPlayed.value.find { it.id == songId }
-                if (song != null) {
-                    Log.d(TAG, "Finalizing playback for '${song.title}': ${actualDuration}ms actual listening time")
-                    val play = viewModelScope.launch(Dispatchers.IO) {
-                        try {
-                            playbackStatsRepository.recordPlayback(
-                                song = song,
-                                durationMs = actualDuration
-                            )
-                            chromahub.rhythm.app.infrastructure.network.scrobble.MultiScrobblerManager
-                                .getInstance(getApplication())
-                                .submit(song, actualDuration, System.currentTimeMillis())
-                            if (appSettings.defaultPlaylistsEnabled.value) {
-                                if (appSettings.smartPlaylistRecentlyPlayed.value) {
-                                    populateRecentlyPlayedPlaylist()
-                                }
-                                if (appSettings.smartPlaylistOnRepeat.value) {
-                                    populateOnRepeatPlaylist()
-                                }
-                                if (appSettings.smartPlaylistMostPlayed.value) {
-                                    populateMostPlayedPlaylist()
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Failed to record playback or update dynamic playlists on playback finalized", e)
-                        }
-                    }
-                    pendingPlays.add(play)
-                    play.invokeOnCompletion { pendingPlays.remove(play) }
-                } else {
-                    Log.d(TAG, "Song not found for finalization: $songId")
-                }
-                
-                // Report playback stop/scrobble for streaming items
-                if (songId.startsWith("streaming://") || songId.contains("::")) {
-                    viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-                        try {
-                            val repository = chromahub.rhythm.app.features.streaming.di.StreamingMusicModule.provideStreamingMusicRepository(getApplication())
-                            repository.reportPlaybackStop(songId, actualDuration)
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to scrobble playback stop for song: $songId", e)
-                        }
-                    }
-                }
-            } else {
-                Log.d(TAG, "Skipping playback record for short duration: ${actualDuration}ms")
-            }
-            
-            // Reset tracking
-            currentPlaybackSongId = null
-            currentPlaybackStartTime = 0L
-            currentPlaybackAccumulatedTime = 0L
-            isCurrentlyPlaying = false
-        }
-    }
-
     private fun updateRecentlyPlayed(song: Song) {
         viewModelScope.launch {
             try {
@@ -5186,9 +4978,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Log the update
                 Log.d(TAG, "Updated recently played: ${currentList.size} songs, latest: ${song.title}")
                 
-                // Update various stats (but not playback time stats - those are tracked separately now)
-                updateDailyStats(song)
-                updateListeningStats(song)
+                updateMoodPreferences(song)
+                updateTimePreferences(song)
             } catch (e: Exception) {
                 Log.e(TAG, "Error updating recently played", e)
             }
@@ -5235,42 +5026,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 
             } catch (e: Exception) {
                 Log.e(TAG, "Error extracting colors from album art", e)
-            }
-        }
-    }
-
-    private fun updateDailyStats(song: Song) {
-        viewModelScope.launch {
-            try {
-                // Update daily listening stats
-                val today = java.time.LocalDate.now().toString()
-                val dailyStats = appSettings.dailyListeningStats.value.toMutableMap()
-                dailyStats[today] = (dailyStats[today] ?: 0L) + 1
-                appSettings.updateDailyListeningStats(dailyStats)
-                
-                // Update weekly top artists
-                val currentArtists = appSettings.weeklyTopArtists.value.toMutableMap()
-                val splitArtists = repository.splitArtistNames(song.artist).ifEmpty { listOf(song.artist.trim()) }
-                splitArtists.forEach { artistName ->
-                    if (artistName.isNotBlank() && !artistName.equals("<unknown>", ignoreCase = true)) {
-                        currentArtists[artistName] = (currentArtists[artistName] ?: 0) + 1
-                    }
-                }
-                appSettings.updateWeeklyTopArtists(currentArtists)
-                
-                // Update favorite genres
-                val genres = appSettings.favoriteGenres.value.toMutableMap()
-                GenreUtils.splitGenres(song.genre).forEach { genre ->
-                    genres[genre] = (genres[genre] ?: 0) + 1
-                }
-                if (genres != appSettings.favoriteGenres.value) {
-                    appSettings.updateFavoriteGenres(genres)
-                }
-                
-                // Update mood preferences
-                updateMoodPreferences(song)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error updating listening stats", e)
             }
         }
     }
@@ -6212,13 +5967,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // Use filteredSongs to respect whitelist/blacklist mode, filtering out unplayed songs
-        val sortedSongsByPlayCount = filteredSongs.value
-            .filter { song -> (_songPlayCounts.value[song.id] ?: 0) > 0 }
-            .sortedByDescending { song -> _songPlayCounts.value[song.id] ?: 0 }
-
-        // Take top 50 most played songs
-        val topSongs = sortedSongsByPlayCount.take(50)
+        val mostPlayed = (listening ?: playbackStatsRepository.dynamic()).mostPlayed
+        val songMap = filteredSongs.value.associateBy { it.id }
+        val topSongs = mostPlayed.mapNotNull { songMap[it] }.take(50)
 
         // Add these songs to the playlist, replacing existing ones to keep it fresh
         _playlists.update { currentPlaylists ->
@@ -6248,10 +5999,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val onRepeatIds = playbackStatsRepository.getOnRepeatSongIds(daysBack = 14, limit = 50)
+        val onRepeatIds = (listening ?: playbackStatsRepository.dynamic()).repeat
         val availableSongs = if (filteredSongs.value.isNotEmpty()) filteredSongs.value else _songs.value
         val songMap = availableSongs.associateBy { it.id }
-        val topSongs = onRepeatIds.mapNotNull { songMap[it] }
+        val topSongs = onRepeatIds.mapNotNull { songMap[it] }.take(50)
 
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -6280,14 +6031,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val forgottenIds = playbackStatsRepository.getForgottenFavoritesSongIds(
-            allTimePlayCounts = _songPlayCounts.value,
-            daysNotPlayed = 30,
-            limit = 50
-        )
+        val forgottenIds = (listening ?: playbackStatsRepository.dynamic()).forgotten
         val availableSongs = if (filteredSongs.value.isNotEmpty()) filteredSongs.value else _songs.value
         val songMap = availableSongs.associateBy { it.id }
-        val topSongs = forgottenIds.mapNotNull { songMap[it] }
+        val topSongs = forgottenIds.mapNotNull { songMap[it] }.take(50)
 
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -6316,10 +6063,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val recentIds = playbackStatsRepository.getRecentlyPlayedSongIds(limit = 50)
+        val recentIds = (listening ?: playbackStatsRepository.dynamic()).recent
         val availableSongs = if (filteredSongs.value.isNotEmpty()) filteredSongs.value else _songs.value
         val songMap = availableSongs.associateBy { it.id }
-        val topSongs = recentIds.mapNotNull { songMap[it] }
+        val topSongs = recentIds.mapNotNull { songMap[it] }.take(50)
 
         _playlists.update { currentPlaylists ->
             currentPlaylists.map { playlist ->
@@ -7241,8 +6988,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 "MaxCacheSize=${maxCacheSize.value}, " +
                 "AutoTrimCache=true")
 
-        // Load song play counts
-        _songPlayCounts.value = appSettings.songPlayCounts.value
     }
 
     /**
@@ -8365,58 +8110,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         mediaController?.playbackParameters = androidx.media3.common.PlaybackParameters(currentSpeed, clamped)
     }
 
-    // Enhanced play tracking with user preferences
-    private fun updateListeningStats(song: Song) {
-        viewModelScope.launch {
-            // Update songs played count
-            val newCount = _songsPlayed.value + 1
-            _songsPlayed.value = newCount
-            appSettings.setSongsPlayed(newCount)
-            
-            // Update unique artists
-            val currentArtists = _uniqueArtists.value
-            if (!_recentlyPlayed.value.any { it.artist == song.artist }) {
-                _uniqueArtists.value = currentArtists + 1
-                appSettings.setUniqueArtists(currentArtists + 1)
-            }
-            
-            // Update genre preferences
-            val currentGenrePrefs = _genrePreferences.value.toMutableMap()
-            GenreUtils.splitGenres(song.genre).forEach { genre ->
-                val count = currentGenrePrefs.getOrDefault(genre, 0) + 1
-                currentGenrePrefs[genre] = count
-            }
-            if (currentGenrePrefs != _genrePreferences.value) {
-                appSettings.setGenrePreferences(currentGenrePrefs)
-            }
-
-            // Update song play counts
-            val currentSongPlayCounts = _songPlayCounts.value.toMutableMap()
-            val playCount = currentSongPlayCounts.getOrDefault(song.id, 0) + 1
-            currentSongPlayCounts[song.id] = playCount
-            _songPlayCounts.value = currentSongPlayCounts
-            appSettings.setSongPlayCounts(currentSongPlayCounts)
-            
-            try {
-                populateMostPlayedPlaylist()
-            } catch (e: Exception) {
-                Log.e(TAG, "Error updating most played playlist on playback", e)
-            }
-            
-            // Update time-based preferences
-            val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val currentTimePrefs = _timeBasedPreferences.value.toMutableMap()
-            val timeSlot = (hour / 3) * 3 // Group into 3-hour slots
-            val songs = currentTimePrefs.getOrDefault(timeSlot, emptyList()).toMutableList()
-            if (songs.size >= 20) songs.removeAt(0) // Keep last 20 songs
-            songs.add(song.id)
-            currentTimePrefs[timeSlot] = songs
-            _timeBasedPreferences.value = currentTimePrefs
-            appSettings.setTimeBasedPreferences(currentTimePrefs)
-            
-            // Note: Actual playback time recording is now handled by the playback tracking system
-            // in onMediaItemTransition and onIsPlayingChanged listeners
-        }
+    private fun updateTimePreferences(song: Song) {
+        // Update time-based preferences
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val currentTimePrefs = _timeBasedPreferences.value.toMutableMap()
+        val timeSlot = (hour / 3) * 3 // Group into 3-hour slots
+        val songs = currentTimePrefs.getOrDefault(timeSlot, emptyList()).toMutableList()
+        if (songs.size >= 20) songs.removeAt(0) // Keep last 20 songs
+        songs.add(song.id)
+        currentTimePrefs[timeSlot] = songs
+        _timeBasedPreferences.value = currentTimePrefs
+        appSettings.setTimeBasedPreferences(currentTimePrefs)
     }
 
     // Enhanced recommendation algorithms
@@ -8430,7 +8134,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } ?: emptyList()
         
         // Get songs from preferred genres
-        val preferredGenres = _genrePreferences.value.entries
+        val preferredGenres = listening?.genres.orEmpty().entries
             .sortedByDescending { it.value }
             .take(3)
             .map { it.key }
@@ -8486,13 +8190,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun getListeningStats(): String {
-        val listeningTime = appSettings.listeningTime.value
+        val listeningTime = listening?.duration ?: 0L
         val hours = listeningTime / (1000 * 60 * 60)
         return if (hours < 1) "< 1h" else "${hours}h"
     }
     
-    // Enhanced stats access
-    val playbackStatsSummary = playbackStatsRepository.statsSummary
     
     /**
      * Load detailed playback stats for a given time range
@@ -8500,10 +8202,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun loadPlaybackStats(
         range: chromahub.rhythm.app.shared.data.repository.StatsTimeRange = chromahub.rhythm.app.shared.data.repository.StatsTimeRange.ALL_TIME
     ): chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository.PlaybackStatsSummary {
-        return playbackStatsRepository.loadSummary(
-            range = range,
-            songs = _songs.value
-        )
+        return playbackStatsRepository.loadSummary(range)
     }
     
     /**
@@ -8537,24 +8236,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
             _recentlyPlayed.value = recentSongs
             
-            // Clean up old daily stats (keep only last 30 days)
-            val thirtyDaysAgo = java.time.LocalDate.now().minusDays(30)
-            val cleanedDailyStats = appSettings.dailyListeningStats.value.filterKeys { date ->
-                try {
-                    java.time.LocalDate.parse(date).isAfter(thirtyDaysAgo)
-                } catch (e: Exception) {
-                    // Handle potential parsing errors for old data
-                    false
-                }
-            }
-            appSettings.updateDailyListeningStats(cleanedDailyStats)
-            
-            // Clean up weekly top artists (reset every week)
-            val lastPlayed = appSettings.lastPlayedTimestamp.value
-            if (System.currentTimeMillis() - lastPlayed > 7 * 24 * 60 * 60 * 1000) {
-                appSettings.updateWeeklyTopArtists(emptyMap())
-            }
-
             // Initialize mood-based preferences if empty
             if (appSettings.moodPreferences.value.isEmpty()) {
                 val initialMoodPrefs = mapOf(
@@ -8568,11 +8249,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
             // Log initialization status
             Log.d(TAG, "Initialized from persistence: ${recentSongs.size} recent songs loaded")
-            Log.d(TAG, "Daily stats entries: ${cleanedDailyStats.size}")
-            Log.d(TAG, "Weekly top artists: ${appSettings.weeklyTopArtists.value.size}")
-
-            // Restore song play counts
-            _songPlayCounts.value = appSettings.songPlayCounts.value
         } catch (e: Exception) {
             Log.e(TAG, "Error initializing from persistence", e)
         }
@@ -9649,9 +9325,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             Log.w(TAG, "Failed to unregister favorite change receiver", e)
         }
-        
-        // Finalize any ongoing playback tracking before cleanup
-        finalizePlaybackTracking()
         
         // Unregister ContentObserver
         repository.unregisterMediaStoreObserver()

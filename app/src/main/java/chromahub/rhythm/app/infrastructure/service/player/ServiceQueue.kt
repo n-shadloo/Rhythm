@@ -30,6 +30,7 @@ internal class ServiceQueue(
     private val activePlayer: () -> ExoPlayer,
     private val db: RhythmDatabase = RhythmDatabase.getInstance(context),
     private val settings: AppSettings = AppSettings.getInstance(context),
+    private val listening: ListeningRecorder,
     private val cancelPreload: () -> Unit
 ) {
     private val library = SavedLibrary(context, settings, db)
@@ -79,11 +80,23 @@ internal class ServiceQueue(
     private suspend fun rebind() {
         val before = items()
         if (before.isEmpty()) return
+        val catalog = db.recordingDao().revision()
         val next = db.resolveQueue(before)
         val live = items()
         if (before != live || before.indices.any { before[it].occurrence != live[it].occurrence }) return
         if (before.indices.none { before[it].localConfiguration != next[it].localConfiguration }) return
-        apply(next, player.currentMediaItemIndex, player.currentPosition, player.shuffleIndices())
+        val master = player
+        val index = master.currentMediaItemIndex
+        val operation = java.util.UUID.randomUUID().toString()
+        if (!listening.cutoff(operation) || db.recordingDao().revision() != catalog) return
+        if (master !== player || index != player.currentMediaItemIndex || items() != before ||
+            before.indices.any { before[it].occurrence != player.getMediaItemAt(it).occurrence }) return
+        listening.beforeRebind(operation)
+        try {
+            apply(next, index, player.currentPosition, player.shuffleIndices())
+        } finally {
+            listening.attach(master, operation)
+        }
         capture()
     }
 
@@ -122,6 +135,7 @@ internal class ServiceQueue(
                     if (current.isCatalogItem()) checkNotNull(CurrentAsset(context, db).resolve(current.id))
                     val indices = present.slots.withIndex().associate { it.value.token to it.index }
                     val order = present.traversal.takeIf { it.isNotEmpty() }?.map { indices.getValue(it) }?.toIntArray()
+                    val prior = listening.prior()?.takeIf { it.token == present.listenToken }
                     if (db.savedStateDao().checkpoint() == row && expected == revision && !wasLive &&
                         settings.queuePersistenceEnabled.value && settings.queueEpoch == row.epoch &&
                         player.mediaItemCount == 0) {
@@ -132,6 +146,7 @@ internal class ServiceQueue(
                         player.pause()
                         player.repeatMode = present.repeat
                         player.shuffleModeEnabled = order != null
+                        listening.restore(media[present.index], prior)
                         apply(media, present.index, present.position, order)
                         applied = true
                     }
@@ -186,7 +201,7 @@ internal class ServiceQueue(
             if (player.shuffleModeEnabled) manualShuffle = false
             val shuffle = player.shuffleModeEnabled || manualShuffle
             SavedQueue(slots, original, traversal, index, player.currentPosition.coerceAtLeast(0),
-                items[index].mediaMetadata.extras?.getString(SOURCE), shuffle, player.repeatMode)
+                items[index].mediaMetadata.extras?.getString(SOURCE), shuffle, player.repeatMode, listening.token)
         }
         val streams = items.mapNotNull { item ->
             val uri = item.localConfiguration?.uri ?: return@mapNotNull null
