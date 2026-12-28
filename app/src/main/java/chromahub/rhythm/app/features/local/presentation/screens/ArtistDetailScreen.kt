@@ -120,6 +120,7 @@ private data class ArtistDetailContent(
 fun ArtistDetailScreen(
     artistName: String,
     onBack: () -> Unit,
+    onQueueFilters: ((Boolean) -> Unit)? = null,
     onSongClick: (Song) -> Unit,
     onSongClickInContext: (Song, List<Song>) -> Unit = { song, _ -> onSongClick(song) },
     onAlbumClick: (Album) -> Unit,
@@ -908,6 +909,7 @@ fun ArtistDetailScreen(
                                 }
                             },
                             actions = {
+                                onQueueFilters?.let { open -> QueuePickerButton { open(groupByAlbumArtist) } }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(end = 12.dp)

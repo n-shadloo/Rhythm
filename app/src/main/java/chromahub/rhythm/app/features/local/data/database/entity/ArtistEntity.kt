@@ -28,3 +28,13 @@ fun ArtistEntity.toArtist(): chromahub.rhythm.app.shared.data.model.Artist {
         numberOfTracks = numberOfTracks
     )
 }
+
+/** Preserve existing tile keys unless two distinct indexed credits would overwrite each other. */
+internal fun artistTileIds(names: Collection<String>, album: Boolean): Map<String, String> {
+    val prefix = if (album) "album_artist_" else "track_artist_"
+    val counts = names.groupingBy { it.hashCode() }.eachCount()
+    return names.associateWith { name ->
+        val hash = name.hashCode()
+        prefix + hash + if (counts[hash] == 1) "" else "/$name"
+    }
+}

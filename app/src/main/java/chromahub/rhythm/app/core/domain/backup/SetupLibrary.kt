@@ -15,6 +15,7 @@ import androidx.room.withTransaction
 import chromahub.rhythm.app.core.domain.scan.editCatalog
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.ArtistEntity
+import chromahub.rhythm.app.features.local.data.database.entity.artistTileIds
 import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.SongArtistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
@@ -149,9 +150,10 @@ internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, son
             dao.replaceAll(rows.toList(), album)
             check(dao.getAllSongArtists(album).toSet() == rows)
             val previous = db.artistDao().getArtists(album).associateBy { it.name }
-            val artists = dao.getAggregatedArtists(album).map {
-                val prefix = if (album) "album_artist_" else "track_artist_"
-                ArtistEntity(prefix + it.artistName.hashCode(), it.artistName, previous[it.artistName]?.artworkUri,
+            val credits = dao.getAggregatedArtists(album)
+            val ids = artistTileIds(credits.map { it.artistName }, album)
+            val artists = credits.map {
+                ArtistEntity(ids.getValue(it.artistName), it.artistName, previous[it.artistName]?.artworkUri,
                     it.albumCount, it.trackCount, album)
             }
             db.artistDao().replaceAll(artists, album)

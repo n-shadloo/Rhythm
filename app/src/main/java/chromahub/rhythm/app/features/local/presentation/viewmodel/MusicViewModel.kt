@@ -5,6 +5,9 @@
 
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
+import chromahub.rhythm.app.infrastructure.service.player.QueueFilters
+import chromahub.rhythm.app.infrastructure.service.player.Release
+import chromahub.rhythm.app.infrastructure.service.player.TemporaryQueue
 import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
 import chromahub.rhythm.app.infrastructure.service.player.shuffleIndices
 import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
@@ -257,7 +260,54 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val autoEQLoading: StateFlow<Boolean> = _autoEQLoading.asStateFlow()
     
     // Queue state manager
-    private val queueStateHolder = QueueStateHolder()
+    internal val queueStateHolder = QueueStateHolder()
+
+    internal fun openQueuePicker(tab: String, artist: String? = null, album: List<Song>? = null) {
+        val current = queueStateHolder.active.value
+        val filters = if (tab == "EDIT") current ?: return else QueueFilters(
+            artists = setOfNotNull(artist?.trim()?.lowercase()), albumArtists = tab == "ALBUM_ARTISTS",
+            albums = listOfNotNull(album?.map { Release.of(it) }?.distinct()?.singleOrNull())
+        )
+        queueStateHolder.draft.value = QueueStateHolder.Draft(filters, tab, tab == "EDIT")
+    }
+
+    internal fun applyQueueFilters(filters: QueueFilters, songs: List<Song>, shuffle: Boolean?) {
+        if (filters.empty || songs.isEmpty() || !canStartPlayback("playQueue")) return
+        queueStateHolder.draft.value = null
+        sendQueueRequest(TemporaryQueue.Request(filters, songs.map { it.id }, shuffle)) {
+            _isShuffleEnabled.value = shuffle ?: _isShuffleEnabled.value
+            syncQueueWithMediaController()
+            updateProgress()
+        }
+    }
+
+    internal fun leaveTemporaryQueue() {
+        val action = queueStateHolder.exit.value ?: return
+        queueStateHolder.exit.value = null
+        sendQueueRequest(TemporaryQueue.Request(null, emptyList(), null), action)
+    }
+
+    private fun sendQueueRequest(request: TemporaryQueue.Request, onAccepted: () -> Unit) {
+        val controller = mediaController
+        if (controller == null) {
+            android.widget.Toast.makeText(getApplication(), R.string.temporary_queue_changed,
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        TemporaryQueue.pending = request
+        val result = controller.sendCustomCommand(SessionCommand(TemporaryQueue.COMMAND, Bundle.EMPTY),
+            Bundle().apply { putString("key", request.key) })
+        result.addListener({
+            if (TemporaryQueue.pending === request) TemporaryQueue.pending = null
+            if (mediaController !== controller) return@addListener
+            if (runCatching { result.get().resultCode }.getOrNull() == androidx.media3.session.SessionResult.RESULT_SUCCESS) {
+                onAccepted()
+            } else {
+                android.widget.Toast.makeText(getApplication(), R.string.temporary_queue_changed,
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
+    }
     
     // Playback command serializer for deterministic queue operations
     private val commandSerializer = PlaybackCommandSerializer()
@@ -1051,6 +1101,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     
     // Handle queue action choice from dialog
     fun handleQueueActionChoice(song: Song, clearQueue: Boolean) {
+        if (queueStateHolder.warnOnExit { handleQueueActionChoice(song, clearQueue) }) return
         _queueActionRequest.value = null
         if (clearQueue) {
             val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
@@ -1118,6 +1169,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleQueueListActionChoice(action: String) {
+        if (queueStateHolder.warnOnExit { handleQueueListActionChoice(action) }) return
         val request = _queueListActionRequest.value ?: return
         _queueListActionRequest.value = null
         applyListQueueAction(
@@ -4206,6 +4258,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Play a song - finds it in the queue or adds it
      */
     fun playSong(song: Song) {
+        if (queueStateHolder.active.value != null) {
+            val index = _currentQueue.value.songs.indexOfFirst { it.id == song.id }
+            if (index >= 0) playSongAtIndex(index)
+            else queueStateHolder.warnOnExit { playSong(song) }
+            return
+        }
         Log.d(TAG, "Playing song: ${song.title}")
 
         if (!canStartPlayback("playSong")) {
@@ -4683,6 +4741,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        if (queueStateHolder.warnOnExit { playQueueWithUserRule(songs, startIndex, sourceLabel) }) return
         val hasExistingQueue = _currentQueue.value.songs.isNotEmpty() &&
             (mediaController?.mediaItemCount ?: 0) > 0
         val queueRule = appSettings.listQueueActionBehavior.value
@@ -4852,6 +4911,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playQueue(songs: List<Song>, enableShuffle: Boolean? = null, startIndex: Int = 0,
                   pinStartIndex: Boolean = false, source: String? = null, contextual: Boolean = false) {
+        if (songs.isEmpty()) return
+        if (queueStateHolder.warnOnExit {
+                playQueue(songs, enableShuffle, startIndex, pinStartIndex, source, contextual)
+            }) return
         Log.d(TAG, "Playing queue with ${songs.size} songs, shuffle: $enableShuffle, startIndex: $startIndex, pinStartIndex: $pinStartIndex")
 
         if (!canStartPlayback("playQueue")) {
@@ -4862,11 +4925,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // Clear current lyrics to prevent showing stale lyrics from previous song
         _currentLyrics.value = null
         currentFetchingSongId = null
-        
-        if (songs.isEmpty()) {
-            Log.e(TAG, "Cannot play empty queue")
-            return
-        }
         
         // Validate startIndex
         val validStartIndex = startIndex.coerceIn(0, songs.size - 1)
@@ -4911,6 +4969,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Switch to main thread to interact with MediaController
                 withContext(Dispatchers.Main) {
                     mediaController?.let { controller ->
+                        if (queueStateHolder.active.value != null) return@withContext
                         // Set shuffle mode BEFORE adding items if specified
                         if (enableShuffle != null) {
                             if (useExoPlayerShuffle) {
@@ -5404,6 +5463,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCurrentSong() {
+        if (queueStateHolder.warnOnExit { clearCurrentSong() }) return
         Log.d(TAG, "Clearing current song (mini player dismissed)")
         // Clear in-memory state FIRST to prevent listener callbacks from re-saving stale data
         _currentSong.value = null
@@ -6715,6 +6775,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add a song to the queue
      */
     fun addSongToQueue(song: Song) {
+        if (queueStateHolder.warnOnExit { addSongToQueue(song) }) return
         Log.d(TAG, "Adding song to queue: ${song.title}")
         
         // Clear any previous error
@@ -6780,6 +6841,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add a song to play next (right after the current song in the queue)
      */
     fun playNext(song: Song) {
+        if (queueStateHolder.warnOnExit { playNext(song) }) return
         Log.d(TAG, "Adding song to play next: ${song.title}")
         
         // Clear any previous error
@@ -7004,6 +7066,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add multiple songs to the queue
      */
     fun addSongsToQueue(songs: List<Song>) {
+        if (songs.isEmpty() || queueStateHolder.warnOnExit { addSongsToQueue(songs) }) return
         viewModelScope.launch {
             Log.d(TAG, "Adding ${songs.size} songs to queue")
             
@@ -7192,6 +7255,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Plays an external audio file that was opened from outside the app
      */
     fun playExternalAudioFile(song: Song, startPositionMs: Long = 0L) {
+        if (queueStateHolder.warnOnExit { playExternalAudioFile(song, startPositionMs) }) return
         Log.d(TAG, "Playing external audio file: ${song.title}, URI: ${song.uri}, startPos=$startPositionMs")
         
         val mediaItem = song.queueItem(ephemeral = song.id.startsWith("external_"))
@@ -7607,7 +7671,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 _currentQueue.value = Queue(mediaItemSongs, currentMediaIndex)
                 val source = controller.currentMediaItem?.mediaMetadata?.extras?.getString(SOURCE)
                 queueStateHolder.setQueueSourceName(source)
-                if (!queueStateHolder.hasOriginalQueue() && mediaItems.any {
+                if ((queueStateHolder.active.value != null || !queueStateHolder.hasOriginalQueue()) && mediaItems.any {
                         (it.mediaMetadata.extras?.getInt(ORIGINAL_INDEX, -1) ?: -1) >= 0
                     }) {
                     val original = mediaItems.indices.sortedBy {
@@ -7659,6 +7723,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (!shouldExtend) return false
 
+        if (!queueStateHolder.allowLibraryRefill()) {
+            // Cycle the existing windows without growing a duplicate timeline.
+            if (!playIfEnded || !canStartPlayback("infiniteShuffle.ended")) return false
+            val first = controller.currentTimeline.getFirstWindowIndex(controller.shuffleModeEnabled)
+            if (first == C.INDEX_UNSET) return false
+            controller.seekToDefaultPosition(first)
+            controller.prepare()
+            controller.play()
+            return true
+        }
         val currentSongId = controller.currentMediaItem?.mediaId ?: _currentSong.value?.id
         val nextSongs = chromahub.rhythm.app.core.domain.playback.InfiniteShufflePolicy.selectNextBatch(
             librarySongs = _songs.value,

@@ -21,6 +21,9 @@ import chromahub.rhythm.app.infrastructure.service.player.queueItem
 import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
 import chromahub.rhythm.app.infrastructure.service.player.occurrence
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.infrastructure.service.player.QueueFilters
+import chromahub.rhythm.app.infrastructure.service.player.queueCatalog
+import chromahub.rhythm.app.infrastructure.service.player.Release
 import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
 import chromahub.rhythm.app.util.StoragePathUtils
@@ -41,6 +44,7 @@ import chromahub.rhythm.app.core.domain.scan.retireDeletedAsset
 import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.toEntity
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -125,6 +129,46 @@ class RecordingScanAndroidTest {
             db.close()
             prefs.forEach(app::deleteSharedPreferences)
         }
+    }
+
+    @Test fun collidingArtistTileIdsNeverMergeCredits() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13")
+        val songs = engine.performScan()
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), listOf(
+            songs.first().copy(artist = "Aa").toEntity(), songs.last().copy(artist = "BB").toEntity())))
+        val catalog = db.queueCatalog(settings)
+        assertEquals(songs.first().id, catalog.match(QueueFilters(setOf("aa"))).songs.single().id)
+        assertEquals(songs.last().id, catalog.match(QueueFilters(setOf("bb"))).songs.single().id)
+    }
+
+    @Test fun temporarySelectionUsesCurrentCreditsBindingsAndFavorites() = fixture { db, settings, engine ->
+        provider.rows += listOf(Row(8, "/Music/b.wav", "b", "dev:13"), Row(9, "/Music/c.wav", "c", "dev:14"))
+        val (a, b, c) = engine.performScan().sortedBy { it.path }
+        val tags = listOf(a.copy(artist = "The Weeknd"), b.copy(artist = "NF"),
+            c.copy(artist = "The Weeknd;NF", albumArtist = "Various Artists"))
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), tags.map { it.toEntity() }))
+        val artists = (1..1400).mapTo(mutableSetOf()) { "other$it" } + setOf("the weeknd", "nf")
+        val filter = QueueFilters(artists)
+        suspend fun match(criteria: QueueFilters) = db.queueCatalog(settings).match(criteria)
+        assertEquals(tags.map { it.id }.toSet(), match(filter).songs.map { it.id }.toSet())
+        assertEquals(listOf(b.id), match(QueueFilters(setOf("nf"), true)).songs.map { it.id })
+        val store = SavedLibrary(context, settings, db)
+        store.favorites { it.add(c.id) }
+        assertEquals(c.id, match(filter.copy(favorites = true)).songs.single().id)
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(),
+            listOf(tags[2].copy(artist = "Former", genre = "Classic Rock").toEntity())))
+        assertTrue(match(filter.copy(favorites = true)).songs.isEmpty())
+        val release = Release.of(tags[0])
+        provider.rows = listOf(provider.rows.first().copy(path = "/Music/New/a.wav"), provider.rows.last())
+        engine.performScan()
+        assertEquals(a.id, match(QueueFilters(albums = listOf(release))).songs.single().id)
+        assertEquals(1, match(filter).unavailable)
+        assertEquals(a.id, match(filter).songs.single().id)
+        provider.rows += Row(8, "/Music/new.wav", "f", "dev:111", created = 2)
+        engine.performScan()
+        assertEquals(a.id, match(filter).songs.single().id)
+        assertEquals(1, match(filter).unavailable)
     }
 
     @Test fun refreshKeepsLongerSnapshotAfterDeletion() = resurrection(waiting = false)
@@ -514,6 +558,10 @@ class RecordingScanAndroidTest {
             assertTrue(scope.filesDir.resolve("lyrics/$name").readBytes().contentEquals(original))
         }
         withDatabase(context) { verify(context, it) }
+        val saved = SavedLibrary(context, settings, db)
+        val filters = QueueFilters(setOf("new"), albums = listOf(Release.of(records.first().song.toSong())))
+        val filtered = checkNotNull(SavedQueue.import(ids, ids.reversed(), 1, 343, null, true, 2)).copy(filters = filters)
+        checkNotNull(saved.save(saved.load(), filtered, emptyList()))
         val work = enqueue(db, "interrupted", ids, consent = true)
         val journal = RecordingJournal(db, snapshotSourceId(context))
         check(journal.approve(work, "synthetic"))
@@ -532,6 +580,7 @@ class RecordingScanAndroidTest {
                 repeat(2) { archive.file.inputStream().use { session.restore(it, "fixture") } }
                 session.selected { scope, restored ->
                     verify(scope, restored)
+                    assertEquals(filtered, SavedQueue.decode(checkNotNull(restored.savedStateDao().checkpoint()?.payload)))
                     val held = checkNotNull(restored.workDao().work(work.id))
                     assertEquals("held", held.state)
                     assertEquals(null, held.consent)

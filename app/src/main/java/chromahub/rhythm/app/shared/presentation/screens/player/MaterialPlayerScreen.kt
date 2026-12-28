@@ -1395,6 +1395,9 @@ private fun MaterialPlayerQueueAndDeviceSheets(
 
     if (uiState.showQueueSheet && song != null) {
         QueueBottomSheet(
+            onEditFilters = musicViewModel.queueStateHolder.active.collectAsState().value?.let {
+                { musicViewModel.openQueuePicker("EDIT") }
+            },
             currentSong = song,
             queue = queue,
             currentQueueIndex = queuePosition - 1,

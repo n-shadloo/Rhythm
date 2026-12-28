@@ -18,6 +18,8 @@ import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.Song
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -33,6 +35,7 @@ internal class ServiceQueue(
     private val listening: ListeningRecorder,
     private val cancelPreload: () -> Unit
 ) {
+    private val assets = CurrentAsset(context, db)
     private val library = SavedLibrary(context, settings, db)
     private val player get() = activePlayer()
     private val lock = Mutex()
@@ -57,18 +60,93 @@ internal class ServiceQueue(
             }
         }
         scope.launch {
-            db.invalidationTracker.createFlow("personal_bindings", "personal_recordings").collect {
+            db.invalidationTracker.createFlow(*queueTables).collect { tables ->
+                if (!exclusive && tables.none { it == "personal_bindings" || it == "personal_recordings" }) return@collect
                 runCatching { rebind() }.onFailure { Log.w("ServiceQueue", "Cannot refresh queue", it) }
             }
         }
     }
 
+    val exclusive get() = TemporaryQueue.active.value != null
+
+    fun request(key: String?): ListenableFuture<SessionResult> {
+        val result = SettableFuture.create<SessionResult>()
+        val request = TemporaryQueue.pending?.takeIf { it.key == key }
+        if (request != null) TemporaryQueue.pending = null
+        scope.launch {
+            val ok = runCatching {
+                request != null && lock.withLock { generate(request) }
+            }.onFailure { Log.w("ServiceQueue", "Queue change declined", it) }.getOrDefault(false)
+            result.set(SessionResult(if (ok) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE))
+        }.invokeOnCompletion { if (!result.isDone) result.cancel(false) }
+        return result
+    }
+
+    private fun unchanged(before: List<MediaItem>) = before.size == player.mediaItemCount &&
+        before.indices.all { before[it].occurrence == player.getMediaItemAt(it).occurrence }
+
+    // Only an explicit request may admit new IDs. Automatic refresh and restore intersect
+    // with the existing slots and cannot resurrect removals, even after a remount.
+    private suspend fun eligible(filters: QueueFilters, ids: List<String>): Map<String, Song> {
+        val allowed = ids.toSet()
+        val catalog = db.queueCatalog(settings)
+        val matches = withContext(Dispatchers.Default) {
+            catalog.match(filters, ids)
+        }
+        return matches.copy(songs = matches.songs.filter { it.id in allowed })
+            .readable(assets).songs.associateBy { it.id }
+    }
+
+    suspend fun generate(request: TemporaryQueue.Request): Boolean {
+        if (request.expected != TemporaryQueue.active.value) return false
+        val filters = request.filters
+        if (filters == null) {
+            TemporaryQueue.active.value = null
+            capture()
+            return true
+        }
+        if (filters.empty || request.ids.isEmpty()) return false
+        val before = items()
+        val master = player
+        val catalog = db.recordingDao().revision()
+        val ordered = eligible(filters, request.ids).values.toList()
+        if (ordered.isEmpty()) return false
+        val keep = request.shuffle == null
+        if (keep && !exclusive) return false
+        val shuffle = request.shuffle ?: (manualShuffle || master.shuffleModeEnabled)
+        val native = if (keep) master.shuffleModeEnabled else shuffle && settings.shuffleUsesExoplayer.value
+        val tokens = if (keep) before.associate { it.mediaId to it.occurrence } else emptyMap()
+        val original = db.resolveQueue(ordered.mapIndexed { index, song ->
+            song.queueItem(tokens[song.id] ?: java.util.UUID.randomUUID().toString(), original = index)
+        })
+        val next = if (shuffle && !native) original.shuffled() else original
+        val traversal = if (native) next.indices.shuffled().toIntArray() else null
+        val index = if (keep) next.indexOfFirst { it.occurrence == master.currentMediaItem?.occurrence } else -1
+        val start = if (index >= 0) index else traversal?.first() ?: 0
+        val current = master.currentMediaItem?.occurrence
+        if (assets.resolve(next[start].mediaId) == null || db.recordingDao().revision() != catalog ||
+            (filters.favorites && !db.savedStateDao().favorites().toSet().containsAll(ordered.map { it.id })) ||
+            !unchanged(before) || master !== player || request.expected != TemporaryQueue.active.value ||
+            (keep && master.currentMediaItem?.occurrence != current) ||
+            settings.rhythmGuardTimeoutUntilMs.value > System.currentTimeMillis()) return false
+        val position = if (index >= 0) master.currentPosition else 0L
+        manualShuffle = shuffle && !native
+        missing = emptySet()
+        TemporaryQueue.active.value = filters
+        apply(next, start, position, traversal, native)
+        if (!keep) master.play()
+        capture()
+        return true
+    }
+
     private fun items() = List(player.mediaItemCount) { player.getMediaItemAt(it) }
 
-    private fun apply(items: List<MediaItem>, index: Int, position: Long, order: IntArray?) {
+    private fun apply(items: List<MediaItem>, index: Int, position: Long, order: IntArray?,
+                      nativeShuffle: Boolean = player.shuffleModeEnabled) {
         applying = true
         try {
             cancelPreload()
+            player.shuffleModeEnabled = nativeShuffle
             player.setMediaItems(items, index, position)
             if (order != null) player.setShuffleOrder(RhythmShuffleOrder(order))
             player.prepare()
@@ -78,6 +156,36 @@ internal class ServiceQueue(
     }
 
     private suspend fun rebind() {
+        val filters = TemporaryQueue.active.value
+        if (filters != null) {
+            lock.withLock {
+                if (filters != TemporaryQueue.active.value) return
+                checkpoint = library.load()
+                val allowed = eligible(filters, items().map { it.mediaId })
+                // Only a generation request under this lock can add slots. Re-read live
+                // indices after IO so concurrent removal and shuffle cannot skip pruning.
+                val before = items()
+                if (filters != TemporaryQueue.active.value) return
+                if (before.none { it.mediaId in allowed }) {
+                    cancelPreload()
+                    player.pause()
+                    player.stop()
+                    player.clearMediaItems()
+                    capture()
+                    return
+                }
+                if (before.any { it.mediaId !in allowed }) {
+                    cancelPreload()
+                    if (player.currentMediaItem?.mediaId !in allowed) {
+                        player.seekTo(before.indexOfFirst { it.mediaId in allowed }, 0)
+                    }
+                    for (index in before.indices.reversed()) {
+                        if (before[index].mediaId !in allowed) player.removeMediaItem(index)
+                    }
+                    capture()
+                }
+            }
+        }
         val retired = db.playlistState().deleted().toSet()
         if (retired.isNotEmpty()) {
             lock.withLock {
@@ -144,22 +252,27 @@ internal class ServiceQueue(
                 val available = db.recordingDao().playable(songs.filter { it.isCatalogItem() }.map { it.id })
                     .mapTo(hashSetOf()) { it.song.id }
                 val byId = songs.filter { it.id in available || !it.isCatalogItem() }.associateBy { it.id }
-                val present = queue.playable(byId.keys)
+                val allowed = queue.filters?.let { eligible(it, queue.slots.map { slot -> slot.id }).keys } ?: byId.keys
+                val present = queue.playable(allowed)
+                if (queue.filters != null && present != queue && expected == revision && !wasLive) {
+                    checkpoint = library.save(row, present, emptyList()) ?: return@withLock Bundle.EMPTY
+                }
                 if (present != null) {
                     val ranks = present.original.withIndex().associate { it.value to it.index }
                     val media = db.resolveQueue(present.slots.map {
                         byId.getValue(it.id).queueItem(it.token, present.source, ranks[it.token] ?: -1)
                     })
                     val current = byId.getValue(present.slots[present.index].id)
-                    if (current.isCatalogItem()) checkNotNull(CurrentAsset(context, db).resolve(current.id))
+                    if (current.isCatalogItem()) checkNotNull(assets.resolve(current.id))
                     val indices = present.slots.withIndex().associate { it.value.token to it.index }
                     val order = present.traversal.takeIf { it.isNotEmpty() }?.map { indices.getValue(it) }?.toIntArray()
                     val prior = listening.prior()?.takeIf { it.token == present.listenToken }
-                    if (db.savedStateDao().checkpoint() == row && expected == revision && !wasLive &&
+                    if (db.savedStateDao().checkpoint() == checkpoint && expected == revision && !wasLive &&
                         settings.queuePersistenceEnabled.value && settings.queueEpoch == row.epoch &&
                         player.mediaItemCount == 0) {
                         missing = queue.slots.filterNot { it.id in byId }.mapTo(hashSetOf()) { it.token }
-                        restored = queue
+                        TemporaryQueue.active.value = present.filters
+                        restored = if (queue.filters == null) queue else present
                         manualShuffle = present.shuffle && order == null
                         wasLive = true
                         player.pause()
@@ -187,7 +300,21 @@ internal class ServiceQueue(
     fun manualShuffle(token: String?, enabled: Boolean, reorder: Boolean): Boolean {
         if (token == null || token != player.currentMediaItem?.occurrence || player.shuffleModeEnabled) return false
         manualShuffle = enabled
-        if (reorder) {
+        if (reorder && exclusive) {
+            val ordered = if (enabled) listOfNotNull(player.currentMediaItem) +
+                items().filter { it.occurrence != token }.shuffled() else items().sortedBy(::originalIndex)
+            cancelPreload()
+            // Replace only the windows around the current item, keeping its renderer and clock.
+            val index = ordered.indexOfFirst { it.occurrence == token }
+            applying = true
+            try {
+                player.removeMediaItems(player.currentMediaItemIndex + 1, player.mediaItemCount)
+                player.replaceMediaItems(0, player.currentMediaItemIndex, ordered.take(index))
+                player.addMediaItems(ordered.drop(index + 1))
+            } finally {
+                applying = false
+            }
+        } else if (reorder) {
             // Keep the current window intact, including its position and any identical neighbours already played.
             val start = player.currentMediaItemIndex + 1
             val upcoming = items().drop(start)
@@ -205,6 +332,10 @@ internal class ServiceQueue(
         if (applying) return
         val items = items()
         if (items.isEmpty() && !wasLive) return
+        if (items.isEmpty()) {
+            TemporaryQueue.active.value = null
+            manualShuffle = false
+        }
         wasLive = true
         val serial = ++revision
         val epoch = settings.queueEpoch
@@ -220,7 +351,7 @@ internal class ServiceQueue(
             if (player.shuffleModeEnabled) manualShuffle = false
             val shuffle = player.shuffleModeEnabled || manualShuffle
             SavedQueue(slots, original, traversal, index, player.currentPosition.coerceAtLeast(0),
-                items[index].mediaMetadata.extras?.getString(SOURCE), shuffle, player.repeatMode, listening.token)
+                items[index].mediaMetadata.extras?.getString(SOURCE), shuffle, player.repeatMode, listening.token, TemporaryQueue.active.value)
         }
         val streams = items.mapNotNull { item ->
             val uri = item.localConfiguration?.uri ?: return@mapNotNull null

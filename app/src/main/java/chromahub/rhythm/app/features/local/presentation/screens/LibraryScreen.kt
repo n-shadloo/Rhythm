@@ -357,6 +357,7 @@ fun LibraryScreen(
     onImportPlaylist: ((Uri, (Result<String>) -> Unit, (() -> Unit)?) -> Unit)? = null,
     onRestartApp: (() -> Unit)? = null,
     onNavigateToArtist: (Artist) -> Unit = {},
+    onNavigateToAlbumArtist: (Artist) -> Unit = onNavigateToArtist,
     isStreamingMode: Boolean = false,
     streamingServiceName: String = "",
     streamingServiceConnected: Boolean = true,
@@ -1078,6 +1079,9 @@ fun LibraryScreen(
                 },
                 actions = {
                     val currentTabId = visibleTabIds.getOrNull(selectedTabIndex)
+                    if (!isStreamingMode && !isSelectionMode) {
+                        QueuePickerButton { musicViewModel.openQueuePicker(currentTabId ?: "ARTISTS") }
+                    }
                     val showShuffle = !showLibraryBottomBarAlways && !isSelectionMode && bottomBarSongs.isNotEmpty() && currentTabId != "ARTISTS" && currentTabId != "ALBUM_ARTISTS" && currentTabId != "ALBUMS"
 
                     var showSortMenu by remember { mutableStateOf(false) }
@@ -2044,9 +2048,7 @@ fun LibraryScreen(
                                     )
                                     "ALBUM_ARTISTS" -> SingleCardArtistsContent(
                                         artists = sortedAlbumArtists,
-                                        onArtistClick = { artist ->
-                                            onNavigateToArtist(artist)
-                                        },
+                                        onArtistClick = onNavigateToAlbumArtist,
                                         listState = albumArtistsListState,
                                         gridState = albumArtistsGridState,
                                         haptics = haptics,

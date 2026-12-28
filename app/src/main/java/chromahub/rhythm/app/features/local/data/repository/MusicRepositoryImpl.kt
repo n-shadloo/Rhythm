@@ -105,6 +105,7 @@ import chromahub.rhythm.app.features.local.data.database.entity.ArtistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.features.local.data.database.entity.toEntity
 import chromahub.rhythm.app.features.local.data.database.entity.SongArtistEntity
+import chromahub.rhythm.app.features.local.data.database.entity.artistTileIds
 import androidx.core.content.edit
 import androidx.core.net.toUri
 
@@ -1856,9 +1857,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             }
             val artists = mutableListOf<Artist>()
 
+            val ids = artistTileIds(aggregatedData.map { it.artistName }, groupByAlbumArtist)
             for (data in aggregatedData) {
                 val artist = Artist(
-                    id = if (groupByAlbumArtist) "album_artist_${data.artistName.hashCode()}" else "track_artist_${data.artistName.hashCode()}",
+                    id = ids.getValue(data.artistName),
                     name = data.artistName,
                     numberOfAlbums = data.albumCount,
                     numberOfTracks = data.trackCount
@@ -1915,10 +1917,11 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             }
         }
 
+        val ids = artistTileIds(artistTrackCounts.keys, groupByAlbumArtist)
         return artistTrackCounts.map { (artistName, trackCount) ->
             val albumCount = artistAlbums[artistName]?.size ?: 0
             Artist(
-                id = if (groupByAlbumArtist) "album_artist_${artistName.hashCode()}" else "track_artist_${artistName.hashCode()}",
+                id = ids.getValue(artistName),
                 name = artistName,
                 numberOfAlbums = albumCount,
                 numberOfTracks = trackCount
