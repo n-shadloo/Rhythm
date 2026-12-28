@@ -20,7 +20,8 @@ import kotlinx.coroutines.withContext
 
 /** One FIFO across service lifetimes. Neither a saturated queue nor a failed commit can acknowledge a cutoff. */
 internal class ListeningWriter(
-    private val db: RhythmDatabase, previous: Job?, private val report: (Boolean) -> Unit
+    private val db: RhythmDatabase, previous: Job?, private val prepare: suspend () -> Unit = {},
+    private val committed: (Listen, Long, Long) -> Unit = { _, _, _ -> }, private val report: (Boolean) -> Unit
 ) {
     private data class Request(
         val changes: List<ListenChange>, val ack: CompletableDeferred<Unit>? = null,
@@ -39,6 +40,7 @@ internal class ListeningWriter(
     private suspend fun drain(previous: Job?) {
         previous?.join()
         try {
+            prepare()
             val dao = db.listeningDao()
             if (dao.interrupt() > 0) report(true)
             initial.complete(dao.latest())
@@ -49,7 +51,14 @@ internal class ListeningWriter(
         for ((changes, ack, release) in pending) {
             try {
                 failure.get()?.let { throw it }
-                if (changes.isNotEmpty()) db.listeningDao().commit(changes)
+                if (changes.isNotEmpty()) for (change in db.listeningDao().commit(changes)) {
+                    val last = change.deltas.last()
+                    try {
+                        committed(change.listen, change.trackDuration, last.startMs + last.durationMs + last.clockShiftMs)
+                    } catch (e: Exception) {
+                        Log.w("ListeningWriter", "Playback reporting failed", e)
+                    }
+                }
                 ack?.complete(Unit)
                 release?.await()
             } catch (e: Exception) {
@@ -90,6 +99,7 @@ private fun MediaItem.listeningItem(): ListeningItem {
     val binding = key?.takeIf { it.startsWith(ASSET_KEY) }?.removePrefix(ASSET_KEY)?.substringBefore('/')?.toLongOrNull()
     val namespace = when {
         binding != null -> "local"
+        mediaId.startsWith("streaming://") || mediaId.contains("::") -> "streaming"
         localConfiguration?.uri?.scheme in setOf("http", "https", "streaming") -> "streaming"
         else -> "external"
     }
@@ -100,10 +110,12 @@ private fun MediaItem.listeningItem(): ListeningItem {
 
 internal class ListeningRecorder(
     private val db: RhythmDatabase, private val scope: CoroutineScope,
-    installation: String, zone: ZoneId, report: (Boolean) -> Unit
+    installation: String, zone: ZoneId, prepare: suspend () -> Unit = {},
+    committed: (Listen, Long, Long) -> Unit = { _, _, _ -> }, report: (Boolean) -> Unit
 ) {
     private val meter = ListeningMeter(installation, zone)
-    private val writer = ListeningWriter(db, draining, report)
+    private val writer = ListeningWriter(db, draining, prepare, committed, report)
+    private var trackDuration = 0L
     private var generation = 0L
     private var source: Player? = null
     private var listener: Player.Listener? = null
@@ -151,7 +163,9 @@ internal class ListeningRecorder(
         val utc = System.currentTimeMillis()
         val ended = player.playbackState == Player.STATE_ENDED || player.playerError != null
         val item = if (ended) null else player.currentMediaItem?.listeningItem()
-        writer.offer(meter.sample(generation, item, player.isPlaying && !release, now, utc, restart, rebind))
+        val changes = meter.sample(generation, item, player.isPlaying && !release, now, utc, restart, rebind)
+        writer.offer(changes.map { if (it.listen.ended) it.copy(trackDuration = trackDuration) else it })
+        trackDuration = player.currentMediaItem?.mediaMetadata?.durationMs ?: player.duration.coerceAtLeast(0L)
         timer?.cancel()
         if (!release) meter.untilCheckpoint?.let { remaining ->
             timer = scope.launch {
@@ -199,7 +213,7 @@ internal class ListeningRecorder(
         private var draining: CompletableDeferred<Unit>? = null
 
         /** Never wait for the recorder from inside a Room transaction it needs to finish. */
-        suspend fun withCutoff(db: RhythmDatabase, pin: suspend (Long?) -> Unit) {
+        suspend fun <T> withCutoff(db: RhythmDatabase, pin: suspend (Long?) -> T): T {
             val resume = CompletableDeferred<Unit>()
             try {
                 val (ack, cutoff) = withContext(Dispatchers.Main.immediate) {
@@ -213,7 +227,7 @@ internal class ListeningRecorder(
                     }
                 }
                 ack?.await()
-                pin(cutoff)
+                return pin(cutoff)
             } finally {
                 resume.complete(Unit)
             }

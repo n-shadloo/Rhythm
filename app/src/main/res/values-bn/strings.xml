@@ -1102,8 +1102,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm পরিসংখ্যান</string>
     <string name="stats_today">আজ</string>
-    <string name="stats_this_week">এই সপ্তাহে</string>
-    <string name="stats_this_month">এই মাসে</string>
+    <string name="stats_last_seven">গত 7 দিন</string>
+    <string name="stats_last_thirty">গত 30 দিন</string>
     <string name="stats_all_time">সব সময়</string>
     <string name="stats_total_listening_time">মোট শোনার সময়</string>
     <!-- Cache Management Complete -->

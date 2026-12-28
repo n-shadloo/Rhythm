@@ -1090,8 +1090,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm สถิติ</string>
     <string name="stats_today">วันนี้</string>
-    <string name="stats_this_week">สัปดาห์นี้</string>
-    <string name="stats_this_month">เดือนนี้</string>
+    <string name="stats_last_seven">7 วันที่ผ่านมา</string>
+    <string name="stats_last_thirty">30 วันที่ผ่านมา</string>
     <string name="stats_all_time">ตลอดเวลา</string>
     <string name="stats_total_listening_time">เวลาฟังทั้งหมด</string>
     <!-- Cache Management Complete -->

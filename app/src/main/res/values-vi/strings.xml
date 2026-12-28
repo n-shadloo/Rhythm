@@ -1090,8 +1090,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm Số liệu thống kê</string>
     <string name="stats_today">Hôm nay</string>
-    <string name="stats_this_week">Tuần này</string>
-    <string name="stats_this_month">Tháng này</string>
+    <string name="stats_last_seven">7 ngày qua</string>
+    <string name="stats_last_thirty">30 ngày qua</string>
     <string name="stats_all_time">Mọi lúc</string>
     <string name="stats_total_listening_time">Tổng thời gian nghe</string>
     <!-- Cache Management Complete -->

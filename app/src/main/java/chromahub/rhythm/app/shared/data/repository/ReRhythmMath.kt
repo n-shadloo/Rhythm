@@ -33,14 +33,14 @@ data class GenreShare(
 
 data class ReRhythmArtist(
     val name: String,
-    val playCount: Int
+    val playCount: Long
 )
 
 data class ReRhythmAlbum(
     val name: String,
     val artist: String,
     val artworkUri: String?,
-    val playCount: Int,
+    val playCount: Long,
     val listenedMs: Long
 )
 
@@ -48,7 +48,7 @@ data class ReRhythm(
     val year: Int,
     val isYearComplete: Boolean,
     val totalListenedMs: Long,
-    val totalPlays: Int,
+    val totalPlays: Long,
     val activeDays: Int,
     val daysInRange: Int,
     val uniqueArtists: Int,
@@ -60,7 +60,7 @@ data class ReRhythm(
     val biggestDay: LocalDate?,
     val biggestDayDurationMs: Long,
     val topArtist: String?,
-    val topArtistPlayCount: Int,
+    val topArtistPlayCount: Long,
     val topSongs: List<PlaybackStatsRepository.SongPlaybackSummary>,
     val topArtists: List<ReRhythmArtist>,
     val topAlbums: List<ReRhythmAlbum>,
@@ -69,7 +69,7 @@ data class ReRhythm(
     val genreShares: List<GenreShare>,
     val longestStreakDays: Int,
     val longestSessionMs: Long,
-    val sessionCount: Int,
+    val sessionCount: Long,
     val uniqueSongs: Int
 ) {
     val averageDailyMs: Long
@@ -95,14 +95,6 @@ object ReRhythmMath {
         val endMillis: Long,
         val isYearComplete: Boolean,
         val daysInRange: Int
-    )
-
-    private data class AlbumAggregate(
-        val name: String,
-        val artist: String,
-        var artworkUri: String?,
-        var listenedMs: Long = 0L,
-        var plays: Int = 0
     )
 
     fun yearBounds(year: Int, zoneId: ZoneId, nowMillis: Long): YearBounds? {
@@ -215,164 +207,36 @@ object ReRhythmMath {
         nowMillis: Long = System.currentTimeMillis()
     ): ReRhythm? {
         val bounds = yearBounds(year, zoneId, nowMillis) ?: return null
-        val scoped = events.mapNotNull { ev ->
-            val s = maxOf(ev.startMillis(), bounds.startMillis)
-            val e = minOf(ev.endMillis(), bounds.endMillis)
-            if (e <= s) null else ev.copy(startTimestamp = s, endTimestamp = e, durationMs = e - s)
-        }
-        if (scoped.isEmpty()) return null
+        val frame = legacyProjection(events, songs, zoneId, nowMillis)
+        val end = if (bounds.isYearComplete) bounds.endMillis + 1 else bounds.endMillis
+        return fromSummary(year, bounds.isYearComplete, frame.reduce(Window(bounds.startMillis, end), nowMillis))
+    }
 
-        val songById = songs.associateBy { it.id }
+    internal fun fromSummary(year: Int, complete: Boolean, stats: PlaybackStatsRepository.PlaybackStatsSummary): ReRhythm? {
+        if (stats.totalDurationMs == 0L && stats.totalPlayCount == 0L) return null
+        val hours = stats.dailyDistribution.map { it.totalDurationMs }
         val monthly = LongArray(12)
-        val byDate = HashMap<LocalDate, Long>()
-        val byDayOfWeek = HashMap<DayOfWeek, Long>()
-        val byYear = HashMap<Int, Long>()
-        val byArtistCount = HashMap<String, Int>()
-        val albums = HashSet<String>()
-        val albumAggregates = HashMap<String, AlbumAggregate>()
-        val songAggregates = HashMap<String, Pair<Long, Int>>()
-        val genreDurations = HashMap<String, Long>()
-
-        var totalMs = 0L
-        for (ev in scoped) {
-            totalMs += ev.durationMs
-            val date = Instant.ofEpochMilli(ev.startMillis()).atZone(zoneId).toLocalDate()
-            monthly[(date.monthValue - 1).coerceIn(0, 11)] += ev.durationMs
-            byDate[date] = (byDate[date] ?: 0L) + ev.durationMs
-            byDayOfWeek[date.dayOfWeek] = (byDayOfWeek[date.dayOfWeek] ?: 0L) + ev.durationMs
-
-            val catalogSong = songById[ev.songId]
-            val artist = ev.artistName?.takeIf { it.isNotBlank() } ?: catalogSong?.artist.orEmpty()
-            val album = ev.albumName?.takeIf { it.isNotBlank() } ?: catalogSong?.album.orEmpty()
-            val yearTag = catalogSong?.year ?: 0
-            if (yearTag in PLAUSIBLE_YEARS) {
-                byYear[yearTag] = (byYear[yearTag] ?: 0L) + ev.durationMs
-            }
-            if (artist.isNotBlank()) byArtistCount[artist] = (byArtistCount[artist] ?: 0) + 1
-            if (album.isNotBlank()) {
-                albums.add("$artist|$album")
-                val key = "$artist\u0000$album"
-                val aggregate = albumAggregates[key]
-                if (aggregate == null) {
-                    albumAggregates[key] = AlbumAggregate(
-                        name = album,
-                        artist = artist,
-                        artworkUri = catalogSong?.artworkUri?.toString(),
-                        listenedMs = ev.durationMs,
-                        plays = 1
-                    )
-                } else {
-                    aggregate.listenedMs += ev.durationMs
-                    aggregate.plays += 1
-                    if (aggregate.artworkUri == null) {
-                        aggregate.artworkUri = catalogSong?.artworkUri?.toString()
-                    }
-                }
-            }
-
-            val prev = songAggregates[ev.songId] ?: (0L to 0)
-            songAggregates[ev.songId] = (prev.first + ev.durationMs) to (prev.second + 1)
-
-            val genre = catalogSong?.genre?.trim().orEmpty()
-            if (genre.isNotEmpty()) {
-                genreDurations[genre] = (genreDurations[genre] ?: 0L) + ev.durationMs
-            }
+        val byDay = LongArray(7)
+        for (bucket in stats.daily) {
+            val day = LocalDate.parse(bucket.label)
+            monthly[day.monthValue - 1] += bucket.totalDurationMs
+            byDay[day.dayOfWeek.ordinal] += bucket.totalDurationMs
         }
-
-        val hourly = hourlyDurations(scoped, zoneId)
-        val personality = classifyPersonality(hourly)
-        val favDow = byDayOfWeek.maxByOrNull { it.value }?.key
-        val peakDate = byDate.maxByOrNull { it.value }
-        val topArtistEntry = byArtistCount.maxByOrNull { it.value }
-
-        val topSongs = songAggregates.entries
-            .sortedByDescending { it.value.first }
-            .take(5)
-            .map { (songId, agg) ->
-                val match = songById[songId]
-                val latestEvent = scoped.lastOrNull { it.songId == songId }
-                PlaybackStatsRepository.SongPlaybackSummary(
-                    songId = songId,
-                    title = match?.title ?: latestEvent?.songTitle ?: "Unknown",
-                    artist = match?.artist ?: latestEvent?.artistName ?: "Unknown",
-                    albumArtUri = match?.artworkUri?.toString(),
-                    totalDurationMs = agg.first,
-                    playCount = agg.second
-                )
-            }
-
-        val topArtists = byArtistCount.entries
-            .sortedByDescending { it.value }
-            .take(5)
-            .map { (name, plays) -> ReRhythmArtist(name = name, playCount = plays) }
-
-        val topAlbums = albumAggregates.values
-            .sortedByDescending { it.listenedMs }
-            .take(5)
-            .map { album ->
-                ReRhythmAlbum(
-                    name = album.name,
-                    artist = album.artist,
-                    artworkUri = album.artworkUri,
-                    playCount = album.plays,
-                    listenedMs = album.listenedMs
-                )
-            }
-
-        val genreTotal = genreDurations.values.sum().coerceAtLeast(1L)
-        val genreShares = genreDurations.entries
-            .sortedByDescending { it.value }
-            .take(5)
-            .map { entry ->
-                GenreShare(
-                    name = entry.key,
-                    share = (entry.value.toDouble() / genreTotal).toFloat(),
-                    durationMs = entry.value
-                )
-            }
-
-        val sortedDates = byDate.keys.sorted()
-        var longestStreak = 0
-        var currentStreak = 0
-        var previousDate: LocalDate? = null
-        for (date in sortedDates) {
-            currentStreak = if (previousDate != null && previousDate.plusDays(1) == date) {
-                currentStreak + 1
-            } else {
-                1
-            }
-            longestStreak = maxOf(longestStreak, currentStreak)
-            previousDate = date
-        }
-
-        val computedDecade = dominantDecade(byYear, totalMs, maxYear = year)
+        val biggest = stats.daily.maxByOrNull { it.totalDurationMs }?.takeIf { it.totalDurationMs > 0 }
+        val decade = dominantDecade(stats.releaseYears, stats.totalDurationMs, year)
+        val artist = stats.topArtists.firstOrNull()
         return ReRhythm(
-            year = year,
-            isYearComplete = bounds.isYearComplete,
-            totalListenedMs = totalMs,
-            totalPlays = scoped.size,
-            activeDays = byDate.size,
-            daysInRange = bounds.daysInRange,
-            uniqueArtists = byArtistCount.size,
-            uniqueAlbums = albums.size,
-            monthlyDurationsMs = monthly.toList(),
-            hourlyDurationsMs = hourly.toList(),
-            personality = personality,
-            favoriteDayOfWeek = favDow,
-            biggestDay = peakDate?.key,
-            biggestDayDurationMs = peakDate?.value ?: 0L,
-            topArtist = topArtistEntry?.key,
-            topArtistPlayCount = topArtistEntry?.value ?: 0,
-            topSongs = topSongs,
-            topArtists = topArtists,
-            topAlbums = topAlbums,
-            topDecade = computedDecade,
-            topReleaseYear = dominantReleaseYear(byYear, year, computedDecade?.decade),
-            genreShares = genreShares,
-            longestStreakDays = longestStreak,
-            longestSessionMs = scoped.maxOfOrNull { it.durationMs } ?: 0L,
-            sessionCount = scoped.size,
-            uniqueSongs = songAggregates.size
+            year, complete, stats.totalDurationMs, stats.totalPlayCount, stats.activeDays,
+            stats.coveredDays.toInt(), stats.uniqueArtists, stats.topAlbums.size, monthly.toList(), hours,
+            classifyPersonality(hours.toLongArray()),
+            DayOfWeek.entries.maxBy { byDay[it.ordinal] }.takeIf { stats.totalDurationMs > 0 },
+            biggest?.let { LocalDate.parse(it.label) }, biggest?.totalDurationMs ?: 0L,
+            artist?.artist, artist?.playCount ?: 0L, stats.topSongs.take(5),
+            stats.topArtists.take(5).map { ReRhythmArtist(it.artist, it.playCount) },
+            stats.topAlbums.take(5).map { ReRhythmAlbum(it.album, it.albumArtist, it.albumArtUri, it.playCount, it.totalDurationMs) },
+            decade, dominantReleaseYear(stats.releaseYears, year, decade?.decade),
+            stats.topGenres.take(5).map { GenreShare(it.genre, it.percentage, it.totalDurationMs) },
+            stats.longestStreakDays, stats.longestSessionDurationMs, stats.totalSessions, stats.uniqueSongs
         )
     }
 }

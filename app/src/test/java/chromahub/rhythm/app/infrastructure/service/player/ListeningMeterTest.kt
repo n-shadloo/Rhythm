@@ -46,6 +46,20 @@ class ListeningMeterTest {
     private fun day(ms: Long) = Instant.ofEpochMilli(ms).atZone(zone).toLocalDate().toString()
     private fun range(from: Long, until: Long) = start + from until start + until
 
+    @Test fun reportStartAndStopRemainSeparateFromFiveSecondQualification() {
+        event(0)
+        assertTrue(listens.values.single().shouldReport())
+        event(2999, repeat = true)
+        assertFalse(listens.values.first().shouldReport())
+        event(5999, repeat = true)
+        assertTrue(listens.values.elementAt(1).shouldReport())
+        assertNull(listens.values.elementAt(1).qualifiedMs)
+        event(10999)
+        assertFalse(listens.values.last().shouldReport())
+        event(11000, null, false)
+        assertTrue(listens.values.last().shouldReport())
+    }
+
     @Test fun thresholdsAndShortSkip() {
         event(0)
         event(4999, repeat = true)

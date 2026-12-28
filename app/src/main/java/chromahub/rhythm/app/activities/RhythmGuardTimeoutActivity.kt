@@ -92,7 +92,6 @@ import androidx.compose.ui.graphics.Color
 
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmWavyProgressLoader
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.ui.theme.RhythmTheme
 import kotlinx.coroutines.delay
 import androidx.compose.ui.res.stringResource
@@ -143,11 +142,8 @@ class RhythmGuardTimeoutActivity : AppCompatActivity() {
                             
                             lifecycleScope.launch {
                                 val statsRepository = PlaybackStatsRepository.getInstance(applicationContext)
-                                val todaySummary = runCatching {
-                                    statsRepository.loadSummary(StatsTimeRange.TODAY)
-                                }.getOrNull()
-                                val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-                                val currentMinutes = (dbDurationMs / 60000L).toInt().coerceAtLeast(0)
+                                val currentMinutes = runCatching { statsRepository.todayMinutes() }
+                                    .getOrElse { return@launch }
                                 
                                 appSettings.setRhythmGuardTimeoutCooldownWithLimit(cooldownUntil, currentMinutes + 15)
                                 

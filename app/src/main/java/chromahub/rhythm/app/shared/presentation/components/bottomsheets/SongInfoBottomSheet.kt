@@ -4,6 +4,7 @@
  */
 
 package chromahub.rhythm.app.shared.presentation.components.bottomsheets
+import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.SheetAdaptiveType
 
@@ -242,13 +243,10 @@ fun SongInfoBottomSheet(
     
     LaunchedEffect(song.id) {
         isLoadingStats = true
-        song.let { currentSong ->
-            songPlaybackStats = withContext(Dispatchers.IO) {
-                chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository.getInstance(context).getSongPlaybackStats(
-                    currentSong.id,
-                    chromahub.rhythm.app.shared.data.repository.StatsTimeRange.ALL_TIME
-                )
-            }
+        val repo = chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository.getInstance(context)
+        repo.changes.collectLatest {
+            songPlaybackStats = repo.getSongPlaybackStats(song.id)
+            isLoadingStats = false
         }
         isLoadingStats = false
     }

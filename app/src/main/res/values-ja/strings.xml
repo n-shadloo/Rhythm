@@ -1090,8 +1090,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">再生時間</string>
     <string name="stats_today">今日</string>
-    <string name="stats_this_week">今週</string>
-    <string name="stats_this_month">今月</string>
+    <string name="stats_last_seven">過去7日間</string>
+    <string name="stats_last_thirty">過去30日間</string>
     <string name="stats_all_time">総再生時間</string>
     <string name="stats_total_listening_time">合計リスニング時間</string>
     <!-- Cache Management Complete -->

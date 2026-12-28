@@ -59,4 +59,6 @@
     <string name="setup_selected">Personal snapshot verified. Review the contents before importing.</string>
     <string name="listening_interrupted">Playback ended unexpectedly. Listening history may be missing the last few seconds.</string>
     <string name="listening_failed">Could not save listening history. Check available storage and restart Rhythm.</string>
+    <string name="stats_partial">Partial history · Days covered %1$d · %2$s</string>
+    <string name="stats_coverage">Days covered %1$d · %2$s</string>
 </resources>

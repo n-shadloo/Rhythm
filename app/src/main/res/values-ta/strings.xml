@@ -1102,8 +1102,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm புள்ளிவிவரங்கள்</string>
     <string name="stats_today">இன்று</string>
-    <string name="stats_this_week">இந்த வாரம்</string>
-    <string name="stats_this_month">இந்த மாதம்</string>
+    <string name="stats_last_seven">கடந்த 7 நாட்கள்</string>
+    <string name="stats_last_thirty">கடந்த 30 நாட்கள்</string>
     <string name="stats_all_time">எல்லா நேரமும்</string>
     <string name="stats_total_listening_time">மொத்த கேட்கும் நேரம்</string>
     <!-- Cache Management Complete -->

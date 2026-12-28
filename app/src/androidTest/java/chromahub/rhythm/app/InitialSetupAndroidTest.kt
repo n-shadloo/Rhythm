@@ -204,7 +204,7 @@ class InitialSetupAndroidTest {
         val history = context.filesDir.resolve("playback_history.json")
         history.writeText("""[{"songId":"gone","timestamp":20,"durationMs":10}]""")
         val sql = db.openHelper.writableDatabase
-        sql.execSQL("""CREATE TRIGGER block_insert BEFORE INSERT ON listening_spans
+        sql.execSQL("""CREATE TRIGGER block_insert BEFORE INSERT ON personal_occurrences
             BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END""")
         val setup = InitialSetup(context, db, session, { "one" })
         check(runCatching { setup.start(false) }.isFailure)
@@ -213,7 +213,8 @@ class InitialSetupAndroidTest {
         assertNull(session.catalog.setup().jobs().single { it.name == "history" }.outcome)
         sql.execSQL("DROP TRIGGER block_insert")
         repeat(2) { setup.start(false) }
-        assertEquals(1, db.listeningStatsDao().getSpanCount())
+        assertEquals(0, db.listeningStatsDao().getSpanCount())
+        assertEquals("gone", db.historyDao().occurrences("library").single().originalId)
     }
 
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->

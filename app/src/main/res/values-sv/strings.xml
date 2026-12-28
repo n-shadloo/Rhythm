@@ -1102,8 +1102,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm Statistik</string>
     <string name="stats_today">Idag</string>
-    <string name="stats_this_week">Denna vecka</string>
-    <string name="stats_this_month">Denna månad</string>
+    <string name="stats_last_seven">Senaste 7 dagarna</string>
+    <string name="stats_last_thirty">Senaste 30 dagarna</string>
     <string name="stats_all_time">Hela tiden</string>
     <string name="stats_total_listening_time">Total lyssningstid</string>
     <!-- Cache Management Complete -->

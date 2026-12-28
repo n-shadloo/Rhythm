@@ -1102,8 +1102,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm İstatistikleri</string>
     <string name="stats_today">Bugün</string>
-    <string name="stats_this_week">Bu Hafta</string>
-    <string name="stats_this_month">Bu Ay</string>
+    <string name="stats_last_seven">Son 7 gün</string>
+    <string name="stats_last_thirty">Son 30 gün</string>
     <string name="stats_all_time">Tüm Zamanlar</string>
     <string name="stats_total_listening_time">Toplam Dinleme Süresi</string>
     <!-- Cache Management Complete -->

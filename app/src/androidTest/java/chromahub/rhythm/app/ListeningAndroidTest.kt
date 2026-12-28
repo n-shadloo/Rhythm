@@ -10,6 +10,9 @@ import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.verifyListening
 import chromahub.rhythm.app.infrastructure.service.player.ListeningItem
 import chromahub.rhythm.app.infrastructure.service.player.ListeningMeter
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import chromahub.rhythm.app.shared.data.repository.StatsStore
+import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 import chromahub.rhythm.app.infrastructure.service.player.ListeningWriter
 import chromahub.rhythm.app.infrastructure.service.player.RhythmPlayerEngine
@@ -129,7 +132,16 @@ class ListeningAndroidTest {
                 val engine = RhythmPlayerEngine(app)
                 engine.initialize()
                 val player = engine.masterPlayer
-                val recorder = ListeningRecorder(db, this, "test", zone) { error("capture failed") }
+                val isolated = object : android.content.ContextWrapper(app) {
+                    override fun getFilesDir() = temp.root
+                    override fun getNoBackupFilesDir() = temp.root
+                    override fun getSharedPreferences(name: String, mode: Int) =
+                        super.getSharedPreferences("${temp.root.name}_$name", mode)
+                }
+                val stats = PlaybackStatsRepository(StatsStore(isolated, db, zone))
+                val recorder = ListeningRecorder(db, this, "test", zone, prepare = { stats.activate() }) {
+                    error("capture failed")
+                }
                 // Independent integration over changes of the foreground player and isPlaying.
                 var start: Long? = null
                 var heard = 0L
@@ -193,6 +205,11 @@ class ListeningAndroidTest {
                             }
                         }
                         Log.i("ListeningTest", "engine trace=$first/${heard-first} ledger=$outgoing/${last.durationMs}")
+                        val read = stats.loadSummary(StatsTimeRange.ALL_TIME)
+                        assertEquals(outgoing + last.durationMs, read.totalDurationMs)
+                        assertEquals(1L, read.totalPlayCount)
+                        assertEquals(1L, read.totalSessions)
+                        assertEquals(read.totalDurationMs, read.topSongs.single().totalDurationMs)
                         assertTrue(kotlin.math.abs(outgoing - first) <= 250)
                         assertTrue(kotlin.math.abs(last.durationMs - (heard - first)) <= 250)
                     }

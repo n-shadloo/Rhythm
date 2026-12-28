@@ -1,6 +1,24 @@
 package chromahub.rhythm.app
 
 import android.content.ContextWrapper
+import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
+import chromahub.rhythm.app.core.domain.scan.retireDeletedAsset
+import chromahub.rhythm.app.core.domain.scan.reviseCredits
+import chromahub.rhythm.app.core.domain.scan.undoCredits
+import chromahub.rhythm.app.features.local.data.database.Credits
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
+import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
+import chromahub.rhythm.app.features.local.data.database.entity.Recording
+import chromahub.rhythm.app.infrastructure.service.player.ListeningWriter
+import chromahub.rhythm.app.infrastructure.service.player.shouldReport
+import chromahub.rhythm.app.infrastructure.widget.glance.widgetValues
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import chromahub.rhythm.app.shared.data.repository.DURATION_QUERY
+import chromahub.rhythm.app.shared.data.repository.PLAY_QUERY
+import chromahub.rhythm.app.shared.data.repository.StatsStore
+import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import androidx.core.content.FileProvider
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -21,10 +39,6 @@ import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.core.domain.backup.checkHistory
 import chromahub.rhythm.app.shared.presentation.screens.settings.inspectDocument
 import com.google.gson.JsonObject
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancel
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import kotlinx.coroutines.runBlocking
@@ -105,6 +119,238 @@ class SnapshotAndroidTest {
             block(target, db)
         } finally {
             db.close()
+        }
+    }
+
+    @Test fun cutoffRebuildDeletedCreditsAndReplayShareOneRevision() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("Asia/Tehran")
+            val day = java.time.LocalDate.of(2025, 1, 1)
+            val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
+            val now = start + 4 * 3600000L
+            val id = "local_fixture"
+            val sql = db.openHelper.writableDatabase
+            sql.execSQL("INSERT INTO songs (id,title,artist,album,albumId,duration,uri,trackNumber,year,dateAdded,dateModified,discNumber) VALUES (?, 'Original','A','Album','one',180000,'content://fixture/1',1,2001,1,2,1)", arrayOf(id))
+            val song = db.songDao().storedSongs().single()
+            val original = Recording(song, 1, 1, "test", "active", 1, 1)
+            db.recordingDao().insert(listOf(original))
+            val evidence = AssetEvidence(snapshotSourceId(context), "media", "primary", "v", "1",
+                song.uri, null, 1, 1, 1024, 1, 1, "key", "a".repeat(64))
+            db.recordingDao().bind(listOf(AssetBinding(id, 1, evidence, start, null, true)))
+            val file = context.filesDir.resolve("playback_history.json")
+            val json = (1..40).joinToString(",", "[", "]") { i ->
+                """{"songId":"$id","timestamp":${start + i * 200000L},"durationMs":180000,"songTitle":"Raw","artistName":"Old"}"""
+            }
+            file.writeText(json)
+            context.getSharedPreferences("rhythm_preferences", 0).edit()
+                .putString("song_play_counts", """{"$id":1000}""").commit()
+            checkHistory(context, db, now, zone.id)
+            val shadow = ListeningMeter("test", zone)
+            val item = ListeningItem("shadow", "local", id, 1)
+            for (change in shadow.sample(1, item, true, 0, start) + shadow.sample(1, null, false, 5000, start + 5000)) {
+                db.listeningDao().commit(listOf(change.copy(listen = change.listen.copy(policy = 1))))
+            }
+            fun reader() = PlaybackStatsRepository(StatsStore(context, db, zone))
+            file.writeText("[]")
+            assertTrue(runCatching { reader().activate() }.isFailure)
+            assertEquals(listOf("library"), db.historyDao().batches().map { it.batch })
+            file.writeText(json)
+            sql.execSQL("""CREATE TRIGGER bad_cutoff AFTER INSERT ON personal_intervals WHEN new.batch='cutover'
+                BEGIN UPDATE personal_intervals SET declaredMs=0 WHERE batch='cutover'; END""")
+            assertTrue(runCatching { reader().activate() }.isFailure)
+            assertTrue(db.historyDao().rows("cutover").isEmpty())
+            sql.execSQL("DROP TRIGGER bad_cutoff")
+            val repo = reader()
+            val before = repo.loadSummary(StatsTimeRange.ALL_TIME, nowMillis = now)
+            val history = repo.history(id, now)
+            val later = now + 100 * 86400000L
+            assertEquals(before.topGenres, repo.loadSummary(StatsTimeRange.ALL_TIME, later).topGenres)
+            assertEquals(listOf(id), repo.dynamic(later).forgotten)
+            val rows = db.historyDao().rows("cutover")
+            assertEquals(40, history.distinctBy { it.token }.size)
+            assertEquals(960L, before.balances.single().undatedPlays)
+            assertEquals("Unknown Genre", before.topGenres.single().genre)
+            assertEquals(7200000L, before.topGenres.single().totalDurationMs)
+            assertEquals(40L, before.topGenres.single().playCount)
+            val edited = Credits("Revised", "A; B; A", "Other", "two", "C", "Hip-Hop", 2007, "art")
+            assertTrue(db.reviseCredits(settings, id, 1, edited))
+            assertFalse(db.reviseCredits(settings, id, 1, edited))
+            suspend fun verify(repo: PlaybackStatsRepository) {
+                val reports = StatsTimeRange.entries.map { repo.loadSummary(it, nowMillis = now) } +
+                    repo.year(2025, now) + repo.calendar(day, day.plusDays(1), now)
+                assertEquals(1, reports.map { it.revision }.distinct().size)
+                assertEquals(reports.first().topGenres, repo.loadSummary(StatsTimeRange.ALL_TIME, later).topGenres)
+                for (range in 0..3) for (gem in 0..3) {
+                    assertEquals(7200000L to 1L, repo.widgetValues(range, gem, now))
+                }
+                assertEquals(null, repo.comparison(StatsTimeRange.WEEK, now).second)
+                for (summary in reports) {
+                    assertEquals(before.totalDurationMs, summary.totalDurationMs)
+                    assertEquals(before.totalPlayCount, summary.totalPlayCount)
+                    val genre = summary.topGenres.single()
+                    assertEquals("Hip-Hop", genre.genre)
+                    assertEquals(40L, genre.playCount)
+                    assertEquals(7200000L, genre.totalDurationMs)
+                    assertEquals(listOf("A", "B"), summary.topArtists.map { it.artist })
+                    assertEquals("C", summary.topAlbumArtists.single().artist)
+                    assertEquals("Other", summary.topAlbums.single().album)
+                    assertEquals(mapOf(2007 to 7200000L), summary.releaseYears)
+                }
+                val details = repo.getSongPlaybackStats(id, nowMillis = now)!!
+                assertEquals("Revised", details.title)
+                assertEquals("art", details.albumArtUri)
+                assertEquals(history, repo.history(id, now))
+                assertEquals(40L, repo.dynamic(now).counts[id])
+                val recap = repo.loadReRhythm(2025, nowMillis = now)!!
+                assertEquals(7200000L, recap.totalListenedMs)
+                assertEquals(40L, recap.totalPlays)
+                assertEquals("Hip-Hop", recap.genreShares.single().name)
+                assertEquals("C", recap.topAlbums.single().artist)
+                val (today, week) = repo.guard(now = now)
+                assertEquals(today.revision, week.revision)
+                assertEquals(7200000L, today.totalDurationMs)
+                assertEquals(1L, today.totalSessions)
+            }
+            verify(repo)
+            assertTrue(db.retireDeletedAsset(settings, id, song.uri, 1))
+            assertFalse(repo.getSongPlaybackStats(id, nowMillis = now)!!.available)
+            verify(reader())
+            assertTrue(db.undoCredits(settings, id, 2))
+            assertEquals(before.topGenres, repo.year(2025, now).topGenres)
+            assertTrue(db.reviseCredits(settings, id, 3, edited.copy(genre = "Hip-Hop; Rap; rap")))
+            assertTrue(repo.year(2025, now).topGenres.let { it.size == 2 && it.all { g -> g.playCount == 40L && g.percentage == 0.5f } })
+            assertTrue(db.reviseCredits(settings, id, 4, edited))
+            verify(reader())
+            assertEquals(rows, db.historyDao().rows("cutover"))
+            assertEquals(json, file.readText())
+            assertEquals(0, db.listeningStatsDao().getSpanCount())
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("cutoff"), password, repo) { null }
+            blank("replay") { target, empty ->
+                repeat(2) {
+                    RestoreSession(target, empty).use { session ->
+                        if (it == 0) copy.file.inputStream().use { session.restore(it, password) }
+                        session.selected { scope, restored ->
+                            verify(PlaybackStatsRepository(StatsStore(scope, restored, zone)))
+                            assertEquals(rows, restored.historyDao().rows("cutover"))
+                            assertEquals(4, restored.recordingDao().credits().size)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun serviceOnlyMidnightQualificationAndIndexedReads() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("America/New_York")
+            val day = java.time.LocalDate.of(2025, 3, 9)
+            val midnight = day.atStartOfDay(zone).toInstant().toEpochMilli()
+            val meter = ListeningMeter("test", zone)
+            val item = ListeningItem("one", "streaming", "remote::one", title = "Stream", artist = "One; Two")
+            val repo = PlaybackStatsRepository(StatsStore(context, db, zone))
+            val effects = mutableListOf<Long>()
+            val writer = ListeningWriter(db, null, prepare = { repo.activate() }, committed = { row, _, _ ->
+                if (row.shouldReport()) effects.add(row.durationMs)
+            }) { error("write failed") }
+            writer.initial.await()
+            val changes = meter.sample(1, item, true, 0, midnight - 5000) +
+                meter.sample(1, item, false, 5000, midnight) +
+                meter.sample(1, item, true, 65000, midnight + 60000) +
+                meter.sample(1, null, false, 68000, midnight + 63000)
+            repeat(2) { writer.offer(changes) }
+            writer.barrier().await()
+            writer.close()
+            writer.finished.await()
+            assertEquals(listOf(0L, 8000L), effects)
+            val now = midnight + 70000
+            val yesterday = repo.calendar(day.minusDays(1), day, now)
+            assertEquals(5000L, yesterday.totalDurationMs)
+            assertEquals(0L, yesterday.totalPlayCount)
+            val (today, week) = repo.guard(now = now)
+            assertEquals(3000L, today.totalDurationMs)
+            assertEquals(1L, today.totalPlayCount)
+            assertEquals(8000L, week.totalDurationMs)
+            assertEquals(1L, week.totalPlayCount)
+            assertEquals(1L, week.totalSessions)
+            assertTrue(week.topArtists.size == 2 && week.topArtists.all { it.totalDurationMs == 8000L })
+            assertEquals(8000L, repo.loadReRhythm(day.year, nowMillis = now)!!.totalListenedMs)
+            assertEquals(listOf("remote::one"), repo.dynamic(now).recent)
+            assertEquals(listOf("remote::one"), repo.dynamic(now).repeat)
+            assertEquals(1L, repo.dynamic(now).counts["remote::one"])
+            val play = repo.history("remote::one", now).single()
+            assertEquals(8000L, play.durationMs)
+            assertEquals(midnight, play.qualification)
+            assertEquals(2, play.intervals.size)
+            assertEquals(3000L to 1L, repo.widgetValues(1, 3, now))
+            assertEquals(8000L to 2L, repo.widgetValues(2, 2, now))
+            assertEquals(8000L to 1L, repo.widgetValues(0, 3, now))
+            val later = now + 10 * 86400000L
+            val closed = repo.loadSummary(StatsTimeRange.ALL_TIME, later)
+            assertEquals(8000L, closed.totalDurationMs)
+            assertEquals(1L, closed.totalPlayCount)
+            assertEquals(yesterday, repo.calendar(day.minusDays(1), day, now))
+            assertEquals(week, repo.loadSummary(StatsTimeRange.WEEK, now))
+            assertEquals(today, repo.loadSummary(StatsTimeRange.TODAY, now))
+            assertEquals(0, db.listeningStatsDao().getSpanCount())
+            assertFalse(context.filesDir.resolve("playback_history.json").exists())
+            for ((query, index) in listOf(DURATION_QUERY to "index_personal_listen_deltas_day_startMs",
+                    PLAY_QUERY to "index_personal_listens_qualifiedDay")) {
+                db.openHelper.readableDatabase.query("EXPLAIN QUERY PLAN $query", arrayOf<Any>("2025-03-08", "2025-03-09", 2)).use {
+                    val plan = buildList { while (it.moveToNext()) add(it.getString(3)) }
+                    assertTrue(plan.toString(), plan.any { line -> index in line })
+                }
+            }
+        }
+    }
+
+    @Test fun concurrentLiveCommitsRebuildWithoutRewritingDamagedEvidence() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("UTC")
+            fun reader() = PlaybackStatsRepository(StatsStore(context, db, zone))
+            val file = context.filesDir.resolve("playback_history.json")
+            val recovery = context.filesDir.resolve("playback_history.json.tmp")
+            file.writeText("[broken")
+            recovery.writeText("[unverified")
+            val repo = reader()
+            assertTrue(runCatching { repo.activate() }.isFailure)
+            assertTrue(db.historyDao().batches().isEmpty())
+            assertEquals("[broken", file.readText())
+            val prior = """[{"songId":"old","timestamp":86402000,"durationMs":4000,"future":9007199254740993}]"""
+            file.writeText(prior)
+            val now = 5 * 86400000L
+            val first = repo.loadSummary(StatsTimeRange.ALL_TIME, now)
+            assertEquals(1L, first.totalPlayCount)
+            assertEquals(listOf(1L, 1L, 0L, 0L, 0L), first.daily.map { it.playCount })
+            coroutineScope {
+                repeat(10) { group ->
+                    launch(Dispatchers.IO) {
+                        val meter = ListeningMeter("test", zone)
+                        val changes = (0 until 50).flatMap { i ->
+                            val id = group * 50 + i
+                            val start = 2 * 86400000L + id * 7000
+                            meter.sample(1, ListeningItem("$id", "external", "$id"), true, start, start) +
+                                meter.sample(1, null, false, start + 5000, start + 5000)
+                        }
+                        db.listeningDao().commit(changes)
+                        assertTrue(db.listeningDao().commit(changes).isEmpty())
+                    }
+                }
+            }
+            val result = repo.loadSummary(StatsTimeRange.ALL_TIME, now)
+            assertEquals(501L, result.totalPlayCount)
+            assertEquals(2504000L, result.totalDurationMs)
+            assertEquals(2L, result.totalSessions)
+            assertEquals(result, reader().loadSummary(StatsTimeRange.ALL_TIME, now))
+            assertEquals(result, repo.loadSummary(StatsTimeRange.ALL_TIME, now))
+            val second = java.time.LocalDate.ofEpochDay(1)
+            assertEquals(1L, repo.calendar(second, second.plusDays(1), now).totalPlayCount)
+            assertEquals(2000L, repo.calendar(second, second.plusDays(1), now).totalDurationMs)
+            val (current, previous) = repo.comparison(StatsTimeRange.TODAY, now + 1)
+            assertEquals(current.revision, previous!!.revision)
+            assertEquals(0L, previous.totalDurationMs)
+            assertEquals(prior, file.readText())
+            assertEquals("[unverified", recovery.readText())
         }
     }
 
@@ -492,7 +738,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(16, sql.version)
+                        assertEquals(17, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -788,27 +1034,33 @@ class SnapshotAndroidTest {
         fixture { db ->
             val manager = BackupRestoreManager(context, settings, db)
             val directory = temp.newFolder("snapshots")
-            val scope = CoroutineScope(Dispatchers.IO + Job())
-            context.getSharedPreferences("rhythm_stats_db_bridge", 0).edit().clear().apply()
-            val stats = PlaybackStatsRepository(context, coroutineScopeOverride = scope, mirror = db)
+            val zone = java.time.ZoneId.of("UTC")
+            val stats = PlaybackStatsRepository(StatsStore(context, db, zone))
+            val meter = ListeningMeter("test", zone)
+            val writer = ListeningWriter(db, null, prepare = { stats.activate() }) { error("capture failed") }
             try {
-                fun play(id: String) = stats.recordPlayback(id, "Song", "X", "Album", null, 5000L, 10000L)
-                play("before")
+                fun play(id: String, start: Long) {
+                    writer.offer(meter.sample(1, ListeningItem(id, "external", id), true, start, start))
+                    writer.offer(meter.sample(1, null, false, start + 5000, start + 5000))
+                }
+                play("before", 10000L)
+                writer.barrier().await()
                 val first = manager.exportSnapshot(directory, password, stats) {
-                    play("after")
+                    play("after", 20000L)
                     JsonObject().apply { addProperty("elapsedMs", 1234) }
                 }
+                writer.barrier().await()
                 val hash = BackupArchive.sha256Hex(first.file.readBytes())
                 val firstCheckpoint = replay(first.file).getValue("recorder/boundary").toString("UTF-8")
                 assertEquals(1234, JSONObject(firstCheckpoint).getInt("elapsedMs"))
                 val next = manager.exportSnapshot(directory, password, stats) { null }
                 fun ids(file: File): List<String> {
                     val contents = replay(file)
-                    val array = JSONArray(contents.getValue("files/playback_history.json").toString("UTF-8"))
-                    val ids = (0 until array.length()).map { array.getJSONObject(it).getString("songId") }
-                    assertEquals(ids, contents.rows("room/listening_spans").map { it.getString("songId") }.toList())
-                    assertEquals(ids.size, contents.rows("room/song_engagements").sumOf { it.getInt("playCount") })
-                    return ids
+                    assertTrue("files/playback_history.json" !in contents)
+                    assertTrue(contents.rows("room/listening_spans").none())
+                    assertTrue(contents.rows("room/song_engagements").none())
+                    return contents.rows("room/personal_listens").sortedBy { it.getLong("startedMs") }
+                        .map { it.getString("mediaId") }.toList()
                 }
                 assertEquals(listOf("before"), ids(first.file))
                 assertEquals(listOf("before", "after"), ids(next.file))
@@ -828,43 +1080,44 @@ class SnapshotAndroidTest {
                 assertEquals(2, directory.listFiles()!!.size)
                 assertEquals(hash, BackupArchive.sha256Hex(first.file.readBytes()))
             } finally {
-                scope.cancel()
+                writer.close()
+                writer.finished.await()
             }
         }
     }
 
     @Test fun pickerDestinationIsReopenedAndNeverOverwritten() = runBlocking {
         fixture { db ->
-            val scope = CoroutineScope(Dispatchers.IO + Job())
             val original = """[{"songId":"gone","timestamp":10,"durationMs":1,"extra":"زبان"}]"""
             File(temp.root, "playback_history.json").writeText(original)
-            val stats = PlaybackStatsRepository(context, coroutineScopeOverride = scope, mirror = db)
-            stats.recordPlayback("new", "Song", "X", "Album", null, 8000L, 20000L)
+            val zone = java.time.ZoneId.of("UTC")
+            val stats = PlaybackStatsRepository(StatsStore(context, db, zone))
+            stats.activate()
+            val meter = ListeningMeter("test", zone)
+            db.listeningDao().commit(meter.sample(1, ListeningItem("slot", "external", "new"), true, 0, 12000))
+            db.listeningDao().commit(meter.sample(1, null, false, 8000, 20000))
             val manager = BackupRestoreManager(context, settings, db)
             val destination = temp.newFile("picker.rhythm-personal")
             val uri = FileProvider.getUriForFile(app, "${app.packageName}.provider", destination)
             temp.newFolder("cache")
-            try {
-                val report = manager.exportSnapshot(uri, password, stats) { null }
-                val bytes = destination.readBytes()
-                val path = "files/history_evidence/${BackupArchive.sha256Hex(original.toByteArray())}.json"
-                assertEquals(original, replay(destination).getValue(path).toString("UTF-8"))
-                assertEquals(2L, report.entries.getValue("room/listening_spans").count)
-                assertEquals(report, ForkArchive.inspect(destination, password))
-                assertTrue(app.inspectDocument(uri, password).contains("Personal v1"))
-                assertTrue(runCatching { app.inspectDocument(uri, "wrong") }.isFailure)
-                assertTrue(runCatching { manager.exportSnapshot(uri, password, stats) { null } }.isFailure)
-                assertTrue(destination.readBytes().contentEquals(bytes))
-                assertTrue(context.cacheDir.listFiles()!!.isEmpty())
-                val legacy = temp.newFile("input.rhythm")
-                val raw = manager.createBackupPayload()
-                legacy.writeBytes(BackupArchive.createArchiveBytes(raw))
-                val oldUri = FileProvider.getUriForFile(app, "${app.packageName}.provider", legacy)
-                assertTrue(app.inspectDocument(oldUri, "").contains("Legacy v5"))
-                assertEquals(raw, BackupArchive.readPayload(legacy.readBytes()))
-            } finally {
-                scope.cancel()
-            }
+            val report = manager.exportSnapshot(uri, password, stats) { null }
+            val bytes = destination.readBytes()
+            assertEquals(original, replay(destination).getValue("files/playback_history.json").toString("UTF-8"))
+            assertEquals(0L, report.entries.getValue("room/listening_spans").count)
+            assertEquals(1L, report.entries.getValue("room/personal_listens").count)
+            assertEquals(2L, stats.loadSummary(StatsTimeRange.ALL_TIME).totalPlayCount)
+            assertEquals(report, ForkArchive.inspect(destination, password))
+            assertTrue(app.inspectDocument(uri, password).contains("Personal v1"))
+            assertTrue(runCatching { app.inspectDocument(uri, "wrong") }.isFailure)
+            assertTrue(runCatching { manager.exportSnapshot(uri, password, stats) { null } }.isFailure)
+            assertTrue(destination.readBytes().contentEquals(bytes))
+            assertTrue(context.cacheDir.listFiles()!!.isEmpty())
+            val legacy = temp.newFile("input.rhythm")
+            val raw = manager.createBackupPayload()
+            legacy.writeBytes(BackupArchive.createArchiveBytes(raw))
+            val oldUri = FileProvider.getUriForFile(app, "${app.packageName}.provider", legacy)
+            assertTrue(app.inspectDocument(oldUri, "").contains("Legacy v5"))
+            assertEquals(raw, BackupArchive.readPayload(legacy.readBytes()))
         }
     }
 
@@ -875,7 +1128,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(16, before.version)
+            assertEquals(17, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

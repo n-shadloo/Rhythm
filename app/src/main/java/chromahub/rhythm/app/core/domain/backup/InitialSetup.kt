@@ -166,6 +166,8 @@ internal class InitialSetup(
             if (target != null) session.selected { source, sourceDb ->
                 verifyPreservation(source, sourceDb, target, db)
             }
+            chromahub.rhythm.app.shared.data.repository.HistoryIndex(db)
+                .activate(scope, java.time.ZoneId.of(run.zone), run.cutoff)
             checkReferences(scope, db)
             check(db.songDao().getCount() == songs.size)
             check(settings.prefs.getBoolean("initial_media_scan_completed", false))
@@ -234,7 +236,7 @@ private suspend fun verifyPreservation(
         check(before == after || (before.active == true && after.active == null &&
             before.copy(active = null, validUntil = after.validUntil) == after))
     }
-    for ((table, order) in SnapshotStores.tables(16)) {
+    for ((table, order) in SnapshotStores.tables(17)) {
         val appendOnly = table !in SnapshotStores.tables(14) || table in setOf("personal_operations", "personal_subjects", "personal_effects")
         if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue

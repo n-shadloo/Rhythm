@@ -14,7 +14,7 @@ object RoomEvidence {
         }
 
     internal fun export(db: SupportSQLiteDatabase, writer: ForkArchive.Writer): Inventory {
-        require(db.version in 10..16)
+        require(db.version in 10..17)
         return scan(db) { table, mark, rows ->
             writer.entry("room/$table", mark) { sink ->
                 var count = 0L

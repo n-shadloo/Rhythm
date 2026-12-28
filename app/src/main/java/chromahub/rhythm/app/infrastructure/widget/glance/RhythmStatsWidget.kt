@@ -46,6 +46,21 @@ import chromahub.rhythm.app.activities.MainActivity
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 
+internal suspend fun PlaybackStatsRepository.widgetValues(range: Int, gem: Int, now: Long = System.currentTimeMillis()): Pair<Long, Long> {
+    val summary = loadSummary(when (range) {
+        1 -> StatsTimeRange.TODAY
+        2 -> StatsTimeRange.WEEK
+        3 -> StatsTimeRange.MONTH
+        else -> StatsTimeRange.ALL_TIME
+    }, now)
+    return summary.totalDurationMs to when (gem) {
+        1 -> summary.currentStreakDays.toLong()
+        2 -> summary.activeDays.toLong()
+        3 -> summary.totalSessions
+        else -> summary.longestStreakDays.toLong()
+    }
+}
+
 /**
  * Rhythm Stats widget.
  *
@@ -68,29 +83,12 @@ class RhythmStatsWidget : GlanceAppWidget() {
             null
         }
 
-        // Time range for the hero listening time (0=all time, 1=today, 2=week, 3=month)
-        val range = when (appSettings?.widgetStatsRange?.value ?: 0) {
-            1 -> StatsTimeRange.TODAY
-            2 -> StatsTimeRange.WEEK
-            3 -> StatsTimeRange.MONTH
-            else -> StatsTimeRange.ALL_TIME
-        }
-        // Gem content (0=longest streak, 1=current streak, 2=active days, 3=total sessions)
         val gemContent = appSettings?.widgetStatsGem?.value ?: 0
-
-        val statsRepository = PlaybackStatsRepository.getInstance(context)
-        val summary = try {
-            statsRepository.loadSummary(range)
-        } catch (e: Exception) {
-            null
-        }
-
-        val totalDurationMs = summary?.totalDurationMs ?: 0L
-        val gemValue = when (gemContent) {
-            1 -> summary?.currentStreakDays ?: 0
-            2 -> summary?.activeDays ?: 0
-            3 -> summary?.totalSessions ?: 0
-            else -> summary?.longestStreakDays ?: 0
+        val (totalDurationMs, gemValue) = try {
+            PlaybackStatsRepository.getInstance(context)
+                .widgetValues(appSettings?.widgetStatsRange?.value ?: 0, gemContent)
+        } catch (_: Exception) {
+            return
         }
 
         provideContent {
@@ -123,7 +121,7 @@ class RhythmStatsWidget : GlanceAppWidget() {
     @Composable
     private fun StatsWidgetContent(
         totalDurationMs: Long,
-        gemValue: Int,
+        gemValue: Long,
         gemContent: Int,
         sunnyBitmap: android.graphics.Bitmap,
         backgroundBitmap: android.graphics.Bitmap,

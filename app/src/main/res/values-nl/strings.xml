@@ -1102,8 +1102,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm Statistieken</string>
     <string name="stats_today">Vandaag</string>
-    <string name="stats_this_week">Deze week</string>
-    <string name="stats_this_month">Deze maand</string>
+    <string name="stats_last_seven">Afgelopen 7 dagen</string>
+    <string name="stats_last_thirty">Afgelopen 30 dagen</string>
     <string name="stats_all_time">Altijd</string>
     <string name="stats_total_listening_time">Totale luistertijd</string>
     <!-- Cache Management Complete -->

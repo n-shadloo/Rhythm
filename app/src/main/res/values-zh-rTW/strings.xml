@@ -1090,8 +1090,8 @@
     <!-- Rhythm Stats Screen -->
     <string name="stats_title">Rhythm 統計</string>
     <string name="stats_today">今天</string>
-    <string name="stats_this_week">本週</string>
-    <string name="stats_this_month">本月</string>
+    <string name="stats_last_seven">過去 7 天</string>
+    <string name="stats_last_thirty">過去 30 天</string>
     <string name="stats_all_time">所有時間</string>
     <string name="stats_total_listening_time">總收聽時間</string>
     <!-- Cache Management Complete -->

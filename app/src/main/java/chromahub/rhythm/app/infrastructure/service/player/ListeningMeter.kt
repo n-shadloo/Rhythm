@@ -1,6 +1,7 @@
 package chromahub.rhythm.app.infrastructure.service.player
 
 import chromahub.rhythm.app.features.local.data.database.Listen
+import chromahub.rhythm.app.features.local.data.database.LIVE_POLICY
 import chromahub.rhythm.app.features.local.data.database.ListenChange
 import chromahub.rhythm.app.features.local.data.database.ListenDelta
 import chromahub.rhythm.app.features.local.data.database.PLAY_MS
@@ -29,7 +30,7 @@ internal class ListeningMeter(private val installation: String, private val zone
 
     fun restore(item: ListeningItem, previous: Listen?) {
         if (current == null && previous != null && !previous.ended && !previous.playing &&
-            previous.installation == installation && previous.zone == zone.id && item.matches(previous)) {
+            previous.policy == LIVE_POLICY && previous.installation == installation && previous.zone == zone.id && item.matches(previous)) {
             current = previous
             binding = item.binding
         }
@@ -73,7 +74,7 @@ internal class ListeningMeter(private val installation: String, private val zone
         }
         if (current == null && playing && item != null) {
             val opened = Listen(UUID.randomUUID().toString(), installation, item.slot, item.namespace, item.id,
-                item.title, item.artist, item.album, zone.id, utc, sequence = 1, playing = true)
+                item.title, item.artist, item.album, zone.id, utc, policy = LIVE_POLICY, sequence = 1, playing = true)
             current = opened
             changes += ListenChange(opened, listOf(ListenDelta(opened.token, 1, date(utc).toString(),
                 utc, 0, now, 0, item.binding, null)))

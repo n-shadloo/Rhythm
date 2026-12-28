@@ -1155,8 +1155,8 @@
     <string name="settings_rhythm_guard_notification_tap_open">Tap to view timeout details.</string>
 <string name="stats_title">Rhythm Stats</string>
     <string name="stats_today">Today</string>
-    <string name="stats_this_week">This Week</string>
-    <string name="stats_this_month">This Month</string>
+    <string name="stats_last_seven">Last 7 days</string>
+    <string name="stats_last_thirty">Last 30 days</string>
     <string name="stats_all_time">All Time</string>
     <string name="stats_total_listening_time">Total Listening Time</string>
 

@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.features.streaming.presentation.screens
 
+import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.AdaptiveSheetScrollContainer
 import chromahub.rhythm.app.ui.theme.ActiveItemShape
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.RhythmAdaptiveModalSheet
@@ -45,8 +46,13 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -103,9 +109,6 @@ fun StreamingSettingsScreen(
     val streamingQuality by appSettings.streamingQuality.collectAsState()
     val allowCellularStreaming by appSettings.allowCellularStreaming.collectAsState()
     val offlineMode by appSettings.offlineMode.collectAsState()
-    val listeningTimeMs by appSettings.listeningTime.collectAsState()
-    val songsPlayed by appSettings.songsPlayed.collectAsState()
-    val dailyListeningStats by appSettings.dailyListeningStats.collectAsState()
     val rhythmGuardMode by appSettings.rhythmGuardMode.collectAsState()
     val rhythmGuardAge by appSettings.rhythmGuardAge.collectAsState()
     val rhythmGuardAlertThresholdMinutes by appSettings.rhythmGuardAlertThresholdMinutes.collectAsState()
@@ -124,12 +127,15 @@ fun StreamingSettingsScreen(
             rhythmGuardPolicy.recommendedDailyMinutes
         }
     }
-    val todayListeningMinutes = remember(dailyListeningStats, songsPlayed, listeningTimeMs) {
-        appSettings.estimateRhythmGuardTodayListeningMinutes(
-            dailyListeningStats = dailyListeningStats,
-            songsPlayed = songsPlayed,
-            listeningTimeMs = listeningTimeMs
-        )
+    var todayListeningMinutes by remember { mutableIntStateOf(0) }
+    var listeningTimeMs by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(context) {
+        val stats = PlaybackStatsRepository.getInstance(context)
+        stats.changes.collectLatest {
+            val (today, lifetime) = stats.guard(StatsTimeRange.ALL_TIME)
+            todayListeningMinutes = (today.totalDurationMs / 60_000L).toInt()
+            listeningTimeMs = lifetime.totalDurationMs
+        }
     }
     val rhythmGuardModeLabel = remember(rhythmGuardMode) {
         rhythmGuardModeDisplayName(rhythmGuardMode)

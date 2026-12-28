@@ -1033,8 +1033,6 @@ private fun LocalNavigationContent(
     val streamingAlbumCatalog = remember(streamingSavedAlbums, streamingNewReleases, streamingDownloadedAlbums) {
         (streamingSavedAlbums + streamingNewReleases + streamingDownloadedAlbums).distinctBy { it.id }
     }
-    val playbackStatsSummary by viewModel.playbackStatsSummary.collectAsState()
-    val listeningTime by viewModel.listeningTime.collectAsState()
 
     var showStreamingAddToPlaylist by remember { mutableStateOf(false) }
     var selectedStreamingSongForPlaylist by remember { mutableStateOf<StreamingSong?>(null) }

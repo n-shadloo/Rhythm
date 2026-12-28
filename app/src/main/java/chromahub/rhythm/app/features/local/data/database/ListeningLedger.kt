@@ -17,7 +17,8 @@ import java.time.ZoneId
 
 internal const val PLAY_MS = 5_000L
 
-/** Shadow facts are never inputs to the legacy mirror or its reconciliation. */
+// Policy 1 measured alongside the old counters. Only policy 2 follows the verified cutoff.
+internal const val LIVE_POLICY = 2
 @Entity(tableName = "personal_listens", indices = [Index("mediaId", "startedMs"), Index("qualifiedDay"), Index("playing")])
 data class Listen(
     @PrimaryKey val token: String, val installation: String, val slot: String, val namespace: String,
@@ -36,7 +37,7 @@ data class ListenDelta(
     val elapsedStartMs: Long, val clockShiftMs: Long, val binding: Long?, val rebind: String?
 )
 
-data class ListenChange(val listen: Listen, val deltas: List<ListenDelta>)
+data class ListenChange(val listen: Listen, val deltas: List<ListenDelta>, val trackDuration: Long = 0)
 
 @Dao
 interface ListeningDao {
@@ -56,8 +57,10 @@ interface ListeningDao {
     @Insert suspend fun append(deltas: List<ListenDelta>)
 
     @Transaction
-    suspend fun commit(changes: List<ListenChange>) {
-        for ((next, deltas) in changes) {
+    suspend fun commit(changes: List<ListenChange>): List<ListenChange> {
+        val inserted = mutableListOf<ListenChange>()
+        for (change in changes) {
+            val (next, deltas) = change
             val old = find(next.token)
             val sequence = old?.sequence ?: 0L
             if (sequence >= next.sequence) continue
@@ -67,7 +70,9 @@ interface ListeningDao {
             check(old?.qualifiedMs == null || old.qualifiedMs == next.qualifiedMs)
             save(next)
             append(deltas)
+            inserted.add(change)
         }
+        return inserted
     }
 }
 
@@ -84,7 +89,7 @@ internal fun verifyListening(db: SupportSQLiteDatabase) {
         var zone = ZoneId.of("UTC")
         while (rows.moveToNext()) {
             if (token != rows.getString(0)) {
-                check(sequence == expected && rows.getInt(1) == 1)
+                check(sequence == expected && rows.getInt(1) in 1..LIVE_POLICY)
                 token = rows.getString(0)
                 zone = ZoneId.of(rows.getString(2))
                 sequence = 0

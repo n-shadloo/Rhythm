@@ -5,212 +5,127 @@
 
 package chromahub.rhythm.app.shared.data.repository
 
-import android.content.Context
-import android.content.ContextWrapper
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.joinAll
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import org.junit.After
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository.PlaybackEvent
+import com.google.gson.Gson
+import java.time.LocalDate
+import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Before
-import org.junit.Rule
 import org.junit.Test
-import org.junit.rules.TemporaryFolder
-import java.io.File
-import java.util.concurrent.TimeUnit
 
 class PlaybackStatsRepositoryTest {
+    private val zone = ZoneId.of("Asia/Tehran")
+    private val midnight = LocalDate.of(2020, 4, 3).start(zone)
+    private val now = midnight + 43_200_000
+    private val day = 86_400_000L
 
-    @get:Rule
-    val tempFolder = TemporaryFolder()
+    private fun event(id: String, end: Long = now - 1000, duration: Long = 4000) =
+        PlaybackEvent(id, end, duration, songTitle = "Title", artistName = "Artist", genre = "Rock")
 
-    private lateinit var mockContext: Context
-    private lateinit var testHistoryFile: File
-    private val testScope = CoroutineScope(Dispatchers.IO + Job())
+    private fun report(events: List<PlaybackEvent>) = HistoryInput("cutover").apply {
+        val gson = Gson()
+        events.forEach { add("json", gson.toJson(it)) }
+    }.result("lineage", now, zone.id, "fixture")
 
-    private class MockTestContext(private val baseFilesDir: File) : ContextWrapper(null) {
-        override fun getApplicationContext(): Context = this
-        override fun getFilesDir(): File = baseFilesDir
+    private fun frame(events: List<PlaybackEvent>): StatsProjection {
+        val frozen = FrozenStats.verify(report(events))
+        return StatsProjection(zone, frozen.digest, frozen.entries.firstOrNull()?.start ?: now,
+            frozen.entries, frozen.tags, emptySet())
     }
 
-    @Before
-    fun setUp() {
-        val filesDir = tempFolder.newFolder("files")
-        mockContext = MockTestContext(filesDir)
-        testHistoryFile = File(filesDir, "playback_history.json")
-        PlaybackStatsRepository.resetInstanceForTesting()
+    @Test fun legacyRanksReachSixthAndStreakUsesReportClock() {
+        val week = StatsTimeRange.WEEK
+        val summary = frame((6 downTo 1).map { event("$it") })
+            .reduce(Window(week.resolveBounds(now, zone).first, now, week), now)
+        assertEquals(listOf("1", "2", "3", "4", "5", "6"), summary.topSongs.map { it.songId })
+        assertEquals(1, summary.currentStreakDays)
+        assertEquals(7, summary.daily.size)
+        assertEquals(1L, summary.coveredDays)
+        assertTrue(summary.incomplete)
     }
 
-    @After
-    fun tearDown() {
-        PlaybackStatsRepository.resetInstanceForTesting()
+    @Test fun recapAndSummaryAgreeOnLegacyOverlap() {
+        val stats = frame(listOf(event("a"), event("b"))).reduce(Window(null, now), now)
+        assertEquals(4000L, stats.totalDurationMs)
+        assertEquals(4000L, ReRhythmMath.fromSummary(2020, true, stats)!!.totalListenedMs)
+        assertEquals(8000L, stats.topSongs.sumOf { it.totalDurationMs })
     }
 
-    private fun recordTestSong(
-        repo: PlaybackStatsRepository,
-        id: String,
-        title: String = "Test Song",
-        artist: String = "Test Artist",
-        album: String = "Test Album",
-        genre: String? = "Rock",
-        durationMs: Long = 60_000L,
-        timestamp: Long = System.currentTimeMillis()
-    ) {
-        repo.recordPlayback(
-            songId = id,
-            title = title,
-            artist = artist,
-            album = album,
-            genre = genre,
-            durationMs = durationMs,
-            timestamp = timestamp
-        )
+    @Test fun dayCountsMatchPinnedIntersectionsEvenWhenGloballyOverlapped() {
+        val events = listOf(event("a", midnight + 2000), event("b", midnight + 1000))
+        val stats = frame(events).reduce(Window(null, now), now)
+        val expected = report(events).daily().values
+        assertEquals(expected.map { it.plays }, stats.daily.map { it.playCount })
+        assertEquals(expected.map { it.ms }, stats.daily.map { it.totalDurationMs })
+        assertEquals(2L, stats.totalPlayCount)
     }
 
-    @Test
-    fun recordPlayback_updatesInMemoryImmediately() = runBlocking {
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        recordTestSong(repo, id = "song_1", title = "Song One", durationMs = 60_000L, timestamp = 1_000_000L)
-        recordTestSong(repo, id = "song_2", title = "Song Two", durationMs = 120_000L, timestamp = 2_000_000L)
-
-        val recentIds = repo.getRecentlyPlayedSongIds()
-        assertEquals(listOf("song_2", "song_1"), recentIds)
+    @Test fun damagedMembershipCannotReplaceTheFrozenBaseline() {
+        val source = report(listOf(event("old")))
+        assertTrue(runCatching { FrozenStats.verify(source.copy(segments = emptyList())) }.isFailure)
+        assertEquals(1, FrozenStats.verify(source).entries.size)
     }
 
-    @Test
-    fun recordSimplePlayback_updatesInMemoryImmediately() = runBlocking {
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        repo.recordSimplePlayback(
-            songId = "simple_1",
-            title = "Simple One",
-            artist = "Simple Artist",
-            album = "Simple Album",
-            genre = "Rock",
-            durationMs = 90_000L,
-            timestamp = 100_000L
-        )
-
-        val recentIds = repo.getRecentlyPlayedSongIds()
-        assertEquals(listOf("simple_1"), recentIds)
+    @Test fun undatedCountersStayLongAndDoNotBecomeEvents() {
+        val source = HistoryInput("cutover").apply {
+            add("preferences", """{"value":{"a":5000000000}}""", "song_play_counts")
+            add("preferences", """{"value":6000000000}""", "listening_time")
+        }.result(null, now, zone.id, "old")
+        val old = FrozenStats.verify(source)
+        assertTrue(old.entries.isEmpty())
+        assertTrue(old.incomplete)
+        assertEquals(5000000000L, old.balances.single { it.subject == "a" }.undatedPlays)
+        assertEquals(6000000000L, old.balances.single { it.subject == "all" }.undatedMs)
     }
 
-    @Test
-    fun concurrentRecordPlayback_noLockContentionOrDeadlock() = runBlocking {
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        val numThreads = 10
-        val recordsPerThread = 50
-
-        val jobs = (1..numThreads).map { threadIdx ->
-            testScope.launch {
-                for (i in 1..recordsPerThread) {
-                    val songId = "song_${threadIdx}_$i"
-                    recordTestSong(
-                        repo,
-                        id = songId,
-                        title = "Title $songId",
-                        durationMs = 5_000L + i,
-                        timestamp = System.currentTimeMillis() + (threadIdx * 1000) + i
-                    )
-                }
-            }
-        }
-        jobs.joinAll()
-
-        val recentIds = repo.getRecentlyPlayedSongIds(limit = 1000)
-        assertEquals(numThreads * recordsPerThread, recentIds.size)
+    @Test fun oldSongsRemainRankedOutsideRecentsAndCanBeForgotten() {
+        val old = (91..94).map { event("then", now - it * day) }
+        val frame = frame(old + event("today") + event("yesterday", now - day))
+        val lists = frame.dynamic(now)
+        assertEquals(listOf("today", "yesterday"), lists.recent)
+        assertEquals(listOf("then"), lists.forgotten)
+        assertEquals(listOf("then", "today", "yesterday"), lists.mostPlayed)
+        assertEquals(4L, lists.counts["then"])
+        assertEquals(24000L, lists.duration)
+        assertEquals(6L, lists.genres["Rock"])
+        assertEquals(2, frame.reduce(Window(null, now), now).currentStreakDays)
     }
 
-    @Test
-    fun flushPendingWrites_persistsToDiskAndReloads() = runBlocking {
-        val repo1 = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        recordTestSong(repo1, id = "persist_1", title = "Persistent Song", durationMs = 90_000L, timestamp = 5_000_000L)
-        repo1.flushPendingWrites()
-
-        assertTrue("History file should exist on disk after flush", testHistoryFile.exists())
-        assertTrue("History file should not be empty", testHistoryFile.length() > 0)
-
-        // Create a fresh repository instance pointing to the same file
-        val repo2 = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        val reloadedIds = repo2.getRecentlyPlayedSongIds()
-        assertEquals(listOf("persist_1"), reloadedIds)
+    @Test fun repeatsAreDistinctButDuplicateAndTouchingLegacyRowsCoalesce() {
+        val a = event("a")
+        val frame = frame(listOf(a, a, event("a", a.timestamp - 4000), event("a", a.timestamp - 8001)))
+        assertEquals(2L, frame.dynamic(now).counts["a"])
+        assertEquals(12000L, frame.dynamic(now).duration)
+        assertEquals(listOf("a"), frame.dynamic(now).recent)
     }
 
-    @Test
-    fun clearHistory_clearsMemoryAndDisk() = runBlocking {
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        recordTestSong(repo, id = "clear_1", title = "To Be Cleared", durationMs = 45_000L)
-        repo.flushPendingWrites()
-        assertTrue(testHistoryFile.exists())
-
-        repo.clearHistory()
-        assertEquals(emptyList<String>(), repo.getRecentlyPlayedSongIds())
-
-        repo.flushPendingWrites()
-        assertEquals(emptyList<String>(), repo.getRecentlyPlayedSongIds())
+    @Test fun unprovenIdentityCannotBorrowTheCurrentLocalLabel() {
+        val summary = frame(listOf(event("local_9"))).reduce(Window(null, now), now)
+        val song = summary.topSongs.single()
+        assertEquals("legacy/local_9", song.songId)
+        assertFalse(song.available)
+        assertEquals("Title", song.title)
     }
 
-    @Test
-    fun oldEventsBeyond90Days_arePruned() = runBlocking {
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        val now = 100_000_000_000L
-        val oldTimestamp = now - TimeUnit.DAYS.toMillis(95) // 95 days ago
-
-        recordTestSong(repo, id = "old_song", title = "Old Song", durationMs = 30_000L, timestamp = oldTimestamp)
-        recordTestSong(repo, id = "new_song", title = "New Song", durationMs = 30_000L, timestamp = now)
-
-        val recentIds = repo.getRecentlyPlayedSongIds()
-        assertEquals(listOf("new_song"), recentIds)
-        assertFalse(recentIds.contains("old_song"))
+    @Test fun shortSkipAddsTimeWithoutEnteringPlayBasedLists() {
+        val source = frame(listOf(event("a")))
+        val skip = StatsProjection(zone, "live", midnight, listOf(
+            ListeningEntry("new", "a", midnight, midnight + 3000, false)
+        ), source.tags, emptySet()).dynamic(now)
+        assertEquals(3000L, skip.duration)
+        assertEquals(0L, skip.counts["a"])
+        assertTrue(skip.recent.isEmpty() && skip.repeat.isEmpty() && skip.mostPlayed.isEmpty())
     }
 
-    @Test
-    fun corruptedFileOnDisk_recoversGracefullyWithoutCrash() = runBlocking {
-        testHistoryFile.writeText("{ this is invalid json !!! }")
-
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-
-        // Should not crash, and should record new playback cleanly
-        recordTestSong(repo, id = "valid_song", title = "Valid Song", durationMs = 30_000L, timestamp = 1_000_000L)
-        assertEquals(listOf("valid_song"), repo.getRecentlyPlayedSongIds())
-    }
-
-    @Test
-    fun durableHistoryIncludesOlderPlaysOutsideTheRecentsWindow() = runBlocking {
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        recordTestSong(repo, id = "deleted", timestamp = 10000L)
-        recordTestSong(repo, id = "current", timestamp = TimeUnit.DAYS.toMillis(100))
-        repo.flushPendingWrites()
-        val rows = org.json.JSONArray(testHistoryFile.readText())
-        assertEquals(2, rows.length())
-        assertEquals("deleted", rows.getJSONObject(0).getString("songId"))
-        assertEquals(listOf("current"), repo.getRecentlyPlayedSongIds())
-    }
-
-    @Test
-    fun pendingPlaybackDoesNotOverwritePriorRecoveryEvidence() = runBlocking {
-        testHistoryFile.writeText("[]")
-        val recovery = File(testHistoryFile.parentFile, "playback_history.json.tmp")
-        recovery.writeText("[malformed legacy evidence")
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        recordTestSong(repo, id = "new", timestamp = 10000L)
-        repo.flushPendingWrites()
-        assertEquals("[malformed legacy evidence", recovery.readText())
-    }
-
-    @Test
-    fun preservesUnrecognizedSourceFieldsBeforeAppending() = runBlocking {
-        val original = """[{"songId":"old","timestamp":1000,"durationMs":900,"future":9007199254740993}]"""
-        testHistoryFile.writeText(original)
-        val repo = PlaybackStatsRepository.createForTesting(mockContext, testHistoryFile, testScope)
-        recordTestSong(repo, id = "new", timestamp = 10000L)
-        repo.flushPendingWrites()
-        val raw = File(testHistoryFile.parentFile, "history_evidence").listFiles()!!.single()
-        assertEquals(original, raw.readText())
-        assertEquals(2, org.json.JSONArray(testHistoryFile.readText()).length())
+    @Test fun halfHourClockChangePreservesAllElapsedTime() {
+        val island = ZoneId.of("Australia/Lord_Howe")
+        val date = LocalDate.of(2024, 4, 7)
+        val start = date.start(island)
+        val end = date.plusDays(1).start(island)
+        val stats = legacyProjection(listOf(event("a", end, end - start)), emptyList(), island, end)
+            .reduce(Window(start, end), end)
+        assertEquals(end - start, stats.dailyDistribution.sumOf { it.totalDurationMs })
+        assertEquals(5400000L, stats.dailyDistribution[1].totalDurationMs)
     }
 }

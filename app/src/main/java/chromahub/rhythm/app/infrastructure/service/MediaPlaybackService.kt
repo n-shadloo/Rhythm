@@ -87,7 +87,6 @@ import chromahub.rhythm.app.util.GsonUtils
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
-import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.infrastructure.service.coordinator.AudioEffectsCoordinator
 import chromahub.rhythm.app.infrastructure.service.coordinator.NotificationActionHelper
 import chromahub.rhythm.app.infrastructure.service.coordinator.RhythmGuardController
@@ -120,10 +119,6 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     // Track current custom layout state to avoid unnecessary updates
     private var lastShuffleState: Boolean? = null
     private var lastRepeatMode: Int? = null
-    @Volatile
-    private var rhythmGuardInFlightElapsedMs: Long = 0L
-    @Volatile
-    private var rhythmGuardLastTickMs: Long = 0L
     @Volatile
     private var rhythmGuardTrackedMediaId: String? = null
     private var lastFavoriteState: Boolean? = null
@@ -779,12 +774,9 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     
     private suspend fun computeTodayListeningMinutes(): Int {
         val statsRepository = PlaybackStatsRepository.getInstance(applicationContext)
-        val todaySummary = runCatching {
-            statsRepository.loadSummary(StatsTimeRange.TODAY)
-        }.getOrNull()
-        val dbDurationMs = todaySummary?.totalDurationMs ?: 0L
-        val totalMs = dbDurationMs + rhythmGuardInFlightElapsedMs
-        return (totalMs / 60000L).toInt().coerceAtLeast(0)
+        // Flush through this tick. Nothing before the acknowledged sample is in flight.
+        if (::listening.isInitialized) check(listening.cutoff())
+        return statsRepository.todayMinutes()
     }
 
     private fun sampleStreamHealthAndGuardTick(
@@ -802,18 +794,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
             val (driftPpm, glitchCount) = rhythmPlayerEngine.getStreamHealthSnapshot()
             _streamHealthSnapshot.value = StreamHealthSnapshot(driftPpm, glitchCount)
         }
-        if (mediaId != rhythmGuardTrackedMediaId) {
-            rhythmGuardTrackedMediaId = mediaId
-            rhythmGuardInFlightElapsedMs = 0L
-            rhythmGuardLastTickMs = if (isPlaying) nowElapsed else 0L
-        } else {
-            val prevTick = rhythmGuardLastTickMs
-            if (prevTick > 0L) {
-                val delta = (nowElapsed - prevTick).coerceIn(0L, 15_000L)
-                rhythmGuardInFlightElapsedMs += delta
-            }
-            rhythmGuardLastTickMs = if (isPlaying) nowElapsed else 0L
-        }
+        rhythmGuardTrackedMediaId = mediaId
     }
 
     private suspend fun evaluateRhythmGuardDuringPlayback() {
@@ -959,7 +940,7 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
             if (currentTimeoutUntil > 0L && expiredNow >= currentTimeoutUntil && currentCooldownUntil <= 0L) {
                 val cooldownMinutes = appSettings.rhythmGuardPostTimeoutCooldownMinutes.value.coerceIn(1, 60)
                 val cooldownUntilMs = expiredNow + cooldownMinutes.toLong() * 60_000L
-                val currentMinutes = computeTodayListeningMinutes()
+                val currentMinutes = runCatching { computeTodayListeningMinutes() }.getOrElse { return@launch }
                 appSettings.setRhythmGuardTimeoutCooldownWithLimit(cooldownUntilMs, currentMinutes + 15)
                 appSettings.clearRhythmGuardListeningTimeout()
                 cancelRhythmGuardTimerNotification()
@@ -1154,7 +1135,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         
         val setup = RhythmApplication.instance.setup
         listening = ListeningRecorder(RhythmDatabase.getInstance(this), serviceScope, setup.installation,
-            java.time.ZoneId.of(setup.zone)) { interrupted ->
+            java.time.ZoneId.of(setup.zone),
+            prepare = { PlaybackStatsRepository.getInstance(applicationContext).activate() },
+            committed = chromahub.rhythm.app.infrastructure.service.player.ListeningReports(applicationContext)::send
+        ) { interrupted ->
             val message = if (interrupted) chromahub.rhythm.app.R.string.listening_interrupted
                 else chromahub.rhythm.app.R.string.listening_failed
             ContextCompat.getMainExecutor(applicationContext).execute {
@@ -3274,9 +3258,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     private fun handleActiveTrackChanged(mediaItem: MediaItem?, reason: Int) {
         val transitionMediaId = mediaItem?.mediaId
 
-        rhythmGuardInFlightElapsedMs = 0L
         rhythmGuardTrackedMediaId = transitionMediaId
-        rhythmGuardLastTickMs = android.os.SystemClock.elapsedRealtime()
         if (::rhythmPlayerEngine.isInitialized) {
             rhythmPlayerEngine.resetStreamHealth()
         }

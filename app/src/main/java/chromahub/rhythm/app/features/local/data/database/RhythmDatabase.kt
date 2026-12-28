@@ -74,11 +74,12 @@ import chromahub.rhythm.app.features.local.data.database.entity.TransitionRuleEn
         HistoryInterval::class,
         HistoryBalance::class,
         HistoryDecision::class,
+        CreditRevision::class,
         Listen::class,
         ListenDelta::class,
         VolumeInventory::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = true
 )
 abstract class RhythmDatabase : RoomDatabase() {
@@ -520,6 +521,7 @@ abstract class RhythmDatabase : RoomDatabase() {
 
         val MIGRATION_14_15: Migration = historyMigration
         val MIGRATION_15_16: Migration = listeningMigration
+        val MIGRATION_16_17: Migration = creditMigration
 
         fun getInstance(context: Context): RhythmDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -550,7 +552,8 @@ abstract class RhythmDatabase : RoomDatabase() {
                 MIGRATION_12_13,
                 MIGRATION_13_14,
                 MIGRATION_14_15,
-                MIGRATION_15_16
+                MIGRATION_15_16,
+                MIGRATION_16_17
             )
             .build()
     }

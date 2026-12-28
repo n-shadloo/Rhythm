@@ -7,6 +7,7 @@
 
 package chromahub.rhythm.app.shared.presentation.screens.rerhythm
 
+import kotlinx.coroutines.flow.collectLatest
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.EaseInOutQuart
@@ -83,7 +84,6 @@ import chromahub.rhythm.app.shared.presentation.components.common.RhythmGroupedB
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.HapticUtils
-import java.time.LocalDate
 
 /**
  * Navigation destination wrapper. Loads the same year ReRhythm the stats screen computes and then
@@ -99,9 +99,8 @@ fun ReRhythmRoute(
     var reRhythm by remember { mutableStateOf<ReRhythm?>(null) }
 
     LaunchedEffect(songs) {
-        reRhythm = runCatching {
-            viewModel.getPlaybackStatsRepository().loadReRhythm(LocalDate.now().year, songs)
-        }.getOrNull()
+        val repo = viewModel.getPlaybackStatsRepository()
+        repo.changes.collectLatest { reRhythm = repo.loadReRhythm() }
     }
 
     val loaded = reRhythm

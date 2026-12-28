@@ -1300,8 +1300,8 @@ fun SettingsTipsRow(
 
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                val stats = statsRepo.loadSummary(chromahub.rhythm.app.shared.data.repository.StatsTimeRange.TODAY)
-                todayExposureMinutes = (stats.totalDurationMs / 60000).toInt()
+                todayExposureMinutes = runCatching { statsRepo.todayMinutes() }
+                    .getOrElse { return@repeatOnLifecycle }
 
                 val maxVol = audioManager.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC)
                 val currentVol = audioManager.getStreamVolume(android.media.AudioManager.STREAM_MUSIC)

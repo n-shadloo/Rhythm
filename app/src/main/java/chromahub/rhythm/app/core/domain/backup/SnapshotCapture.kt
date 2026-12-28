@@ -127,12 +127,13 @@ internal class SnapshotCapture(
             addProperty("package", context.packageName)
             addProperty("historyPolicy", "legacy_observations")
             addProperty("shadowPolicy", 1)
+            addProperty("listeningPolicy", chromahub.rhythm.app.features.local.data.database.LIVE_POLICY)
             add("referenceRoots", JsonObject().apply {
                 addProperty("files", context.filesDir.absolutePath)
                 addProperty("cache", context.cacheDir.absolutePath)
             })
             addProperty("pendingActions", "hold_for_review")
-            addProperty("zone", installedRun(context)?.zone ?: ZoneId.systemDefault().id)
+            addProperty("zone", playback?.zone?.id ?: installedRun(context)?.zone ?: ZoneId.systemDefault().id)
             add("gaps", gaps)
             add("excluded", JsonArray().apply {
                 add("credentials_and_sessions")
@@ -196,8 +197,8 @@ internal class SnapshotCapture(
                 absent.remove(name)
             }
         }
-        suspend fun captureLedger() = ListeningRecorder.withCutoff(database) { pin(it) }
-        if (playback == null) captureLedger() else playback.withWriterCutoff { captureLedger() }
+        playback?.activate()
+        ListeningRecorder.withCutoff(database) { pin(it) }
 
         // Attachments can be large. Do not block playback during their transfer.
         // Verify the same bytes on both sides of the database cutoff.

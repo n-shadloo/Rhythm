@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.room.withTransaction
 import chromahub.rhythm.app.core.domain.backup.BackupInspection
 import chromahub.rhythm.app.core.domain.backup.countRecords
-import chromahub.rhythm.app.core.domain.backup.installedRun
 import chromahub.rhythm.app.core.domain.backup.sha256
 import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
 import chromahub.rhythm.app.core.domain.backup.strictObject
@@ -98,6 +97,7 @@ internal class HistoryInput(private val id: String) {
         }
         check(counters == prefs.all.filterKeys { it in counterKeys })
         val origin = manifests.joinToString { it.first }.ifEmpty { "local" }
+        if (id == "cutover") return result(lineage, cutoff, zone, "$origin json=${hash ?: "absent"}")
         return result(lineage, source?.get("cutoffMs")?.asLong ?: cutoff, source?.get("zone")?.asString ?: zone,
             "$origin json=${hash ?: "absent"}")
     }
@@ -144,6 +144,29 @@ internal class HistoryIndex(private val db: RhythmDatabase) {
         }
     }
 
+    // The first reader and the service share this transaction. Never add shadow listens
+    // to a snapshot that already includes their old JSON and preference representations.
+    suspend fun activate(context: Context, zone: ZoneId, cutoff: Long): FrozenStats = db.withTransaction {
+        val batches = dao.batches()
+        val saved = batches.singleOrNull { it.batch == "cutover" }
+        val result = if (saved != null) rebuild(saved) else {
+            val old = batches.singleOrNull { it.batch == "library" }?.let { rebuild(it) }
+            val file = context.filesDir.resolve("playback_history.json")
+            check(file.exists() || !context.filesDir.resolve("playback_history.json.tmp").exists())
+            val next = HistoryInput("cutover").library(db, context, cutoff, zone.id)
+            // A stale or truncated replacement cannot supersede an already frozen source.
+            val prior = old?.rows.orEmpty().filter { it.store == "json" }.map { it.digest }
+            check(next.rows.filter { it.store == "json" }.take(prior.size).map { it.digest } == prior)
+            val proven = old?.occurrences.orEmpty().filter { it.recordingId != null && it.jsonOrdinal != null }
+            val current = next.occurrences.filter { it.jsonOrdinal != null }.associateBy { it.jsonOrdinal }
+            check(proven.all { current[it.jsonOrdinal]?.recordingId == it.recordingId })
+            save(next)
+            next
+        }
+        chromahub.rhythm.app.features.local.data.database.verifyListening(db.openHelper.readableDatabase)
+        FrozenStats.verify(result)
+    }
+
     suspend fun archive(report: BackupInspection) = db.withTransaction {
         val batch = dao.batches().singleOrNull { it.batch == "archive/${report.sourceSha256}" }
         if (batch == null) save(report.history()) else rebuild(batch)
@@ -171,11 +194,8 @@ internal class HistoryIndex(private val db: RhythmDatabase) {
 
     suspend fun reports() = db.withTransaction { dao.batches().map { rebuild(it) } }
 
-    suspend fun review(context: Context, playback: PlaybackStatsRepository): List<HistoryComparison> {
-        if (dao.batches().none { it.batch == "library" }) {
-            val zone = installedRun(context)?.zone ?: ZoneId.systemDefault().id
-            playback.withWriterCutoff { freeze(context, System.currentTimeMillis(), zone) }
-        }
+    suspend fun review(playback: PlaybackStatsRepository): List<HistoryComparison> {
+        playback.activate()
         return reports()
     }
 

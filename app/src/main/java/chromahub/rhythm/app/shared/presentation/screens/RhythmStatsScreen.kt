@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.presentation.screens
 
+import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
@@ -117,7 +118,7 @@ fun RhythmStatsScreen(
         val app = context.applicationContext
         val index = remember { HistoryIndex(RhythmDatabase.getInstance(app)) }
         HistoryReview(
-            load = { index.review(app, viewModel.getPlaybackStatsRepository()) },
+            load = { index.review(viewModel.getPlaybackStatsRepository()) },
             decide = index::decide,
             dismiss = { reviewing = false }
         )
@@ -188,21 +189,12 @@ private fun StatsPageContent(
 
     LaunchedEffect(range, songs) {
         isLoading = true
-        statsSummary = viewModel.loadPlaybackStats(range)
-        
-        val now = System.currentTimeMillis()
-        val prevNow = when (range) {
-            StatsTimeRange.TODAY -> now - 24L * 60L * 60L * 1000L
-            StatsTimeRange.WEEK -> now - 7L * 24L * 60L * 60L * 1000L
-            StatsTimeRange.MONTH -> now - 30L * 24L * 60L * 60L * 1000L
-            StatsTimeRange.ALL_TIME -> now
-        }
-        previousSummary = if (range != StatsTimeRange.ALL_TIME) {
-            runCatching {
-                viewModel.getPlaybackStatsRepository().loadSummary(range, songs, prevNow)
-            }.getOrNull()
-        } else {
-            null
+        val repo = viewModel.getPlaybackStatsRepository()
+        repo.changes.collectLatest {
+            val (current, previous) = repo.comparison(range)
+            statsSummary = current
+            previousSummary = previous
+            isLoading = false
         }
         isLoading = false
     }
@@ -212,11 +204,11 @@ private fun StatsPageContent(
     val songMap = remember(songs) { songs.associateBy { it.id } }
     val onSaveTopSongsAsPlaylist: (() -> Unit)? = remember(statsSummary, songMap, range, resources) {
         val summary = statsSummary ?: return@remember null
-        val matchedSongs = summary.topSongs.mapNotNull { songMap[it.songId] }
+        val matchedSongs = summary.topSongs.take(5).mapNotNull { songMap[it.songId] }
         if (matchedSongs.isEmpty()) null
         else {
             {
-                val rangeName = range.name.lowercase().replaceFirstChar { it.uppercase() }
+                val rangeName = range.displayName
                 val playlistName = "Top Songs ($rangeName)"
                 viewModel.createPlaylist(playlistName, matchedSongs)
                 Toast.makeText(
@@ -238,13 +230,11 @@ private fun StatsPageContent(
     var showDuplicatesSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(songs, range) {
-        val today = java.time.LocalDate.now()
-        activeReRhythm = if (chromahub.rhythm.app.shared.data.repository.ReRhythmMath.isReRhythmSeason(today)) {
-            runCatching {
-                viewModel.getPlaybackStatsRepository().loadReRhythm(today.year, songs)
-            }.getOrNull()
-        } else {
-            null
+        val repo = viewModel.getPlaybackStatsRepository()
+        repo.changes.collectLatest {
+            val today = java.time.LocalDate.now(repo.zone)
+            activeReRhythm = if (chromahub.rhythm.app.shared.data.repository.ReRhythmMath.isReRhythmSeason(today))
+                repo.loadReRhythm(today.year) else null
         }
     }
 
@@ -265,7 +255,10 @@ private fun StatsPageContent(
                 ) {
                     M3CircularLoader(modifier = Modifier.size(48.dp), strokeWidth = 4f)
                 }
-            } else if (statsSummary == null || statsSummary!!.totalPlayCount == 0) {
+            } else if (statsSummary == null) {
+                Text(stringResource(R.string.history_failed), modifier = Modifier.padding(24.dp))
+            } else if (statsSummary!!.totalPlayCount == 0L && statsSummary!!.totalDurationMs == 0L &&
+                statsSummary!!.balances.isEmpty()) {
                 EmptyStatsView()
             } else {
                 val stats = statsSummary!!
@@ -410,8 +403,8 @@ private fun RhythmTimeRangeTabs(
     val context = LocalContext.current
     val tabNames = mapOf(
         StatsTimeRange.TODAY to context.getString(R.string.stats_today),
-        StatsTimeRange.WEEK to context.getString(R.string.stats_this_week),
-        StatsTimeRange.MONTH to context.getString(R.string.stats_this_month),
+        StatsTimeRange.WEEK to context.getString(R.string.stats_last_seven),
+        StatsTimeRange.MONTH to context.getString(R.string.stats_last_thirty),
         StatsTimeRange.ALL_TIME to context.getString(R.string.stats_all_time)
     )
 
@@ -456,15 +449,17 @@ private fun ListeningOverviewCard(
     previousStats: PlaybackStatsRepository.PlaybackStatsSummary?,
     useHoursFormat: Boolean
 ) {
-    val timeline = stats.timeline.takeLast(3)
+    val timeline = stats.timeline.filter { it.totalDurationMs > 0 }.sortedByDescending { it.totalDurationMs }.take(3)
     val durationText = formatDurationAsMinutes(stats.totalDurationMs, useHoursFormat)
 
-    val comparisonText = remember(stats.totalDurationMs, previousStats?.totalDurationMs, stats.range, useHoursFormat) {
+    val coverage = stringResource(if (stats.incomplete) R.string.stats_partial else R.string.stats_coverage,
+        stats.coveredDays, stats.zone)
+    val comparisonText = remember(stats.totalDurationMs, previousStats?.totalDurationMs, stats.range, useHoursFormat, coverage) {
         val currentMs = stats.totalDurationMs
         val previousMs = previousStats?.totalDurationMs ?: 0L
         
         if (stats.range == StatsTimeRange.ALL_TIME || previousStats == null) {
-            "Compared with the previous period"
+            coverage
         } else {
             val diffMs = currentMs - previousMs
             val absDiffMs = kotlin.math.abs(diffMs)
@@ -483,8 +478,8 @@ private fun ListeningOverviewCard(
             val relation = if (diffMs >= 0) "longer than" else "shorter than"
             val period = when (stats.range) {
                 StatsTimeRange.TODAY -> "yesterday"
-                StatsTimeRange.WEEK -> "last week"
-                StatsTimeRange.MONTH -> "last month"
+                StatsTimeRange.WEEK -> "the previous 7 days"
+                StatsTimeRange.MONTH -> "the previous 30 days"
                 StatsTimeRange.ALL_TIME -> ""
             }
             
@@ -520,7 +515,7 @@ private fun ListeningOverviewCard(
             }
 
             Text(
-                text = comparisonText,
+                text = if (previousStats == null) comparisonText else "$comparisonText\n$coverage",
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -533,7 +528,7 @@ private fun ListeningOverviewCard(
                 MaterialTheme.colorScheme.tertiary,
                 MaterialTheme.colorScheme.secondary
             )
-            val maxPlays = timeline.maxOf { it.playCount }.coerceAtLeast(1)
+            val maxDuration = timeline.maxOf { it.totalDurationMs }
 
             Row(
                 modifier = Modifier
@@ -542,7 +537,7 @@ private fun ListeningOverviewCard(
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 timeline.forEachIndexed { index, entry ->
-                    val progress = (entry.playCount.toFloat() / maxPlays).coerceIn(0.28f, 1f)
+                    val progress = entry.totalDurationMs.toFloat() / maxDuration
                     Surface(
                         shape = when (index) {
                             0 -> RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp)
@@ -562,7 +557,7 @@ private fun ListeningOverviewCard(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = stringResource(R.string.stats_most_active_at, timeline.firstOrNull()?.label ?: "9:30 am"),
+                    text = stringResource(R.string.stats_most_active_at, timeline.first().label),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -791,7 +786,7 @@ private enum class CategoryDimension(val displayName: String) {
 private data class CategoryMetricEntry(
     val label: String,
     val durationMs: Long,
-    val plays: Int,
+    val plays: Long,
     val supporting: String
 )
 
@@ -858,10 +853,10 @@ private fun CategoryMetricsSection(
                 else -> {
                     val entries = when (targetDimension) {
                         CategoryDimension.ALBUM -> stats.topAlbums.map {
-                            CategoryMetricEntry(it.album, it.totalDurationMs, it.playCount, "${it.uniqueSongs} tracks")
+                            CategoryMetricEntry(it.album, it.totalDurationMs, it.playCount, "${it.albumArtist} · ${it.uniqueSongs} tracks")
                         }
                         CategoryDimension.GENRE -> stats.topGenres.map {
-                            CategoryMetricEntry(it.genre, 0L, (it.percentage * stats.totalPlayCount).toInt(), "Top Genre")
+                            CategoryMetricEntry(it.genre, it.totalDurationMs, it.playCount, "${it.playCount} plays · ${(it.percentage * 100).toInt()}% of genre credits")
                         }
                     }.filter { it.plays > 0 || it.durationMs > 0 }
 
@@ -888,7 +883,7 @@ private fun CategoryMetricsSection(
                         } else {
                             val maxVal = entries.maxOf { if (it.durationMs > 0) it.durationMs.toFloat() else it.plays.toFloat() }.coerceAtLeast(1f)
 
-                            val settingsItems = entries.take(8).mapIndexed { index, entry ->
+                            val settingsItems = entries.take(5).mapIndexed { index, entry ->
                                 val isTop = index == 0
                                 val rawVal = if (entry.durationMs > 0) entry.durationMs.toFloat() else entry.plays.toFloat()
                                 val progress = (rawVal / maxVal).coerceIn(0f, 1f)
@@ -1159,7 +1154,7 @@ private fun formatDuration(ms: Long, useHoursFormat: Boolean): String {
     }
 }
 
-private fun formatDurationAsMinutes(ms: Long, useHoursFormat: Boolean): String {
+internal fun formatDurationAsMinutes(ms: Long, useHoursFormat: Boolean): String {
     val seconds = ms / 1000
     val totalMinutes = seconds / 60
     val hours = totalMinutes / 60
@@ -1168,7 +1163,11 @@ private fun formatDurationAsMinutes(ms: Long, useHoursFormat: Boolean): String {
     return if (useHoursFormat && hours > 0) {
         if (minutes > 0) "${hours}h ${minutes}m" else "${hours}h"
     } else {
-        val displayMin = totalMinutes.coerceAtLeast(1)
-        "$displayMin min"
+        when {
+            ms == 0L -> "0 min"
+            seconds == 0L -> "< 1 s"
+            totalMinutes == 0L -> "$seconds s"
+            else -> "$totalMinutes min"
+        }
     }
 }
