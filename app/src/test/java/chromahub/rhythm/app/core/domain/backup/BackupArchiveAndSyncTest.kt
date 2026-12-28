@@ -69,23 +69,8 @@ class BackupArchiveAndSyncTest {
     }
 
     @Test
-    fun `M3uSyncWorker decides bidirectional sync direction from timestamps`() {
-        assertEquals(
-            M3uSyncWorker.M3uSyncAction.EXPORT_TO_DOCUMENT,
-            M3uSyncWorker.decideSyncAction(localModifiedMs = 10_000L, remoteModifiedMs = 0L, remoteExists = false)
-        )
-        assertEquals(
-            M3uSyncWorker.M3uSyncAction.IMPORT_FROM_DOCUMENT,
-            M3uSyncWorker.decideSyncAction(localModifiedMs = 10_000L, remoteModifiedMs = 20_000L, remoteExists = true)
-        )
-        assertEquals(
-            M3uSyncWorker.M3uSyncAction.EXPORT_TO_DOCUMENT,
-            M3uSyncWorker.decideSyncAction(localModifiedMs = 30_000L, remoteModifiedMs = 20_000L, remoteExists = true)
-        )
-        assertEquals(
-            M3uSyncWorker.M3uSyncAction.IN_SYNC,
-            M3uSyncWorker.decideSyncAction(localModifiedMs = 20_000L, remoteModifiedMs = 21_500L, remoteExists = true)
-        )
+    fun `M3U collisions include Unicode equivalents and case differences`() {
+        assertEquals(M3uSyncWorker.normalizeSyncKey("CAFÉ"), M3uSyncWorker.normalizeSyncKey("cafe\u0301"))
         assertFalse(M3uSyncWorker.normalizeSyncKey("Road / Trip:Mix?").contains('/'))
         assertFalse(M3uSyncWorker.normalizeSyncKey("Road / Trip:Mix?").contains(':'))
         assertEquals(

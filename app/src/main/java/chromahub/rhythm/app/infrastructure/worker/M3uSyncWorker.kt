@@ -6,7 +6,8 @@
 package chromahub.rhythm.app.infrastructure.worker
 
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
-import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
+import chromahub.rhythm.app.features.local.data.repository.PlaylistDocument
+import chromahub.rhythm.app.features.local.data.repository.PlaylistSync
 import android.content.Context
 import android.util.Log
 import androidx.core.net.toUri
@@ -17,24 +18,14 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity
-import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.shared.data.model.AppSettings
-import chromahub.rhythm.app.shared.data.model.Playlist
-import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.util.PlaylistImportExportUtils
-import chromahub.rhythm.app.util.PlaylistSerializer
 import chromahub.rhythm.app.util.diagnostics.SessionMarker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
-/**
- * Periodically mirrors local playlists as `.m3u8` files in a user-selected SAF directory and
- * imports external `.m3u`/`.m3u8` additions or newer external edits back into Room when
- * continuous sync is configured in [AppSettings.playlistSyncUri].
- */
+/** The manual and scheduled actions share this single, grant-bound SAF path. */
 class M3uSyncWorker(
     appContext: Context,
     params: WorkerParameters
@@ -46,211 +37,79 @@ class M3uSyncWorker(
             val syncUriRaw = settings.playlistSyncUri.value
                 ?.takeIf { it.isNotBlank() } ?: return@withContext Result.success()
 
-        return@withContext try {
-            val treeUri = syncUriRaw.toUri()
-            if (!settings.hasPlaylistGrant(treeUri)) return@withContext Result.success()
-
-            val selected = DocumentFile.fromTreeUri(applicationContext, treeUri)
-                ?: return@withContext Result.success()
-            // Never enumerate, import or overwrite playlists in the selected parent.
+            val tree = syncUriRaw.toUri()
+            fun granted() = settings.playlistSyncUri.value == syncUriRaw && settings.hasPlaylistGrant(tree)
+            if (!granted()) return@withContext Result.failure()
+            val selected = DocumentFile.fromTreeUri(applicationContext, tree) ?: return@withContext Result.failure()
             val folder = applicationContext.packageName
-            val rootDir = selected.findFile(folder) ?: selected.createDirectory(folder)
-            if (rootDir == null || !rootDir.isDirectory || !rootDir.canRead() || !rootDir.canWrite()) {
-                Log.w(TAG, "Configured SAF M3U8 sync directory is missing read/write access")
-                return@withContext Result.success()
-            }
+            val root = selected.findFile(folder) ?: selected.createDirectory(folder) ?: return@withContext Result.failure()
+            if (!root.isDirectory || !root.canRead() || !root.canWrite()) return@withContext Result.failure()
 
             val db = RhythmDatabase.getInstance(applicationContext)
-            val playlistDao = db.playlistDao()
-            val playlists = playlistDao.getAllPlaylists()
-            val assets = CurrentAsset(applicationContext, db)
-            val available = db.songDao().getAllSongs().map { it.toSong() } +
-                db.songDao().storedSongs().map { it.toSong() }.filterNot { it.isCatalogItem() }
-
-            suspend fun verified(song: Song) = !song.isCatalogItem() ||
-                assets.resolve(song.id)?.let { it.uri == song.uri && it.path == song.path } == true
-
-            suspend fun resolve(entries: List<PlaylistSerializer.ParsedTrackEntry>): List<Song>? {
-                val result = PlaylistSerializer.resolveEntries(entries, available)
-                return result.takeIf { it.size == entries.size && it.all { song -> verified(song) } }
+            val sync = PlaylistSync(db, CurrentAsset(applicationContext, db))
+            val resolver = applicationContext.contentResolver
+            val documents = root.listFiles().filter {
+                it.isFile && it.name?.substringAfterLast('.')?.lowercase() in setOf("m3u", "m3u8")
             }
-
-            val remoteDocsByKey = HashMap<String, DocumentFile>()
-            rootDir.listFiles().forEach { doc ->
-                val rawName = doc.name ?: return@forEach
-                if (!doc.isFile) return@forEach
-                if (rawName.endsWith(".m3u8", ignoreCase = true) || rawName.endsWith(".m3u", ignoreCase = true)) {
-                    val stem = rawName.substringBeforeLast('.')
-                    val key = normalizeSyncKey(stem)
-                    val existing = remoteDocsByKey[key]
-                    if (existing == null || rawName.endsWith(".m3u8", ignoreCase = true)) {
-                        remoteDocsByKey[key] = doc
+            val remote = documents.groupBy { normalizeSyncKey(checkNotNull(it.name).substringBeforeLast('.')) }
+            val local = db.playlistDao().getAllPlaylists().groupBy { normalizeSyncKey(it.name) }
+            var conflict = false
+            for ((key, matches) in local) {
+                val playlist = matches.singleOrNull()
+                if (playlist == null || remote[key].orEmpty().size > 1) {
+                    conflict = true
+                    continue
+                }
+                if (!granted()) return@withContext Result.failure()
+                try {
+                    val known = db.playlistState().documents(playlist.id)
+                    val tracked = documents.singleOrNull { file -> known.any { it.uri == file.uri.toString() } }
+                    val existing = tracked ?: remote[key]?.single()
+                    if (existing == null && (known.isNotEmpty() || !sync.canCreate(playlist.id))) {
+                        conflict = true
+                        continue
                     }
+                    val file = existing ?: checkNotNull(root.createFile(
+                        PlaylistImportExportUtils.PlaylistExportFormat.M3U8.mimeType,
+                        PlaylistImportExportUtils.sanitizeFileName(playlist.name) + ".m3u8"))
+                    val doc = object : PlaylistDocument {
+                        override val uri = file.uri.toString()
+                        override val directory get() = PlaylistImportExportUtils.getM3uDirectoryPath(applicationContext, file.uri)
+                        override fun granted() = settings.playlistSyncUri.value == syncUriRaw &&
+                            settings.hasPlaylistGrant(tree) && file.canRead() && file.canWrite()
+                        override fun read(): ByteArray {
+                            check(granted())
+                            return checkNotNull(resolver.openInputStream(file.uri)).use { it.readBytes() }
+                        }
+                        override fun write(bytes: ByteArray) {
+                            check(granted())
+                            checkNotNull(resolver.openOutputStream(file.uri, "wt")).use { it.write(bytes) }
+                        }
+                    }
+                    if (!sync.sync(doc, playlist.id, existing == null)) conflict = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    conflict = true
                 }
             }
-
-            val matchedRemoteKeys = HashSet<String>()
-
-            playlists.forEach { entity ->
-                if (settings.playlistSyncUri.value != syncUriRaw) return@withContext Result.success()
-                val sanitizedBase = PlaylistImportExportUtils.sanitizeFileName(entity.name)
-                val targetName = "$sanitizedBase.m3u8"
-                val key = normalizeSyncKey(sanitizedBase)
-                val existingDoc = rootDir.findFile(targetName) ?: remoteDocsByKey[key]
-                matchedRemoteKeys += key
-
-                val action = decideSyncAction(
-                    localModifiedMs = entity.dateModified,
-                    remoteModifiedMs = existingDoc?.lastModified() ?: 0L,
-                    remoteExists = existingDoc != null
-                )
-
-                if (action == M3uSyncAction.IN_SYNC) return@forEach
-                val songs = playlistDao.getSongsForPlaylist(entity.id).map { it.toSong() }
-                if (songs.map { it.id } != playlistDao.getSongIdsForPlaylist(entity.id) ||
-                    songs.any { !verified(it) }) return@forEach
-                when (action) {
-                    M3uSyncAction.IMPORT_FROM_DOCUMENT -> {
-                        if (entity.id == "1") return@forEach
-                        val doc = existingDoc ?: return@forEach
-                        val content = readDocumentText(doc) ?: return@forEach
-                        val parsed = PlaylistSerializer.parseM3u(content)
-                        val resolved = resolve(parsed.entries) ?: return@forEach
-                        if (resolved.isNotEmpty()) {
-                            val entries = resolved.mapIndexed { idx, song ->
-                                PlaylistSongEntity(
-                                    playlistId = entity.id,
-                                    songId = song.id,
-                                    orderIndex = idx
-                                )
-                            }
-                            playlistDao.updatePlaylistSongs(entity.id, entries)
-                            playlistDao.insertPlaylist(
-                                entity.copy(
-                                    dateModified = doc.lastModified().coerceAtLeast(entity.dateModified)
-                                )
-                            )
-                        }
-                    }
-
-                    M3uSyncAction.EXPORT_TO_DOCUMENT -> {
-                        val model = Playlist(
-                            id = entity.id,
-                            name = entity.name,
-                            songs = songs,
-                            dateCreated = entity.dateCreated,
-                            dateModified = entity.dateModified,
-                            artworkUri = entity.artworkUri?.toUri()
-                        )
-                        val content = buildString {
-                            append("#EXTM3U\n")
-                            append("#PLAYLIST:${model.name}\n")
-                            model.songs.forEach { song ->
-                                append("#EXTINF:${song.duration / 1000},${song.artist} - ${song.title}\n")
-                                append("${song.path?.takeIf { it.isNotBlank() } ?: song.uri}\n")
-                            }
-                        }
-                        val docFile = existingDoc ?: rootDir.createFile(PlaylistImportExportUtils.PlaylistExportFormat.M3U8.mimeType, targetName)
-                        if (docFile != null) {
-                            applicationContext.contentResolver.openOutputStream(docFile.uri, "wt")?.use { out ->
-                                out.write(content.toByteArray(Charsets.UTF_8))
-                                out.flush()
-                            }
-                        }
-                    }
-
-                    M3uSyncAction.IN_SYNC -> Unit
-                }
-            }
-
-            // Import brand-new external .m3u / .m3u8 files not yet tracked in Room.
-            remoteDocsByKey.forEach { (key, doc) ->
-                if (settings.playlistSyncUri.value != syncUriRaw) return@withContext Result.success()
-                if (key in matchedRemoteKeys) return@forEach
-                val rawName = doc.name ?: return@forEach
-                val content = readDocumentText(doc) ?: return@forEach
-                val parsed = PlaylistSerializer.parseM3u(content)
-                if (parsed.entries.isEmpty()) return@forEach
-                val resolved = resolve(parsed.entries) ?: return@forEach
-                if (resolved.isEmpty()) return@forEach
-
-                val now = doc.lastModified().takeIf { it > 0L } ?: System.currentTimeMillis()
-                val playlistId = UUID.randomUUID().toString()
-                val playlistName = parsed.name?.takeIf { it.isNotBlank() }
-                    ?: rawName.substringBeforeLast('.')
-                playlistDao.insertPlaylist(
-                    PlaylistEntity(
-                        id = playlistId,
-                        name = playlistName,
-                        dateCreated = now,
-                        dateModified = now,
-                        artworkUri = null
-                    )
-                )
-                playlistDao.updatePlaylistSongs(
-                    playlistId = playlistId,
-                    playlistSongs = resolved.mapIndexed { idx, song ->
-                        PlaylistSongEntity(
-                            playlistId = playlistId,
-                            songId = song.id,
-                            orderIndex = idx
-                        )
-                    }
-                )
-            }
-
-            Result.success()
-        } catch (e: Exception) {
-            Log.e(TAG, "SAF .m3u8 playlist sync failed", e)
-            Result.retry()
+            if (conflict) Result.failure() else Result.success()
         }
-        }
-    }
-
-    private fun readDocumentText(doc: DocumentFile): String? {
-        return runCatching {
-            applicationContext.contentResolver.openInputStream(doc.uri)
-                ?.bufferedReader(Charsets.UTF_8)
-                ?.use { it.readText() }
-        }.getOrNull()
-    }
-
-    enum class M3uSyncAction {
-        EXPORT_TO_DOCUMENT,
-        IMPORT_FROM_DOCUMENT,
-        IN_SYNC
     }
 
     companion object {
         private const val TAG = "M3uSyncWorker"
-        private const val UNIQUE_WORK_NAME = "rhythm_m3u8_saf_sync"
-        internal const val CLOCK_SKEW_TOLERANCE_MS = 2000L
-
-        internal fun normalizeSyncKey(name: String): String {
-            return PlaylistImportExportUtils.sanitizeFileName(name).trim().lowercase()
-        }
-
-        internal fun decideSyncAction(
-            localModifiedMs: Long,
-            remoteModifiedMs: Long,
-            remoteExists: Boolean
-        ): M3uSyncAction {
-            if (!remoteExists || remoteModifiedMs <= 0L) {
-                return M3uSyncAction.EXPORT_TO_DOCUMENT
-            }
-            return when {
-                remoteModifiedMs > localModifiedMs + CLOCK_SKEW_TOLERANCE_MS -> M3uSyncAction.IMPORT_FROM_DOCUMENT
-                localModifiedMs > remoteModifiedMs + CLOCK_SKEW_TOLERANCE_MS -> M3uSyncAction.EXPORT_TO_DOCUMENT
-                else -> M3uSyncAction.IN_SYNC
-            }
-        }
+        internal const val UNIQUE_WORK_NAME = "rhythm_m3u8_saf_sync"
+        internal fun normalizeSyncKey(name: String): String =
+            java.text.Normalizer.normalize(PlaylistImportExportUtils.sanitizeFileName(name).trim(),
+                java.text.Normalizer.Form.NFC).lowercase()
 
         fun enqueue(context: Context) {
             runCatching {
                 val request = OneTimeWorkRequestBuilder<M3uSyncWorker>().build()
                 WorkManager.getInstance(context.applicationContext).enqueueUniqueWork(
                     UNIQUE_WORK_NAME,
-                    ExistingWorkPolicy.REPLACE,
+                    ExistingWorkPolicy.APPEND_OR_REPLACE,
                     request
                 )
             }.onFailure { e ->

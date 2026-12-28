@@ -3532,4 +3532,24 @@
     <string name="history_approved">Approved</string>
     <string name="history_rejected">Rejected</string>
     <string name="history_undo">Undo decision</string>
+    <string name="playlist_sync_review">Some playlists could not sync. Check folder access and compare files before retrying.</string>
+    <string name="playlist_changed_retry">Playlist changed or unavailable. Please try again.</string>
+    <plurals name="playlist_unavailable">
+        <item quantity="one">%1$d unavailable track · Review</item>
+        <item quantity="other">%1$d unavailable tracks · Review</item>
+    </plurals>
+    <string name="playlist_review_missing">Select only permanently deleted tracks. Confirmation removes them from all playlists, favorites and queues. Listening history stays. Files are never deleted here.</string>
+    <string name="playlist_unknown_link">%1$s · %2$s, this playlist only</string>
+    <string name="temporary_queue">Temporary queue</string>
+    <string name="temporary_queue_edit">Edit filters</string>
+    <string name="temporary_queue_counts">Playable %1$d · Unavailable %2$d</string>
+    <string name="temporary_queue_favorites">Favorites only</string>
+    <string name="temporary_queue_genres">Genres</string>
+    <string name="temporary_queue_regenerate">Regenerate</string>
+    <string name="temporary_queue_exit">Leave temporary queue?</string>
+    <string name="temporary_queue_leave">Leave</string>
+    <string name="temporary_queue_replace">Replace the current queue?</string>
+    <string name="temporary_queue_changed">The queue or library changed. Check your selection and try again.</string>
+    <string name="temporary_queue_literal">Artist splitting is off. Combined credits count as one name.</string>
+    <string name="temporary_queue_review">Review release</string>
 </resources>

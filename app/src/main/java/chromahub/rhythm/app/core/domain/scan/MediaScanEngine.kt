@@ -43,7 +43,7 @@ class MediaScanEngine internal constructor(
     private val inventory: MediaInventory = MediaInventory(context)
 ) {
     companion object {
-        private val scanLock = Mutex()
+        internal val scanLock = Mutex()
     }
 
     private val _report = MutableStateFlow<ScanReport?>(null)
@@ -81,6 +81,7 @@ class MediaScanEngine internal constructor(
                 OrphanedLyricsCleaner.preserve(context.filesDir.resolve("lyrics"),
                     database, source, generation)
                 RecordingWorker.drain(context, database, inventory)
+                if (!setup) DeviceDeletion(context, database, appSettings, inventory).recover()
                 val previous = database.songDao().storedSongs().associateBy { it.id }
                 val baseline = database.recordingDao().inventory()
                 volumes = inventory.volumes()

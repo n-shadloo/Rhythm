@@ -3803,6 +3803,15 @@ private fun LocalNavigationContent(
                     val tabArg = it.arguments?.getString("tab") ?: "songs"
                     val initialTab = libraryTabFromId(tabArg)
 
+                    fun openArtist(artist: chromahub.rhythm.app.shared.data.model.Artist, albumCredit: Boolean) {
+                        if (isStreamingMode || (unifiedLibraryEnabled && UnifiedLibraryMerger.isStreamingArtist(artist, streamingArtistIds))) {
+                            navController.navigate(StreamingRoutes.artist(artist.id, artist.name)) { launchSingleTop = true }
+                        } else {
+                            navController.navigate(Screen.ArtistDetail.createRoute(artist.name))
+                            if (albumCredit) navController.currentBackStackEntry?.savedStateHandle?.set("albumCredit", true)
+                        }
+                    }
+
                     LibraryScreen(
                         songs = displaySongs,
                         albums = displayAlbums,
@@ -3992,15 +4001,8 @@ private fun LocalNavigationContent(
                         onRestartApp = {
                             viewModel.restartApp()
                         },
-                            onNavigateToArtist = { artist ->
-                                if (isStreamingMode || (unifiedLibraryEnabled && UnifiedLibraryMerger.isStreamingArtist(artist, streamingArtistIds))) {
-                                    navController.navigate(StreamingRoutes.artist(artist.id, artist.name)) {
-                                        launchSingleTop = true
-                                    }
-                                } else {
-                                    navController.navigate(Screen.ArtistDetail.createRoute(artist.name))
-                                }
-                            },
+                        onNavigateToArtist = { artist -> openArtist(artist, false) },
+                        onNavigateToAlbumArtist = { artist -> openArtist(artist, true) },
                         isStreamingMode = isStreamingMode,
                         unifiedLibraryEnabled = unifiedLibraryEnabled,
                         streamingSongIds = streamingSongIds,
@@ -4167,8 +4169,8 @@ private fun LocalNavigationContent(
                                 onPlayPlaylistShuffled(playlist)
                             },
                             onSongClick = onPlaySong,
-                            onPlaySongFromPlaylist = { song, playlistSongs ->
-                                viewModel.playSongFromContext(song, playlistSongs, playlist.name)
+                            onPlaySongFromPlaylist = { song, _ ->
+                                viewModel.playPlaylist(playlist, start = song)
                             },
                             onBack = {
                                 navigateBackOrToLanding()
@@ -4191,10 +4193,10 @@ private fun LocalNavigationContent(
                             onAddSongsToPlaylist = {},
                             onSkipNext = onSkipNext,
                             onReorderSongs = { fromIndex, toIndex ->
-                                viewModel.reorderPlaylistSongs(playlistId, fromIndex, toIndex)
+                                viewModel.reorderPlaylistSongs(playlist, fromIndex, toIndex)
                             },
                             onUpdatePlaylistSongs = { newSongList ->
-                                viewModel.updatePlaylistSongs(playlistId, newSongList)
+                                viewModel.updatePlaylistSongs(playlist, newSongList)
                             },
                             onPlayNext = { song ->
                                 viewModel.playNext(song)
@@ -4330,6 +4332,10 @@ private fun LocalNavigationContent(
                     var selectedSongForInfo by remember { mutableStateOf<chromahub.rhythm.app.shared.data.model.Song?>(null) }
                     
                     ArtistDetailScreen(
+                        onQueueFilters = { albumArtists ->
+                            val albumMode = albumArtists || backStackEntry.savedStateHandle.get<Boolean>("albumCredit") == true
+                            viewModel.openQueuePicker(if (albumMode) "ALBUM_ARTISTS" else "ARTISTS", artistName)
+                        },
                         viewModel = viewModel,
                         artistName = artistName,
                         onBack = {
@@ -4558,6 +4564,7 @@ private fun LocalNavigationContent(
                     var selectedSongForInfo by remember { mutableStateOf<chromahub.rhythm.app.shared.data.model.Song?>(null) }
 
                     AlbumDetailScreen(
+                        onQueueFilters = { viewModel.openQueuePicker("ALBUMS", album = it) },
                         albumId = albumId,
                         albumName = albumName,
                         onBack = {
@@ -4890,16 +4897,17 @@ private fun LocalNavigationContent(
                                                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                                 }
                                             } else {
-                                                val (successCount, playlistName) = viewModel.addSongsToPlaylist(
+                                                viewModel.addSongsToPlaylist(
                                                     songsToAdd,
                                                     targetPlaylistId
-                                                )
-                                                val message = when {
-                                                    successCount == 0 -> "No songs added - they may already be in the playlist"
-                                                    successCount == songsToAdd.size -> "Added $successCount songs to $playlistName"
-                                                    else -> "Added $successCount of ${songsToAdd.size} songs to $playlistName"
+                                                ) { successCount, playlistName ->
+                                                    val message = when {
+                                                        successCount == 0 -> "No songs added - they may already be in the playlist"
+                                                        successCount == songsToAdd.size -> "Added $successCount songs to $playlistName"
+                                                        else -> "Added $successCount of ${songsToAdd.size} songs to $playlistName"
+                                                    }
+                                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                                 }
-                                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                             }
                                             viewModel.clearTargetPlaylistForAddingSongs()
                                             navigateBackOrToLanding()
@@ -4957,6 +4965,8 @@ private fun LocalNavigationContent(
             }
         }
     }
+
+    chromahub.rhythm.app.features.local.presentation.screens.TemporaryQueuePicker(viewModel)
 
     // Queue action dialog - show at top level
     val queueActionRequest by viewModel.queueActionRequest.collectAsState()

@@ -250,6 +250,7 @@ fun QueueBottomSheet(
     onRemoveSongAtIndex: (Int) -> Unit = {},
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onAddSongsClick: () -> Unit = {},
+    onEditFilters: (() -> Unit)? = null,
     onClearQueue: () -> Unit = {},
     onToggleShuffle: () -> Unit = {},
     onToggleRepeat: () -> Unit = {},
@@ -361,6 +362,11 @@ fun QueueBottomSheet(
                 .fillMaxWidth()
                 .padding(bottom = 24.dp)
         ) {
+            onEditFilters?.let { edit ->
+                androidx.compose.material3.TextButton(onClick = { onDismiss(); edit() }) {
+                    Text(stringResource(R.string.temporary_queue_edit))
+                }
+            }
             // Header with title and actions
             QueueHeader(
                 queueSize = localQueueEntries.size,

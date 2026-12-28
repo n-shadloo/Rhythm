@@ -18,9 +18,14 @@ internal data class SavedQueue(
     val source: String?,
     val shuffle: Boolean,
     val repeat: Int,
-    val listenToken: String? = null
+    val listenToken: String? = null,
+    val filters: QueueFilters? = null
 ) {
     fun validate(): SavedQueue {
+        filters?.let {
+            it.validate()
+            require(slots.distinctBy { slot -> slot.id }.size == slots.size)
+        }
         val tokens = slots.map { it.token }.toSet()
         require(slots.all { it.id.isNotBlank() && it.token.isNotBlank() })
         require(tokens.size == slots.size && index in slots.indices && position >= 0 && repeat in 0..2)
@@ -39,15 +44,32 @@ internal data class SavedQueue(
 
     /** Never apply an unavailable occurrence's position to its neighbour. */
     fun playable(available: Set<String>): SavedQueue? {
-        if (slots[index].id !in available) return null
+        if (filters == null && slots[index].id !in available) return null
         val present = slots.filter { it.id in available }
+        if (present.isEmpty()) return null
+        val retained = slots[index].id in available
         val tokens = present.mapTo(hashSetOf()) { it.token }
         return copy(slots = present, original = original.filter { it in tokens },
-            traversal = traversal.filter { it in tokens }, index = present.indexOf(slots[index]))
+            traversal = traversal.filter { it in tokens }, index = present.indexOf(slots[index]).coerceAtLeast(0),
+            position = if (retained) position else 0, listenToken = listenToken.takeIf { retained })
+    }
+
+    fun without(id: String): SavedQueue? {
+        if (filters != null) return playable(slots.map { it.id }.toSet() - id)
+        val remaining = slots.filterNot { it.id == id }
+        if (remaining.isEmpty()) return null
+        val tokens = remaining.mapTo(hashSetOf()) { it.token }
+        val current = slots[index].token
+        val order = traversal.ifEmpty { slots.map { it.token } }
+        val target = order.drop(order.indexOf(current)).firstOrNull { it in tokens }
+            ?: order.first { it in tokens }
+        return copy(slots = remaining, original = original.filter { it in tokens },
+            traversal = traversal.filter { it in tokens }, index = remaining.indexOfFirst { it.token == target },
+            position = if (current == target) position else 0, listenToken = listenToken.takeIf { current == target })
     }
 
     fun retainMissing(previous: SavedQueue?, missing: Set<String>): SavedQueue {
-        if (previous == null || missing.isEmpty()) return this
+        if (filters != null || previous == null || missing.isEmpty()) return this
         val active = slots.mapTo(hashSetOf()) { it.token }
         if (previous.slots.none { it.token in active }) return this
         val combined = slots.toMutableList()

@@ -10,6 +10,7 @@ import chromahub.rhythm.app.util.MediaUtils
 import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 import chromahub.rhythm.app.infrastructure.service.player.ServiceQueue
 import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
+import chromahub.rhythm.app.infrastructure.service.player.TemporaryQueue
 import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
 import chromahub.rhythm.app.infrastructure.service.player.occurrence
 import chromahub.rhythm.app.infrastructure.service.player.queueItem
@@ -2689,6 +2690,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         MediaUtils.extractMetadataFromUri(this@MediaPlaybackService, uri).queueItem(ephemeral = true)
                     }
                 }
+                if (serviceQueue.exclusive) return@launch
                 player.setMediaItem(mediaItem)
                 player.prepare()
                 player.play()
@@ -2702,6 +2704,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         if (setupBlocked) return super.onDestroy()
         if (::listening.isInitialized) listening.release()
         if (::serviceQueue.isInitialized) serviceQueue.capture(final = true)
+        TemporaryQueue.active.value = null
         instanceForWidgetAndLyricsOnly = null
         Log.d(TAG, "Service being destroyed")
 
@@ -2832,6 +2835,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             availableCommands.add(SessionCommand("UPDATE_LYRICS_DATA", Bundle.EMPTY))
             availableCommands.add(SessionCommand(UPDATE_CURRENT_ITEM_METADATA, Bundle.EMPTY))
             if (controllerPkg == packageName) {
+                availableCommands.add(SessionCommand(TemporaryQueue.COMMAND, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(RESTORE_QUEUE, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(QueueTimelinePolicy.MANUAL_SHUFFLE, Bundle.EMPTY))
             }
@@ -2860,6 +2864,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 return Futures.immediateFuture(SessionResult(
                     if (applied) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
                 ))
+            }
+            if (customCommand.customAction == TemporaryQueue.COMMAND && controller.packageName == packageName) {
+                return serviceQueue.request(args.getString("key"))
             }
             if (customCommand.customAction == RESTORE_QUEUE && controller.packageName == packageName) {
                 return serviceQueue.restoreReply()
@@ -3101,7 +3108,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             serviceScope.launch {
                 try {
                     val db = RhythmDatabase.getInstance(this@MediaPlaybackService)
-                    result.set(db.resolveQueue(mediaItems))
+                    check(!serviceQueue.exclusive)
+                    val resolved = db.resolveQueue(mediaItems)
+                    check(!serviceQueue.exclusive)
+                    result.set(resolved)
                 } catch (e: Exception) {
                     result.setException(e)
                 }

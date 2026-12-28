@@ -191,6 +191,7 @@ fun AlbumDetailScreen(
     albumId: String,
     albumName: String,
     onBack: () -> Unit,
+    onQueueFilters: ((List<Song>) -> Unit)? = null,
     onSongClick: (Song) -> Unit,
     onSongClickInContext: (Song, List<Song>) -> Unit = { song, _ -> onSongClick(song) },
     onPlayAll: (List<Song>) -> Unit,
@@ -1000,6 +1001,7 @@ fun AlbumDetailScreen(
                                 }
                             },
                             actions = {
+                                onQueueFilters?.let { open -> QueuePickerButton { open(album?.songs.orEmpty()) } }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier.padding(end = 12.dp)

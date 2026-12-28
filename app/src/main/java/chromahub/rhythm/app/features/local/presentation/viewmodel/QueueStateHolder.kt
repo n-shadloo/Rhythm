@@ -6,6 +6,8 @@
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
 import chromahub.rhythm.app.shared.data.model.Song
+import chromahub.rhythm.app.infrastructure.service.player.QueueFilters
+import chromahub.rhythm.app.infrastructure.service.player.TemporaryQueue
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,6 +17,19 @@ import kotlinx.coroutines.flow.asStateFlow
  * for shuffle operations.
  */
 class QueueStateHolder() {
+    internal data class Draft(val filters: QueueFilters, val tab: String, val editing: Boolean)
+    internal val draft = MutableStateFlow<Draft?>(null)
+    internal val active = TemporaryQueue.active.asStateFlow()
+    internal val exit = MutableStateFlow<(() -> Unit)?>(null)
+
+    internal fun allowLibraryRefill() = active.value == null
+
+    internal fun warnOnExit(action: () -> Unit): Boolean {
+        if (active.value == null) return false
+        exit.value = action
+        return true
+    }
+
 
     /**
      * The original queue order before shuffling.

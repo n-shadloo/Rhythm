@@ -7,6 +7,7 @@ package chromahub.rhythm.app.shared.data.model
 
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
 import android.content.Context
+import androidx.room.withTransaction
 import android.content.SharedPreferences
 import android.net.Uri
 import android.util.Log
@@ -5269,30 +5270,10 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
                         
                         kotlinx.coroutines.runBlocking {
                             val db = chromahub.rhythm.app.features.local.data.database.RhythmDatabase.getInstance(context)
-                            val playlistDao = db.playlistDao()
-                            playlistDao.deleteAllPlaylists()
-                            playlistDao.deleteAllPlaylistSongs()
-                            
-                            restoredPlaylists.forEach { playlist ->
-                                val playlistEntity = chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity(
-                                    id = playlist.id,
-                                    name = playlist.name,
-                                    dateCreated = playlist.dateCreated,
-                                    dateModified = playlist.dateModified,
-                                    artworkUri = playlist.artworkUri?.toString()
-                                )
-                                playlistDao.insertPlaylist(playlistEntity)
-                                
-                                val songEntities = playlist.songs.mapIndexed { index, song ->
-                                    chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity(
-                                        playlistId = playlist.id,
-                                        songId = song.id,
-                                        orderIndex = index
-                                    )
-                                }
-                                playlistDao.insertPlaylistSongs(songEntities)
+                            db.withTransaction {
+                                val store = chromahub.rhythm.app.features.local.data.repository.PlaylistStore(db)
+                                restoredPlaylists.forEach { store.create(it, legacy = true) }
                             }
-                            db.songDao().storeStreams(restoredPlaylists.flatMap { it.songs })
                         }
                         Log.d("AppSettings", "Restored playlists directly to Room database")
                     } catch (e: Exception) {

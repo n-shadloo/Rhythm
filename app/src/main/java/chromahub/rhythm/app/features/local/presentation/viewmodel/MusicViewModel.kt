@@ -5,6 +5,9 @@
 
 package chromahub.rhythm.app.features.local.presentation.viewmodel
 
+import chromahub.rhythm.app.infrastructure.service.player.QueueFilters
+import chromahub.rhythm.app.infrastructure.service.player.Release
+import chromahub.rhythm.app.infrastructure.service.player.TemporaryQueue
 import chromahub.rhythm.app.infrastructure.service.player.isCatalogItem
 import chromahub.rhythm.app.infrastructure.service.player.shuffleIndices
 import chromahub.rhythm.app.infrastructure.service.player.RESTORE_QUEUE
@@ -14,6 +17,10 @@ import chromahub.rhythm.app.infrastructure.service.player.ORIGINAL_INDEX
 import chromahub.rhythm.app.infrastructure.service.player.occurrence
 import chromahub.rhythm.app.infrastructure.service.player.queueItem
 import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
+import chromahub.rhythm.app.features.local.data.repository.PlaylistStore
+import chromahub.rhythm.app.core.domain.scan.DeviceDeletion
+import chromahub.rhythm.app.core.domain.scan.MediaInventory
+import chromahub.rhythm.app.core.domain.backup.preparePlaylists
 import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.app.Activity
@@ -64,7 +71,6 @@ import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import chromahub.rhythm.app.shared.data.model.ScanPhase
 import chromahub.rhythm.app.features.local.data.repository.MusicRepository
 import chromahub.rhythm.app.features.local.data.database.entity.AudioBookmarkEntity
-import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.shared.data.model.PlaybackLocation
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Queue
@@ -89,7 +95,6 @@ import com.google.common.util.concurrent.MoreExecutors
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -116,8 +121,6 @@ import androidx.room.withTransaction
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity
 import java.time.Duration
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
@@ -187,6 +190,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private val repository = MusicRepository(application)
+    private val libraryDb by lazy { RhythmDatabase.getInstance(getApplication()) }
+    private val playlistStore by lazy { PlaylistStore(libraryDb) }
+    private val deletions by lazy { DeviceDeletion(getApplication(), libraryDb, appSettings) }
     private val savedLibrary by lazy { SavedLibrary(getApplication()) }
     private val notificationManagerHelper = LibraryNotificationManager(application)
     private val metadataManagerHelper = LibraryMetadataManager(
@@ -254,7 +260,54 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val autoEQLoading: StateFlow<Boolean> = _autoEQLoading.asStateFlow()
     
     // Queue state manager
-    private val queueStateHolder = QueueStateHolder()
+    internal val queueStateHolder = QueueStateHolder()
+
+    internal fun openQueuePicker(tab: String, artist: String? = null, album: List<Song>? = null) {
+        val current = queueStateHolder.active.value
+        val filters = if (tab == "EDIT") current ?: return else QueueFilters(
+            artists = setOfNotNull(artist?.trim()?.lowercase()), albumArtists = tab == "ALBUM_ARTISTS",
+            albums = listOfNotNull(album?.map { Release.of(it) }?.distinct()?.singleOrNull())
+        )
+        queueStateHolder.draft.value = QueueStateHolder.Draft(filters, tab, tab == "EDIT")
+    }
+
+    internal fun applyQueueFilters(filters: QueueFilters, songs: List<Song>, shuffle: Boolean?) {
+        if (filters.empty || songs.isEmpty() || !canStartPlayback("playQueue")) return
+        queueStateHolder.draft.value = null
+        sendQueueRequest(TemporaryQueue.Request(filters, songs.map { it.id }, shuffle)) {
+            _isShuffleEnabled.value = shuffle ?: _isShuffleEnabled.value
+            syncQueueWithMediaController()
+            updateProgress()
+        }
+    }
+
+    internal fun leaveTemporaryQueue() {
+        val action = queueStateHolder.exit.value ?: return
+        queueStateHolder.exit.value = null
+        sendQueueRequest(TemporaryQueue.Request(null, emptyList(), null), action)
+    }
+
+    private fun sendQueueRequest(request: TemporaryQueue.Request, onAccepted: () -> Unit) {
+        val controller = mediaController
+        if (controller == null) {
+            android.widget.Toast.makeText(getApplication(), R.string.temporary_queue_changed,
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        TemporaryQueue.pending = request
+        val result = controller.sendCustomCommand(SessionCommand(TemporaryQueue.COMMAND, Bundle.EMPTY),
+            Bundle().apply { putString("key", request.key) })
+        result.addListener({
+            if (TemporaryQueue.pending === request) TemporaryQueue.pending = null
+            if (mediaController !== controller) return@addListener
+            if (runCatching { result.get().resultCode }.getOrNull() == androidx.media3.session.SessionResult.RESULT_SUCCESS) {
+                onAccepted()
+            } else {
+                android.widget.Toast.makeText(getApplication(), R.string.temporary_queue_changed,
+                    android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }, androidx.core.content.ContextCompat.getMainExecutor(getApplication()))
+    }
     
     // Playback command serializer for deterministic queue operations
     private val commandSerializer = PlaybackCommandSerializer()
@@ -486,14 +539,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun syncLikedPlaylistWithFavorites(favoriteIds: Set<String>) {
-        val songs = repository.getSongsByIds(favoriteIds.toList())
         withContext(Dispatchers.Main) {
             if (appSettings.favoriteSongs.value != GsonUtils.gson.toJson(favoriteIds)) return@withContext
             _favoriteSongs.value = favoriteIds
             _isFavorite.value = _currentSong.value?.id in favoriteIds
-            _playlists.update { lists ->
-                lists.map { if (it.id == "1") it.copy(songs = songs) else it }
-            }
         }
     }
 
@@ -506,16 +555,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 Log.e(TAG, "Favorite update failed", e)
                 refreshFavoriteSongs()
             }
-        }
-    }
-
-    // Helper to refresh playlists from Room database
-    private suspend fun refreshPlaylistsFromSettings() {
-        try {
-            loadSavedPlaylists()
-            Log.d(TAG, "Refreshed playlists from database")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to refresh playlists from database", e)
         }
     }
 
@@ -1062,6 +1101,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     
     // Handle queue action choice from dialog
     fun handleQueueActionChoice(song: Song, clearQueue: Boolean) {
+        if (queueStateHolder.warnOnExit { handleQueueActionChoice(song, clearQueue) }) return
         _queueActionRequest.value = null
         if (clearQueue) {
             val keepShuffle = appSettings.keepShuffleOnSelection.value && _isShuffleEnabled.value
@@ -1129,6 +1169,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun handleQueueListActionChoice(action: String) {
+        if (queueStateHolder.warnOnExit { handleQueueListActionChoice(action) }) return
         val request = _queueListActionRequest.value ?: return
         _queueListActionRequest.value = null
         applyListQueueAction(
@@ -1298,6 +1339,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         _songs.value = emptyList()
                         _albums.value = emptyList()
                         _artists.value = emptyList()
+                        loadSavedPlaylists()
                     } else {
                         Log.d(TAG, "Blacklist/Whitelist or scan mode changed, refreshing library & playlists")
                         refreshLibrary(showMediaScanLoader = false)
@@ -1595,6 +1637,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         
         try {
+            withContext(Dispatchers.IO) {
+                chromahub.rhythm.app.core.domain.scan.MediaScanEngine.scanLock.withLock { deletions.recover() }
+            }
             loadSavedPlaylistsInternal()
         } catch (e: Exception) {
             Log.e(TAG, "Error loading saved playlists", e)
@@ -2117,7 +2162,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             try {
-                refreshPlaylists()
+                loadSavedPlaylistsInternal()
             } catch (e: Exception) {
                 Log.w(TAG, "Error refreshing playlists after MediaStore refresh", e)
             }
@@ -2275,7 +2320,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 
                 // Always preserve unresolved/missing playlist entries during library refreshes so that
                 // adding new songs to music folders or asynchronous filter updates never prunes playlist tracks.
-                refreshPlaylists()
+                loadSavedPlaylistsInternal()
 
                 // Re-fetch artwork from internet for newly added/updated items (but don't block completion)
                 launch { 
@@ -2372,6 +2417,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 throw e // Re-throw to allow proper cancellation
             } catch (e: Exception) {
                 Log.e(TAG, "Error during library refresh", e)
+                loadSavedPlaylists()
                 // Ensure we still have some data even if refresh fails
                 if (_songs.value.isEmpty()) {
                     try {
@@ -2534,20 +2580,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // A scan refreshes playback locators, never membership or order.
-    private fun refreshPlaylists() {
-        val visible = _songs.value.associateBy { it.id }
-        _playlists.update { playlists ->
-            playlists.map { playlist ->
-                playlist.copy(songs = playlist.songs.map { saved ->
-                    when (saved.uri.scheme) {
-                        "http", "https", "streaming" -> saved
-                        else -> visible[saved.id] ?: saved.copy(uri = Uri.EMPTY, path = null)
-                    }
-                })
-            }
-        }
-    }
-
     /**
      * Updates the current song metadata in the UI and library
      * @param updatedSong The song with updated metadata
@@ -2589,25 +2621,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             
-            // Update in any playlists
-            _playlists.update { currentPlaylists ->
-                currentPlaylists.map { playlist ->
-                    playlist.copy(
-                        songs = playlist.songs.map { song ->
-                            if (song.id == updatedSong.id) updatedSong else song
-                        }
-                    )
-                }
-            }
-            
             // Update albums and artists to reflect the new metadata
             _albums.value = repository.loadAlbums()
             _artists.value = repository.loadArtists()
             
             // Persist the updated songs list so metadata/artwork edits survive restarts.
             repository.updateAndPersistSongs(updatedSongs)
-            savePlaylists()
-            
             Log.d(TAG, "Updated song metadata: ${updatedSong.title} by ${updatedSong.artist}")
         }
     }
@@ -2648,24 +2667,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Updates a playlist's custom image/artwork
      */
     fun updatePlaylistArtwork(playlistId: String, newUri: Uri?, onComplete: () -> Unit = {}) {
-        viewModelScope.launch {
-            val updatedUri = repository.savePlaylistArtwork(playlistId, newUri)
-            
-            // Now, update our in-memory list _playlists
-            _playlists.update { currentPlaylists ->
-                currentPlaylists.map { currentPlaylist ->
-                    if (currentPlaylist.id == playlistId) {
-                        currentPlaylist.copy(artworkUri = updatedUri)
-                    } else {
-                        currentPlaylist
-                    }
-                }
-            }
-            savePlaylists(immediate = true)
+        val before = playlists.value.find { it.id == playlistId } ?: return
+        editPlaylist {
+            repository.savePlaylistArtwork(before, newUri)
             onComplete()
         }
     }
-    
+
     /**
      * Saves metadata changes to the audio file and updates the UI
      * On Android 11+, if permission is needed, it will trigger a permission request flow
@@ -2729,92 +2737,45 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Attempts to delete a song physically and from local databases.
      * Uses MediaStore.createDeleteRequest on Android 11+ and RecoverableSecurityException handling on Android 10.
      */
+    private val deleting = AtomicBoolean()
+
     fun deleteSong(song: Song) {
-        viewModelScope.launch {
-            val context = getApplication<Application>()
-            try {
-                val version = CurrentAsset(context).previewVersion(song) ?: return@launch
-                val deletedStatus = withContext(Dispatchers.IO) {
-                    if (_pendingDeleteRequest.value != null) {
-                        return@withContext 0
-                    }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        // On Android 11+, we must request delete permission via MediaStore
-                        try {
-                            val pendingIntent = android.provider.MediaStore.createDeleteRequest(context.contentResolver, listOf(song.uri))
-                            _pendingDeleteRequest.value = PendingDeleteRequest(pendingIntent.intentSender, song, version)
-                            -1 // Signifies pending permission
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Failed to create delete request for Android 11+", e)
-                            0
-                        }
-                    } else {
-                        // On Android 10 and below, try direct deletion first.
-                        var success = false
-                        try {
-                            val count = context.contentResolver.delete(song.uri, null, null)
-                            success = count == 1
-                        } catch (e: Exception) {
-                            if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q && e is android.app.RecoverableSecurityException) {
-                                _pendingDeleteRequest.value = PendingDeleteRequest(e.userAction.actionIntent.intentSender, song, version)
-                                return@withContext -1
-                            }
-                        }
-                        
-                        if (success) 1 else 0
-                    }
-                }
-                
-                if (deletedStatus == 1) {
-                    repository.deleteSong(song, version)
-                    refreshLibrary(showMediaScanLoader = false)
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(context, context.getString(R.string.song_deleted_successfully), android.widget.Toast.LENGTH_SHORT).show()
-                    }
-                } else if (deletedStatus == 0) {
-                    Log.e(TAG, "Failed to delete song: ${song.title}")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error in deleteSong", e)
+        if (!deleting.compareAndSet(false, true)) return
+        deletionAction {
+            val row = deletions.begin(song)
+            val request = deletions.request(row)
+            if (request == null) deletions.finish(row.operation)
+            else {
+                _pendingDeleteRequest.value = request
+                false
             }
         }
     }
 
-    /**
-     * Completes song deletion after user grants permission via dialog.
-     */
-    fun completeSongDeletion(song: Song) {
-        val pending = _pendingDeleteRequest.value ?: return
-        if (pending.song !== song || !_pendingDeleteRequest.compareAndSet(pending, null)) return
-        val version = pending.version
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
-                        checkNotNull(CurrentAsset(getApplication()).preview(song, version))
-                        check(getApplication<Application>().contentResolver.delete(song.uri, null, null) == 1)
-                    } else {
-                        val resolver = getApplication<Application>().contentResolver
-                        check(resolver.query(song.uri, arrayOf("_id"), null, null, null)?.use { it.count == 0 } == true)
-                    }
-                }
-                repository.deleteSong(song, version)
-                refreshLibrary(showMediaScanLoader = false)
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(getApplication(), getApplication<Application>().getString(R.string.song_deleted_successfully), android.widget.Toast.LENGTH_SHORT).show()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error completing song deletion", e)
-            }
-        }
-    }
-
-    /**
-     * Cancels the pending delete request.
-     */
-    fun cancelPendingDelete() {
+    fun deletionResult(operation: String, approved: Boolean) {
+        val pending = _pendingDeleteRequest.value
+        if (pending != null && pending.operation != operation) return
         _pendingDeleteRequest.value = null
-        Log.d(TAG, "Cancelled pending delete request")
+        deletionAction { deletions.result(operation, approved) }
+    }
+
+    private fun deletionAction(action: suspend () -> Boolean) {
+        viewModelScope.launch {
+            try {
+                if (withContext(Dispatchers.IO) { action() }) {
+                    repository.clearInMemoryCaches()
+                    refreshFavoriteSongs()
+                    refreshLibrary(showMediaScanLoader = false)
+                    android.widget.Toast.makeText(getApplication(), R.string.song_deleted_successfully,
+                        android.widget.Toast.LENGTH_SHORT).show()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Device deletion could not be verified", e)
+                loadSavedPlaylists()
+            } finally {
+                if (_pendingDeleteRequest.value == null) deleting.set(false)
+            }
+        }
     }
 
     /**
@@ -2865,10 +2826,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
     
     suspend fun exportSnapshot(destination: Uri, passphrase: String) = withContext(Dispatchers.IO) {
-        if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
+        ensurePlaylistsSaved()
         repository.backupRestoreManager.exportSnapshot(destination, passphrase, playbackStatsRepository) {
             withContext(Dispatchers.Main.immediate) {
-                check(savedPlaylistRevision == playlistRevision.get()) {
+                check(!playlistEdits.isLocked) {
                     "Playback or playlist changed during snapshot"
                 }
                 // The snapshot pins the service ledger, including the open occurrence.
@@ -2892,14 +2853,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             !_isPlaying.value && mediaController?.playWhenReady != true
         if (!idle()) return false
         return withContext(Dispatchers.IO) {
-            if (savedPlaylistRevision != playlistRevision.get()) savePlaylistsToRoom()
+            ensurePlaylistsSaved()
             val app = getApplication<Application>()
             ListeningRecorder.withCutoff(RhythmDatabase.getInstance(app)) {
                 for (name in chromahub.rhythm.app.core.domain.backup.SnapshotStores.preferences) {
                     if (!app.getSharedPreferences(name, Context.MODE_PRIVATE).edit().commit()) return@withCutoff false
                 }
                 withContext(Dispatchers.Main.immediate) {
-                    idle() && savedPlaylistRevision == playlistRevision.get() &&
+                    idle() && !playlistEdits.isLocked &&
                         chromahub.rhythm.app.core.domain.backup.RestoreSession.directory(app).mkdir()
                 }
             }
@@ -2927,444 +2888,110 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         else RestoreResult.Failure(getApplication<Application>().getString(R.string.snapshot_error))
     }
 
-    /**
-     * Enables or disables default playlists dynamically, updating Room storage and UI.
-     */
     fun setDefaultPlaylistsEnabled(enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                Log.d(TAG, "Setting default playlists enabled: $enabled")
-                appSettings.setDefaultPlaylistsEnabled(enabled)
-                val playlistDao = repository.playlistDao
-                if (!enabled) {
-                    // Instantly clean up in-memory state so UI updates immediately
-                    _playlists.update { it.filter { playlist -> playlist.id !in Playlist.DEFAULT_PLAYLIST_IDS } }
-                    // Clean up in Room
-                    Playlist.DEFAULT_PLAYLIST_IDS.forEach { id ->
-                        playlistDao.deletePlaylistById(id)
-                        playlistDao.deleteSongsFromPlaylist(id)
-                    }
-                } else {
-                    loadSavedPlaylistsInternal()
-                    populateDefaultPlaylistsSafely()
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error toggling default playlists", e)
-            }
-        }
+        appSettings.setDefaultPlaylistsEnabled(enabled)
+        viewModelScope.launch(Dispatchers.IO) { populateDefaultPlaylistsSafely() }
     }
 
     fun setShowLikedInPlaylists(enabled: Boolean) {
-        viewModelScope.launch(Dispatchers.IO) {
-            appSettings.setShowLikedInPlaylists(enabled)
-            val playlistDao = repository.playlistDao
-            if (!enabled) {
-                _playlists.update { it.filter { playlist -> playlist.id != "1" } }
-                playlistDao.deletePlaylistById("1")
-                playlistDao.deleteSongsFromPlaylist("1")
-            } else {
-                if (playlistDao.getAllPlaylists().none { it.id == "1" }) {
-                    playlistDao.insertPlaylist(PlaylistEntity("1", "Liked", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                }
-                loadSavedPlaylistsInternal()
-                syncLikedPlaylistWithFavorites(_favoriteSongs.value)
-            }
-        }
+        appSettings.setShowLikedInPlaylists(enabled)
+        loadSavedPlaylists()
     }
 
     fun setSmartPlaylistRecentlyAdded(enabled: Boolean) {
         appSettings.setSmartPlaylistRecentlyAdded(enabled)
-        toggleSingleSmartPlaylist("2", "Recently Added", enabled) { populateRecentlyAddedPlaylist() }
+        toggleSingleSmartPlaylist(enabled) { populateRecentlyAddedPlaylist() }
     }
 
     fun setSmartPlaylistMostPlayed(enabled: Boolean) {
         appSettings.setSmartPlaylistMostPlayed(enabled)
-        toggleSingleSmartPlaylist("3", "Most Played", enabled) { populateMostPlayedPlaylist() }
+        toggleSingleSmartPlaylist(enabled) { populateMostPlayedPlaylist() }
     }
 
     fun setSmartPlaylistOnRepeat(enabled: Boolean) {
         appSettings.setSmartPlaylistOnRepeat(enabled)
-        toggleSingleSmartPlaylist("4", "On Repeat", enabled) { populateOnRepeatPlaylist() }
+        toggleSingleSmartPlaylist(enabled) { populateOnRepeatPlaylist() }
     }
 
     fun setSmartPlaylistForgottenFavorites(enabled: Boolean) {
         appSettings.setSmartPlaylistForgottenFavorites(enabled)
-        toggleSingleSmartPlaylist("5", "Forgotten Favorites", enabled) { populateForgottenFavoritesPlaylist() }
+        toggleSingleSmartPlaylist(enabled) { populateForgottenFavoritesPlaylist() }
     }
 
     fun setSmartPlaylistRecentlyPlayed(enabled: Boolean) {
         appSettings.setSmartPlaylistRecentlyPlayed(enabled)
-        toggleSingleSmartPlaylist("6", "Recently Played", enabled) { populateRecentlyPlayedPlaylist() }
+        toggleSingleSmartPlaylist(enabled) { populateRecentlyPlayedPlaylist() }
     }
 
-    private fun toggleSingleSmartPlaylist(id: String, name: String, enabled: Boolean, populate: suspend () -> Unit) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val playlistDao = repository.playlistDao
-            if (!enabled) {
-                _playlists.update { it.filter { playlist -> playlist.id != id } }
-                playlistDao.deletePlaylistById(id)
-                playlistDao.deleteSongsFromPlaylist(id)
-            } else {
-                if (playlistDao.getAllPlaylists().none { it.id == id }) {
-                    playlistDao.insertPlaylist(PlaylistEntity(id, name, System.currentTimeMillis(), System.currentTimeMillis(), null))
-                }
-                loadSavedPlaylistsInternal()
-                populate()
-            }
-        }
-    }
-    
-    /**
-     * Ensures current playlists and favorite songs are saved to persistent storage
-     * Useful before creating a backup to ensure all data is included
-     */
-    fun ensurePlaylistsSaved() {
-        try {
-            if (!isPlaylistsLoaded) {
-                Log.w(TAG, "ensurePlaylistsSaved skipped because playlists are not loaded")
-                return
-            }
-            runBlocking(Dispatchers.IO) {
-                savePlaylistsToRoom()
-            }
-            Log.d(TAG, "Playlists and favorites explicitly saved to storage")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error ensuring playlists are saved", e)
-        }
-    }
-    
-    private fun loadSavedPlaylists() {
+    private fun toggleSingleSmartPlaylist(enabled: Boolean, populate: suspend () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             loadSavedPlaylistsInternal()
+            if (enabled) populate()
         }
     }
 
-    private suspend fun loadSavedPlaylistsInternal() {
-        playlistLock.withLock {
+    private val playlistEdits = Mutex()
+    private var playlistObserver: Job? = null
+
+    suspend fun ensurePlaylistsSaved() = playlistEdits.withLock { Unit }
+
+    private fun loadSavedPlaylists() {
+        viewModelScope.launch(Dispatchers.IO) { loadSavedPlaylistsInternal() }
+    }
+
+    private suspend fun loadSavedPlaylistsInternal() = playlistLock.withLock {
+        savedLibrary.favorites()
+        preparePlaylists(libraryDb, appSettings, System.currentTimeMillis())
+        savedLibrary.favorites()
+        publishPlaylists()
+        if (playlistObserver == null) {
+            playlistObserver = viewModelScope.launch(Dispatchers.IO) {
+                playlistStore.changes.collect { tables ->
+                    playlistLock.withLock { publishPlaylists() }
+                    if (("personal_playlist_versions" in tables || "personal_bindings" in tables || "playlists" in tables) &&
+                        !appSettings.playlistSyncUri.value.isNullOrBlank()) {
+                        chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.enqueue(getApplication())
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun publishPlaylists() {
+        val visible = with(appSettings) {
+            buildSet {
+                if (showLikedInPlaylists.value) add("1")
+                if (defaultPlaylistsEnabled.value) {
+                    if (smartPlaylistRecentlyAdded.value) add("2")
+                    if (smartPlaylistMostPlayed.value) add("3")
+                    if (smartPlaylistOnRepeat.value) add("4")
+                    if (smartPlaylistForgottenFavorites.value) add("5")
+                    if (smartPlaylistRecentlyPlayed.value) add("6")
+                }
+            }
+        }
+        _playlists.value = committedPlaylists().filter { !it.isDefault || it.id in visible }
+            .sortedBy { if (it.isDefault) it.id else "7" }
+        isPlaylistsLoaded = true
+    }
+
+    private suspend fun committedPlaylists(id: String? = null) = withContext(Dispatchers.IO) {
+        val mounted = runCatching { MediaInventory(getApplication()).volumes().map { it.volume }.toSet() }
+            .getOrDefault(emptySet())
+        val emptyWhitelist = appSettings.mediaScanMode.value == MediaScanMode.WHITELIST &&
+            appSettings.whitelistedFolders.value.isEmpty() && appSettings.whitelistedSongs.value.isEmpty()
+        playlistStore.read(id, if (emptyWhitelist) emptySet() else mounted)
+    }
+
+    private fun editPlaylist(action: suspend () -> Unit) {
+        viewModelScope.launch {
             try {
-                val playlistDao = repository.playlistDao
-                val defaultPlaylistsEnabled = appSettings.defaultPlaylistsEnabled.value
-                savedLibrary.favorites()
-                var dbPlaylists = playlistDao.getAllPlaylists()
-
-                // Ensure default playlists exist if enabled
-                val currentIds = dbPlaylists.map { it.id }.toSet()
-                var needsReload = false
-                val showLikedInPlaylists = appSettings.showLikedInPlaylists.value
-                val smartPlaylistRecentlyAdded = appSettings.smartPlaylistRecentlyAdded.value
-                val smartPlaylistMostPlayed = appSettings.smartPlaylistMostPlayed.value
-                val smartPlaylistOnRepeat = appSettings.smartPlaylistOnRepeat.value
-                val smartPlaylistForgottenFavorites = appSettings.smartPlaylistForgottenFavorites.value
-                val smartPlaylistRecentlyPlayed = appSettings.smartPlaylistRecentlyPlayed.value
-
-                if (showLikedInPlaylists && !currentIds.contains("1")) {
-                    playlistDao.insertPlaylist(PlaylistEntity("1", "Liked", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                    savedLibrary.favorites()
-                    needsReload = true
-                }
-                if (defaultPlaylistsEnabled) {
-                    if (smartPlaylistRecentlyAdded && !currentIds.contains("2")) {
-                        playlistDao.insertPlaylist(PlaylistEntity("2", "Recently Added", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                        needsReload = true
-                    }
-                    if (smartPlaylistMostPlayed && !currentIds.contains("3")) {
-                        playlistDao.insertPlaylist(PlaylistEntity("3", "Most Played", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                        needsReload = true
-                    }
-                    if (smartPlaylistOnRepeat && !currentIds.contains("4")) {
-                        playlistDao.insertPlaylist(PlaylistEntity("4", "On Repeat", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                        needsReload = true
-                    }
-                    if (smartPlaylistForgottenFavorites && !currentIds.contains("5")) {
-                        playlistDao.insertPlaylist(PlaylistEntity("5", "Forgotten Favorites", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                        needsReload = true
-                    }
-                    if (smartPlaylistRecentlyPlayed && !currentIds.contains("6")) {
-                        playlistDao.insertPlaylist(PlaylistEntity("6", "Recently Played", System.currentTimeMillis(), System.currentTimeMillis(), null))
-                        needsReload = true
-                    }
-                }
-                if (needsReload) {
-                    dbPlaylists = playlistDao.getAllPlaylists()
-                }
-
-                val activeDefaultIds = mutableSetOf<String>()
-                if (showLikedInPlaylists) activeDefaultIds.add("1")
-                if (defaultPlaylistsEnabled) {
-                    if (smartPlaylistRecentlyAdded) activeDefaultIds.add("2")
-                    if (smartPlaylistMostPlayed) activeDefaultIds.add("3")
-                    if (smartPlaylistOnRepeat) activeDefaultIds.add("4")
-                    if (smartPlaylistForgottenFavorites) activeDefaultIds.add("5")
-                    if (smartPlaylistRecentlyPlayed) activeDefaultIds.add("6")
-                }
-                val filteredDbPlaylists = dbPlaylists.filter { entity ->
-                    entity.id !in Playlist.DEFAULT_PLAYLIST_IDS || activeDefaultIds.contains(entity.id)
-                }
-                
-                val songMap = _songs.value.associateBy { it.id }
-                val playlists = filteredDbPlaylists.map { entity ->
-                    val songIds = playlistDao.getSongIdsForPlaylist(entity.id)
-                    val playlistSongs = songIds.map { songId ->
-                        songMap[songId] ?: run {
-                            val songEntity = repository.songDao.getSongById(songId)
-                            if (songEntity != null) {
-                                songEntity.toSong()
-                            } else {
-                                // Stub song to preserve unresolved entries temporarily (e.g. unmounted SD card)
-                                Song(
-                                    id = songId,
-                                    title = getApplication<Application>().getString(R.string.unresolved_song),
-                                    artist = getApplication<Application>().getString(R.string.unknown_artist_name),
-                                    album = getApplication<Application>().getString(R.string.unknown_album_name),
-                                    albumId = "",
-                                    duration = 0L,
-                                    uri = Uri.EMPTY,
-                                    artworkUri = null,
-                                    trackNumber = 0,
-                                    year = 0,
-                                    genre = null,
-                                    dateAdded = 0L,
-                                    dateModified = 0L,
-                                    albumArtist = null,
-                                    bitrate = null,
-                                    sampleRate = null,
-                                    channels = null,
-                                    codec = null,
-                                    discNumber = 1,
-                                    path = null
-                                )
-                            }
-                        }
-                    }
-                    Playlist(
-                        id = entity.id,
-                        name = entity.name,
-                        songs = playlistSongs,
-                        dateCreated = entity.dateCreated,
-                        dateModified = entity.dateModified,
-                        artworkUri = entity.artworkUri?.let { (it).toUri() }
-                    )
-                }
-                
-                var hasUnpersistedInMemoryPlaylists = false
-                withContext(Dispatchers.Main) {
-                    val currentInMemory = _playlists.value
-                    val finalPlaylists = playlists.map { dbPlaylist ->
-                        if (dbPlaylist.id in Playlist.DEFAULT_PLAYLIST_IDS) {
-                            dbPlaylist
-                        } else {
-                            val inMemoryMatch = currentInMemory.find { it.id == dbPlaylist.id }
-                            if (inMemoryMatch != null && (inMemoryMatch.dateModified > dbPlaylist.dateModified || inMemoryMatch.songs.size > dbPlaylist.songs.size)) {
-                                Log.i(TAG, "Preserving in-memory user playlist ${inMemoryMatch.name} (has ${inMemoryMatch.songs.size} songs vs DB ${dbPlaylist.songs.size})")
-                                hasUnpersistedInMemoryPlaylists = true
-                                inMemoryMatch
-                            } else {
-                                dbPlaylist
-                            }
-                        }
-                    } + currentInMemory.filter { p ->
-                        p.id !in Playlist.DEFAULT_PLAYLIST_IDS && playlists.none { it.id == p.id }
-                    }.also { unpersisted ->
-                        if (unpersisted.isNotEmpty()) {
-                            hasUnpersistedInMemoryPlaylists = true
-                            Log.i(TAG, "Preserving ${unpersisted.size} in-memory playlists not yet in Room")
-                        }
-                    }
-                    _playlists.update { finalPlaylists }
-                    isPlaylistsLoaded = true
-                    
-                    val favoriteSongsJson = appSettings.favoriteSongs.value
-                    if (favoriteSongsJson != null) {
-                        val type = object : TypeToken<Set<String>>() {}.type
-                        _favoriteSongs.value = GsonUtils.gson.fromJson(favoriteSongsJson, type)
-                    }
-                }
-
-                if (hasUnpersistedInMemoryPlaylists) {
-                    savePlaylists(immediate = true)
-                }
-                
-                refreshPlaylistSongsMetadata()
-                
+                playlistEdits.withLock { action() }
             } catch (e: Exception) {
-                Log.e(TAG, "Error loading saved playlists from Room", e)
-                withContext(Dispatchers.Main) {
-                    if (_playlists.value.isEmpty()) {
-                        val defaultPlaylistsEnabled = appSettings.defaultPlaylistsEnabled.value
-                        _playlists.update {
-                            if (defaultPlaylistsEnabled) {
-                                listOf(
-                                    Playlist("1", "Liked"),
-                                    Playlist("2", "Recently Added"),
-                                    Playlist("3", "Most Played")
-                                )
-                            } else {
-                                listOf(
-                                    Playlist("1", "Liked")
-                                )
-                            }
-                        }
-                    }
-                    // Do not set isPlaylistsLoaded = true on failure so Room DB is not wiped by subsequent saves
-                }
-            }
-        }
-    }
-    
-    /**
-     * Refreshes the metadata of songs in playlists by matching them with the current songs list.
-     * This fixes the issue where playlist songs have outdated metadata if they were added before
-     * the metadata was edited.
-     */
-    private fun refreshPlaylistSongsMetadata() {
-        try {
-            val currentSongs = _songs.value
-            if (currentSongs.isEmpty()) {
-                Log.d(TAG, "No songs loaded yet, skipping playlist metadata refresh")
-                return
-            }
-            
-            // Create a map of song ID to Song for fast lookup
-            val songMap = currentSongs.associateBy { it.id }
-            var updatedCount = 0
-            
-            // Update each playlist's songs with current metadata
-            _playlists.update { currentPlaylists ->
-                currentPlaylists.map { playlist ->
-                    val updatedSongs = playlist.songs.mapNotNull { playlistSong ->
-                        // Find the current version of the song by ID
-                        val currentSong = songMap[playlistSong.id]
-                        if (currentSong != null) {
-                            // Check if metadata has changed
-                            if (currentSong != playlistSong) {
-                                updatedCount++
-                            }
-                            currentSong
-                        } else {
-                            // Song no longer exists in library, keep the old version
-                            // (user might have deleted the file but want to keep it in playlist)
-                            playlistSong
-                        }
-                    }
-                    
-                    if (updatedSongs != playlist.songs) {
-                        playlist.copy(songs = updatedSongs)
-                    } else {
-                        playlist
-                    }
-                }
-            }
-            
-            if (updatedCount > 0) {
-                Log.d(TAG, "Refreshed metadata for $updatedCount songs across ${_playlists.value.size} playlists")
-                // Save the updated playlists to persist the metadata changes
-                savePlaylists()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error refreshing playlist songs metadata", e)
-        }
-    }
-
-    private val playlistRevision = java.util.concurrent.atomic.AtomicLong()
-    @Volatile private var savedPlaylistRevision = 0L
-    private val playlistSaveChannel = Channel<Unit>(Channel.CONFLATED)
-    private var playlistSaveWorkerJob: Job? = null
-    private val explicitlyDeletedPlaylistIds = java.util.Collections.synchronizedSet(mutableSetOf<String>())
-
-    private fun ensurePlaylistSaveWorker() {
-        if (playlistSaveWorkerJob?.isActive == true) return
-        playlistSaveWorkerJob = viewModelScope.launch(Dispatchers.IO) {
-            for (signal in playlistSaveChannel) {
-                savePlaylistsToRoom()
-            }
-        }
-    }
-
-    private fun savePlaylists(immediate: Boolean = false) {
-        playlistRevision.incrementAndGet()
-        ensurePlaylistSaveWorker()
-        if (immediate) {
-            playlistSaveChannel.trySend(Unit)
-        } else {
-            viewModelScope.launch(Dispatchers.IO) {
-                delay(200) // Debounce rapid consecutive mutations
-                playlistSaveChannel.trySend(Unit)
-            }
-        }
-    }
-
-    private suspend fun savePlaylistsToRoom() {
-        if (!isPlaylistsLoaded) {
-            Log.w(TAG, "Skipping savePlaylistsToRoom — playlists have not finished loading yet")
-            return
-        }
-        playlistLock.withLock {
-            val revision = playlistRevision.get()
-            val currentPlaylists = _playlists.value
-            if (currentPlaylists.isEmpty()) {
-                Log.w(TAG, "Skipping savePlaylistsToRoom — currentPlaylists list is empty")
-                return
-            }
-            try {
-                val roomDb = RhythmDatabase.getInstance(getApplication())
-                val playlistDao = repository.playlistDao
-                
-                roomDb.withTransaction {
-                    val dbPlaylists = playlistDao.getAllPlaylists()
-                    val currentPlaylistIds = currentPlaylists.map { it.id }.toSet()
-                    
-                    dbPlaylists.forEach { dbPlaylist ->
-                        if (!currentPlaylistIds.contains(dbPlaylist.id)) {
-                            if (dbPlaylist.id in Playlist.DEFAULT_PLAYLIST_IDS || explicitlyDeletedPlaylistIds.contains(dbPlaylist.id)) {
-                                playlistDao.deletePlaylistById(dbPlaylist.id)
-                                playlistDao.deleteSongsFromPlaylist(dbPlaylist.id)
-                                explicitlyDeletedPlaylistIds.remove(dbPlaylist.id)
-                                Log.d(TAG, "Deleted playlist ID ${dbPlaylist.id} from Room")
-                            } else {
-                                Log.w(TAG, "Safeguard prevented accidental deletion of user playlist ${dbPlaylist.name} (id=${dbPlaylist.id}) from Room")
-                            }
-                        }
-                    }
-                    
-                    currentPlaylists.forEach { playlist ->
-                        val entity = PlaylistEntity(
-                            id = playlist.id,
-                            name = playlist.name,
-                            dateCreated = playlist.dateCreated,
-                            dateModified = playlist.dateModified,
-                            artworkUri = playlist.artworkUri?.toString()
-                        )
-                        playlistDao.insertPlaylist(entity)
-                        
-                        if (playlist.id == "1") {
-                            playlistDao.updatePlaylistSongs("1", roomDb.savedStateDao().favorites().mapIndexed { i, id ->
-                                PlaylistSongEntity("1", id, i)
-                            })
-                            return@forEach
-                        }
-                        playlistDao.deleteSongsFromPlaylist(playlist.id)
-                        if (playlist.songs.isNotEmpty()) {
-                            val songEntities = playlist.songs.mapIndexed { index, song ->
-                                PlaylistSongEntity(
-                                    playlistId = playlist.id,
-                                    songId = song.id,
-                                    orderIndex = index
-                                )
-                            }
-                            songEntities.chunked(500).forEach { chunk ->
-                                playlistDao.insertPlaylistSongs(chunk)
-                            }
-                        }
-                    }
-                    repository.songDao.storeStreams(currentPlaylists.flatMap { it.songs })
-                }
-                savedPlaylistRevision = revision
-                Log.d(TAG, "Successfully saved ${currentPlaylists.size} playlists to Room")
-                if (!appSettings.playlistSyncUri.value.isNullOrBlank()) {
-                    chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.enqueue(getApplication())
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error saving playlists to Room", e)
+                Log.w(TAG, "Playlist edit declined", e)
+                loadSavedPlaylists()
+                android.widget.Toast.makeText(getApplication(), R.string.playlist_changed_retry,
+                    android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -4631,6 +4258,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Play a song - finds it in the queue or adds it
      */
     fun playSong(song: Song) {
+        if (queueStateHolder.active.value != null) {
+            val index = _currentQueue.value.songs.indexOfFirst { it.id == song.id }
+            if (index >= 0) playSongAtIndex(index)
+            else queueStateHolder.warnOnExit { playSong(song) }
+            return
+        }
         Log.d(TAG, "Playing song: ${song.title}")
 
         if (!canStartPlayback("playSong")) {
@@ -5091,10 +4724,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playPlaylist(playlist: Playlist) {
-        Log.d(TAG, "Playing playlist: ${playlist.name}")
-        if (playlist.songs.isNotEmpty()) {
-            playQueue(playlist.songs, enableShuffle = false, source = playlist.name)
+    fun playPlaylist(playlist: Playlist, shuffle: Boolean = false, start: Song? = null) {
+        viewModelScope.launch {
+            val current = committedPlaylists(playlist.id).singleOrNull() ?: return@launch
+            if (start == null) {
+                if (current.songs.isNotEmpty()) playQueue(current.songs, enableShuffle = shuffle, source = current.name)
+            } else current.songs.find { it.id == start.id }?.let {
+                playSongFromContext(it, current.songs, current.name)
+            }
         }
     }
 
@@ -5104,6 +4741,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
+        if (queueStateHolder.warnOnExit { playQueueWithUserRule(songs, startIndex, sourceLabel) }) return
         val hasExistingQueue = _currentQueue.value.songs.isNotEmpty() &&
             (mediaController?.mediaItemCount ?: 0) > 0
         val queueRule = appSettings.listQueueActionBehavior.value
@@ -5273,6 +4911,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playQueue(songs: List<Song>, enableShuffle: Boolean? = null, startIndex: Int = 0,
                   pinStartIndex: Boolean = false, source: String? = null, contextual: Boolean = false) {
+        if (songs.isEmpty()) return
+        if (queueStateHolder.warnOnExit {
+                playQueue(songs, enableShuffle, startIndex, pinStartIndex, source, contextual)
+            }) return
         Log.d(TAG, "Playing queue with ${songs.size} songs, shuffle: $enableShuffle, startIndex: $startIndex, pinStartIndex: $pinStartIndex")
 
         if (!canStartPlayback("playQueue")) {
@@ -5283,11 +4925,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         // Clear current lyrics to prevent showing stale lyrics from previous song
         _currentLyrics.value = null
         currentFetchingSongId = null
-        
-        if (songs.isEmpty()) {
-            Log.e(TAG, "Cannot play empty queue")
-            return
-        }
         
         // Validate startIndex
         val validStartIndex = startIndex.coerceIn(0, songs.size - 1)
@@ -5332,6 +4969,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // Switch to main thread to interact with MediaController
                 withContext(Dispatchers.Main) {
                     mediaController?.let { controller ->
+                        if (queueStateHolder.active.value != null) return@withContext
                         // Set shuffle mode BEFORE adding items if specified
                         if (enableShuffle != null) {
                             if (useExoPlayerShuffle) {
@@ -5825,6 +5463,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun clearCurrentSong() {
+        if (queueStateHolder.warnOnExit { clearCurrentSong() }) return
         Log.d(TAG, "Clearing current song (mini player dismissed)")
         // Clear in-memory state FIRST to prevent listener callbacks from re-saving stale data
         _currentSong.value = null
@@ -5940,16 +5579,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val currentFilteredSongs = filteredSongs.value
         val topSongs = currentFilteredSongs.sortedByDescending { it.dateAdded }.take(50)
 
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == "2") {
-                    playlist.copy(songs = topSongs, dateModified = System.currentTimeMillis())
-                } else {
-                    playlist
-                }
-            }
-        }
-        savePlaylists()
+        playlistStore.regenerate(recentlyAddedPlaylist, topSongs)
         Log.d(TAG, "Populated Recently Added playlist with ${topSongs.size} songs based on dateAdded.")
     }
 
@@ -5972,16 +5602,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val topSongs = mostPlayed.mapNotNull { songMap[it] }.take(50)
 
         // Add these songs to the playlist, replacing existing ones to keep it fresh
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == "3") {
-                    playlist.copy(songs = topSongs, dateModified = System.currentTimeMillis())
-                } else {
-                    playlist
-                }
-            }
-        }
-        savePlaylists()
+        playlistStore.regenerate(mostPlayedPlaylist, topSongs)
         Log.d(TAG, "Populated Most Played playlist with ${topSongs.size} songs.")
     }
 
@@ -6004,16 +5625,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val songMap = availableSongs.associateBy { it.id }
         val topSongs = onRepeatIds.mapNotNull { songMap[it] }.take(50)
 
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == "4") {
-                    playlist.copy(songs = topSongs, dateModified = System.currentTimeMillis())
-                } else {
-                    playlist
-                }
-            }
-        }
-        savePlaylists()
+        playlistStore.regenerate(onRepeatPlaylist, topSongs)
         Log.d(TAG, "Populated On Repeat playlist with ${topSongs.size} songs.")
     }
 
@@ -6036,16 +5648,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val songMap = availableSongs.associateBy { it.id }
         val topSongs = forgottenIds.mapNotNull { songMap[it] }.take(50)
 
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == "5") {
-                    playlist.copy(songs = topSongs, dateModified = System.currentTimeMillis())
-                } else {
-                    playlist
-                }
-            }
-        }
-        savePlaylists()
+        playlistStore.regenerate(forgottenPlaylist, topSongs)
         Log.d(TAG, "Populated Forgotten Favorites playlist with ${topSongs.size} songs.")
     }
 
@@ -6068,16 +5671,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val songMap = availableSongs.associateBy { it.id }
         val topSongs = recentIds.mapNotNull { songMap[it] }.take(50)
 
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == "6") {
-                    playlist.copy(songs = topSongs, dateModified = System.currentTimeMillis())
-                } else {
-                    playlist
-                }
-            }
-        }
-        savePlaylists()
+        playlistStore.regenerate(recentlyPlayedPlaylist, topSongs)
         Log.d(TAG, "Populated Recently Played playlist with ${topSongs.size} songs.")
     }
 
@@ -6088,297 +5682,76 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         onCreated: ((Playlist) -> Unit)? = null,
         showSnackbar: ((String) -> Unit)? = null
     ) {
-        viewModelScope.launch {
-            val newPlaylist = repository.createPlaylist(name)
-            var updatedPlaylist = newPlaylist
-            if (songs.isNotEmpty()) {
-                val filteredSongsSet: Set<String> = filteredSongs.value.map { song: Song -> song.id }.toSet()
-                val existingSongIds: Set<String> = newPlaylist.songs.map { song: Song -> song.id }.toSet()
-                val songsToAdd = songs.filter { song ->
-                    val isStreaming = song.uri.toString().startsWith("http://") || 
-                                      song.uri.toString().startsWith("https://") || 
-                                      song.uri.toString().startsWith("streaming://") ||
-                                      _songs.value.none { it.id == song.id }
-                    (isStreaming || filteredSongsSet.contains(song.id)) && !existingSongIds.contains(song.id)
-                }
-                if (songsToAdd.isNotEmpty()) {
-                    updatedPlaylist = newPlaylist.copy(
-                        songs = songsToAdd,
-                        dateModified = System.currentTimeMillis()
-                    )
-                }
-            }
-            _playlists.update { it + updatedPlaylist }
+        editPlaylist {
+            val playlist = repository.createPlaylist(name).copy(songs = eligible(songs))
+            playlistStore.create(playlist)
+            showSnackbar?.invoke("Created playlist '${playlist.name}' with ${playlist.songs.size} songs")
+            onCreated?.invoke(playlist)
+        }
+    }
 
-            withContext(Dispatchers.IO) {
-                try {
-                    val playlistDao = repository.playlistDao
-                    playlistDao.insertPlaylist(
-                        PlaylistEntity(
-                            id = updatedPlaylist.id,
-                            name = updatedPlaylist.name,
-                            dateCreated = updatedPlaylist.dateCreated,
-                            dateModified = updatedPlaylist.dateModified,
-                            artworkUri = updatedPlaylist.artworkUri?.toString()
-                        )
-                    )
-                    if (updatedPlaylist.songs.isNotEmpty()) {
-                        repository.songDao.storeStreams(updatedPlaylist.songs)
-                        val playlistSongEntities = updatedPlaylist.songs.mapIndexed { index, song ->
-                            PlaylistSongEntity(
-                                playlistId = updatedPlaylist.id,
-                                songId = song.id,
-                                orderIndex = index
-                            )
-                        }
-                        playlistSongEntities.chunked(500).forEach { chunk ->
-                            playlistDao.insertPlaylistSongs(chunk)
-                        }
-                    }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error writing new playlist to Room, queueing full save", e)
-                }
-            }
-
-            savePlaylists(immediate = true)
-            Log.d(TAG, "Created new playlist: ${updatedPlaylist.name} with ${updatedPlaylist.songs.size} songs")
-            if (showSnackbar != null) {
-                if (songs.isNotEmpty()) {
-                    showSnackbar("Created playlist '${updatedPlaylist.name}' with ${updatedPlaylist.songs.size} songs")
-                } else {
-                    showSnackbar("Created playlist '${updatedPlaylist.name}'")
-                }
-            }
-            onCreated?.invoke(updatedPlaylist)
+    private fun eligible(songs: List<Song>): List<Song> {
+        val allowed = filteredSongs.value.mapTo(hashSetOf()) { it.id }
+        return songs.distinctBy { it.id }.filter {
+            it.id in allowed || it.uri.scheme in setOf("http", "https", "streaming")
         }
     }
 
     fun addSongToPlaylist(song: Song, playlistId: String, showSnackbar: (String) -> Unit) {
-        // Check if song is filtered out (blacklisted or not whitelisted)
-        val filteredSongsSet: Set<String> = filteredSongs.value.map { song: Song -> song.id }.toSet()
-        val isStreaming = song.uri.toString().startsWith("http://") || 
-                          song.uri.toString().startsWith("https://") || 
-                          song.uri.toString().startsWith("streaming://") ||
-                          _songs.value.none { it.id == song.id }
-        if (!isStreaming && !filteredSongsSet.contains(song.id)) {
-            showSnackbar("Cannot add ${song.title} - song is filtered out")
-            return
-        }
-        
-        var success = false
-
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == playlistId) {
-                    // Check if song is already in the playlist
-                    if (playlist.songs.any { it.id == song.id }) {
-                        showSnackbar("${song.title} is already in playlist '${playlist.name}'")
-                        playlist
-                    } else {
-                        val updatedSongs = playlist.songs + song
-                        success = true
-                        showSnackbar("Added ${song.title} to ${playlist.name}")
-                        val updated = playlist.copy(
-                            songs = updatedSongs,
-                            dateModified = System.currentTimeMillis()
-                        )
-                        updated
-                    }
-                } else {
-                    playlist
-                }
-            }
-        }
-
-        if (success) {
-            if (playlistId == "1") {
-                changeFavorites(listOf(song)) { it.add(song.id) }
-            } else savePlaylists(immediate = true)
-            Log.d(TAG, "Added song to playlist: ${song.title}")
+        addSongsToPlaylist(listOf(song), playlistId) { added, name ->
+            showSnackbar(if (added == 1) "Added ${song.title} to $name" else "No songs added to $name")
         }
     }
 
-    /**
-     * Add multiple songs to a playlist at once
-     * Returns a result with success count and playlist name
-     */
-    fun addSongsToPlaylist(songs: List<Song>, playlistId: String): Pair<Int, String> {
-        val filteredSongsSet: Set<String> = filteredSongs.value.map { song: Song -> song.id }.toSet()
-        var successCount = 0
-        var playlistName = ""
-        var addedSongsList = listOf<Song>()
-        
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == playlistId) {
-                    playlistName = playlist.name
-                    val existingSongIds = playlist.songs.map { it.id }.toSet()
-                    
-                    // Filter songs that are not filtered out and not already in playlist
-                    val songsToAdd = songs.filter { song ->
-                        val isStreaming = song.uri.toString().startsWith("http://") || 
-                                          song.uri.toString().startsWith("https://") || 
-                                          song.uri.toString().startsWith("streaming://") ||
-                                          _songs.value.none { it.id == song.id }
-                        (isStreaming || filteredSongsSet.contains(song.id)) && !existingSongIds.contains(song.id)
-                    }
-                    
-                    successCount = songsToAdd.size
-                    addedSongsList = songsToAdd
-                    
-                    if (songsToAdd.isNotEmpty()) {
-                        val updatedSongs = playlist.songs + songsToAdd
-                        val updated = playlist.copy(
-                            songs = updatedSongs,
-                            dateModified = System.currentTimeMillis()
-                        )
-                        updated
-                    } else {
-                        playlist
-                    }
-                } else {
-                    playlist
-                }
-            }
+    fun addSongsToPlaylist(songs: List<Song>, playlistId: String, result: (Int, String) -> Unit) {
+        val playlist = playlists.value.find { it.id == playlistId } ?: return
+        editPlaylist {
+            val count = playlistStore.add(playlistId, eligible(songs))
+            if (playlistId == "1") refreshFavoriteSongs()
+            result(count, playlist.name)
         }
-        
-        if (successCount > 0) {
-            if (playlistId == "1") {
-                changeFavorites(addedSongsList) { ids -> ids.addAll(addedSongsList.map { it.id }) }
-            } else savePlaylists(immediate = true)
-            Log.d(TAG, "Added $successCount songs to playlist: $playlistName")
-        }
-        
-        return Pair(successCount, playlistName)
     }
 
     fun removeSongFromPlaylist(song: Song, playlistId: String, showSnackbar: (String) -> Unit) {
-        var success = false
-
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == playlistId) {
-                    val updatedSongs = playlist.songs.filter { it.id != song.id }
-                    if (updatedSongs.size < playlist.songs.size) {
-                        success = true
-                        showSnackbar("Removed ${song.title} from ${playlist.name}")
-                        val updated = playlist.copy(
-                            songs = updatedSongs,
-                            dateModified = System.currentTimeMillis()
-                        )
-                        updated
-                    } else {
-                        playlist // Song not found in playlist, no change
-                    }
-                } else {
-                    playlist
-                }
+        editPlaylist {
+            if (playlistStore.remove(playlistId, setOf(song.id)) > 0) {
+                if (playlistId == "1") refreshFavoriteSongs()
+                showSnackbar("Removed ${song.title} from playlist")
             }
-        }
-
-        if (success) {
-            if (playlistId == "1") {
-                changeFavorites(emptyList()) { it.remove(song.id) }
-            } else savePlaylists(immediate = true)
-            Log.d(TAG, "Removed song from playlist: ${song.title}")
-        } else {
-            Log.d(TAG, "Song '${song.title}' not found in playlist '$playlistId' for removal.")
         }
     }
 
-    /**
-     * Reorder songs in a playlist by moving a song from one position to another
-     */
-    private fun reorderFavorites(songs: List<Song>) {
-        changeFavorites(songs) { ids ->
-            val order = songs.map { it.id }.filter { it in ids } + ids
-            ids.clear()
-            ids.addAll(order)
+    internal suspend fun reviewMissing(before: Playlist) = deletions.review(before)
+
+    internal fun removeReviewedLinks(before: Playlist, selected: Set<DeviceDeletion.Review>) {
+        editPlaylist {
+            withContext(Dispatchers.IO) { deletions.confirmMissing(before, selected) }
+            refreshFavoriteSongs()
         }
     }
 
-    fun reorderPlaylistSongs(playlistId: String, fromIndex: Int, toIndex: Int) {
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == playlistId && fromIndex != toIndex) {
-                    val mutableSongs = playlist.songs.toMutableList()
-                    if (fromIndex in mutableSongs.indices && toIndex in mutableSongs.indices) {
-                        val song = mutableSongs.removeAt(fromIndex)
-                        mutableSongs.add(toIndex, song)
-                        playlist.copy(
-                            songs = mutableSongs,
-                            dateModified = System.currentTimeMillis()
-                        )
-                    } else {
-                        playlist
-                    }
-                } else {
-                    playlist
-                }
-            }
-        }
-        savePlaylists(immediate = true)
-        if (playlistId == "1") _playlists.value.find { it.id == "1" }?.let { reorderFavorites(it.songs) }
-        Log.d(TAG, "Reordered song in playlist from $fromIndex to $toIndex")
+    fun reorderPlaylistSongs(before: Playlist, fromIndex: Int, toIndex: Int) {
+        val next = before.songs.toMutableList()
+        if (fromIndex !in next.indices || toIndex !in next.indices) return
+        next.add(toIndex, next.removeAt(fromIndex))
+        updatePlaylistSongs(before, next)
     }
 
-    /**
-     * Update the entire song list for a playlist (for sorting or batch reordering)
-     */
-    fun updatePlaylistSongs(playlistId: String, newSongList: List<Song>) {
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == playlistId) {
-                    playlist.copy(
-                        songs = newSongList,
-                        dateModified = System.currentTimeMillis()
-                    )
-                } else {
-                    playlist
-                }
-            }
+    fun updatePlaylistSongs(before: Playlist, newSongList: List<Song>) {
+        editPlaylist {
+            playlistStore.reorder(before, newSongList.map { it.id })
+            if (before.id == "1") refreshFavoriteSongs()
         }
-        savePlaylists(immediate = true)
-        if (playlistId == "1") reorderFavorites(newSongList)
-        Log.d(TAG, "Updated song list for playlist: $playlistId")
     }
 
     fun deletePlaylist(playlistId: String) {
-        // Prevent deleting default playlists
-        if (playlistId in Playlist.DEFAULT_PLAYLIST_IDS) {
-            Log.d(TAG, "Cannot delete default playlist: $playlistId")
-            return
-        }
-        
-        explicitlyDeletedPlaylistIds.add(playlistId)
-        _playlists.update { it.filter { playlist -> playlist.id != playlistId } }
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                repository.playlistDao.deletePlaylistById(playlistId)
-                repository.playlistDao.deleteSongsFromPlaylist(playlistId)
-            } catch (e: Exception) {
-                Log.e(TAG, "Error directly deleting playlist $playlistId from Room", e)
-            }
-        }
-        savePlaylists(immediate = true)
-        Log.d(TAG, "Deleted playlist: $playlistId")
+        val before = playlists.value.find { it.id == playlistId && !it.isDefault } ?: return
+        editPlaylist { playlistStore.update(before, name = null) }
     }
 
     fun renamePlaylist(playlistId: String, newName: String) {
-        _playlists.update { currentPlaylists ->
-            currentPlaylists.map { playlist ->
-                if (playlist.id == playlistId) {
-                    playlist.copy(
-                        name = newName,
-                        dateModified = System.currentTimeMillis()
-                    )
-                } else {
-                    playlist
-                }
-            }
-        }
-        Log.d(TAG, "Renamed playlist to: $newName")
-        savePlaylists(immediate = true)
+        val before = playlists.value.find { it.id == playlistId } ?: return
+        editPlaylist { playlistStore.update(before, name = newName) }
     }
 
     fun setSelectedSongForPlaylist(song: Song) {
@@ -6430,7 +5803,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
 
             try {
-                val playlist = _playlists.value.find { it.id == playlistId }
+                val playlist = committedPlaylists(playlistId).singleOrNull()?.takeIf { it.unavailableCount == 0 }
                 if (playlist == null) {
                     onResult(Result.failure(IllegalArgumentException("Playlist not found")))
                     showOperationResultNotification(
@@ -6528,13 +5901,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 Log.d(TAG, "Starting export all playlists operation")
                 
-                val playlistsToExport = if (includeDefaultPlaylists) {
-                    _playlists.value
-                } else {
-                    // Exclude default playlists (Favorites, Recently Added, Most Played)
-                    _playlists.value.filter { it.id !in listOf("1", "2", "3") }
-                }
-                
+                val visible = playlists.value.map { it.id }.toSet()
+                val playlistsToExport = committedPlaylists().filter { it.id in visible && (includeDefaultPlaylists || !it.isDefault) }
+                check(playlistsToExport.all { it.unavailableCount == 0 })
+
                 if (playlistsToExport.isEmpty()) {
                     Log.w(TAG, "No playlists to export")
                     onResult(Result.failure(IllegalStateException("No playlists available to export")))
@@ -6681,22 +6051,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 
                 result.fold(
-                    onSuccess = { importedPlaylist ->
-                        Log.d(TAG, "Successfully imported playlist from utility: ${importedPlaylist.name}")
-                        
-                        // Check if playlist with same name already exists
-                        val existingPlaylist = _playlists.value.find { it.name == importedPlaylist.name }
-                        val finalPlaylist = if (existingPlaylist != null) {
-                            // Add suffix to avoid name conflict
-                            importedPlaylist.copy(name = "${importedPlaylist.name} (Imported)")
-                        } else {
-                            importedPlaylist
-                        }
-                        
-                        // Add the imported playlist to our list
-                        _playlists.update { it + finalPlaylist }
-                        savePlaylists(immediate = true)
-                        
+                    onSuccess = { finalPlaylist ->
                         val matchedCount = finalPlaylist.songs.size
                         Log.d(TAG, "Successfully imported playlist: ${finalPlaylist.name} with $matchedCount songs")
                         val message = "Successfully imported playlist '${finalPlaylist.name}' with $matchedCount songs. App restart recommended for best experience."
@@ -6753,8 +6108,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
 
-                            _playlists.update { it + dedupedPlaylists }
-                            savePlaylists(immediate = true)
+                            libraryDb.withTransaction { dedupedPlaylists.forEach { playlistStore.create(it, legacy = true) } }
 
                             val playlistCount = dedupedPlaylists.size
                             val totalSongs = dedupedPlaylists.sumOf { it.songs.size }
@@ -7421,6 +6775,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add a song to the queue
      */
     fun addSongToQueue(song: Song) {
+        if (queueStateHolder.warnOnExit { addSongToQueue(song) }) return
         Log.d(TAG, "Adding song to queue: ${song.title}")
         
         // Clear any previous error
@@ -7486,6 +6841,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add a song to play next (right after the current song in the queue)
      */
     fun playNext(song: Song) {
+        if (queueStateHolder.warnOnExit { playNext(song) }) return
         Log.d(TAG, "Adding song to play next: ${song.title}")
         
         // Clear any previous error
@@ -7710,6 +7066,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Add multiple songs to the queue
      */
     fun addSongsToQueue(songs: List<Song>) {
+        if (songs.isEmpty() || queueStateHolder.warnOnExit { addSongsToQueue(songs) }) return
         viewModelScope.launch {
             Log.d(TAG, "Adding ${songs.size} songs to queue")
             
@@ -7898,6 +7255,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Plays an external audio file that was opened from outside the app
      */
     fun playExternalAudioFile(song: Song, startPositionMs: Long = 0L) {
+        if (queueStateHolder.warnOnExit { playExternalAudioFile(song, startPositionMs) }) return
         Log.d(TAG, "Playing external audio file: ${song.title}, URI: ${song.uri}, startPos=$startPositionMs")
         
         val mediaItem = song.queueItem(ephemeral = song.id.startsWith("external_"))
@@ -8313,7 +7671,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 _currentQueue.value = Queue(mediaItemSongs, currentMediaIndex)
                 val source = controller.currentMediaItem?.mediaMetadata?.extras?.getString(SOURCE)
                 queueStateHolder.setQueueSourceName(source)
-                if (!queueStateHolder.hasOriginalQueue() && mediaItems.any {
+                if ((queueStateHolder.active.value != null || !queueStateHolder.hasOriginalQueue()) && mediaItems.any {
                         (it.mediaMetadata.extras?.getInt(ORIGINAL_INDEX, -1) ?: -1) >= 0
                     }) {
                     val original = mediaItems.indices.sortedBy {
@@ -8365,6 +7723,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (!shouldExtend) return false
 
+        if (!queueStateHolder.allowLibraryRefill()) {
+            // Cycle the existing windows without growing a duplicate timeline.
+            if (!playIfEnded || !canStartPlayback("infiniteShuffle.ended")) return false
+            val first = controller.currentTimeline.getFirstWindowIndex(controller.shuffleModeEnabled)
+            if (first == C.INDEX_UNSET) return false
+            controller.seekToDefaultPosition(first)
+            controller.prepare()
+            controller.play()
+            return true
+        }
         val currentSongId = controller.currentMediaItem?.mediaId ?: _currentSong.value?.id
         val nextSongs = chromahub.rhythm.app.core.domain.playback.InfiniteShufflePolicy.selectNextBatch(
             librarySongs = _songs.value,
@@ -8514,15 +7882,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playPlaylistShuffled(playlist: Playlist) {
-        Log.d(TAG, "Playing shuffled playlist: ${playlist.name}")
-        if (playlist.songs.isNotEmpty()) {
-            playQueue(playlist.songs, enableShuffle = true, source = playlist.name)
-        } else {
-            Log.e(TAG, "No songs found in playlist: ${playlist.name}")
-        }
-    }
-    
+    fun playPlaylistShuffled(playlist: Playlist) = playPlaylist(playlist, shuffle = true)
+
     /**
      * Exposes the MusicRepository instance for cache cleanup operations
      * @return The MusicRepository instance
@@ -9315,9 +8676,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
 
         Log.d(TAG, "ViewModel clearing, cleaning up resources")
-        
-        // Ensure pending playlist changes and favorites are flushed to Room before scope cancellation
-        ensurePlaylistsSaved()
         
         // Unregister broadcast receiver
         try {

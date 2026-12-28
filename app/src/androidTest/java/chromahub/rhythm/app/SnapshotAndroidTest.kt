@@ -952,7 +952,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(17, sql.version)
+                        assertEquals(18, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -1342,7 +1342,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(17, before.version)
+            assertEquals(18, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

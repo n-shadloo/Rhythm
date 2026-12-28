@@ -2,6 +2,7 @@ package chromahub.rhythm.app.core.domain.scan
 
 import chromahub.rhythm.app.infrastructure.provider.RhythmAlbumArtProvider
 import androidx.room.withTransaction
+import chromahub.rhythm.app.features.local.data.database.Missing
 import chromahub.rhythm.app.features.local.data.database.CreditRevision
 import chromahub.rhythm.app.features.local.data.database.Credits
 import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
@@ -157,6 +158,23 @@ internal suspend fun RhythmDatabase.publishInventory(
     val observations = report.observations.map {
         if (it.locator in excluded) it.copy(eligible = false) else it
     }
+    if (!setup) {
+        val state = playlistState()
+        val before = state.missing().associate { it.songId to it.checks }
+        val absent = state.unavailable().toSet()
+        val deleted = state.deleted().toSet()
+        for (id in absent.intersect(deleted)) removeReferences(id, UUID.randomUUID().toString())
+        val possibleMoves = candidates.mapTo(hashSetOf()) { it.asset.sha256 }
+        val review = absent.filter { id ->
+            val prior = latest[id]?.asset
+            id !in deleted && id !in conflicts && workDao().owner(id) == null &&
+                (prior == null || (prior.locator !in excluded && prior.sha256 !in possibleMoves &&
+                    report.volumes.any { it.volume == prior.volume && it.epoch == prior.epoch }))
+        }
+        state.clearMissing()
+        state.track(review.map { Missing(it,
+            minOf(2, (before[it] ?: 0) + 1)) })
+    }
     val rows = observations.groupBy { it.volume }
     dao.publish(report.volumes.map {
         val volume = rows[it.volume].orEmpty()
@@ -220,16 +238,18 @@ internal suspend fun RhythmDatabase.undoCredits(settings: AppSettings, id: Strin
 
 /** Only a confirmed device deletion can retire the binding and its live memberships. */
 internal suspend fun RhythmDatabase.retireDeletedAsset(
-    settings: AppSettings, id: String, locator: String, version: Long
+    settings: AppSettings, id: String, locator: String, version: Long, operation: String = UUID.randomUUID().toString()
 ): Boolean = withTransaction {
     val dao = recordingDao()
     if (workDao().owner(id) != null) return@withTransaction false
-    val record = dao.active(listOf(id)).singleOrNull() ?: return@withTransaction false
-    if (record.song.uri != locator || dao.binding(id)?.version != version) return@withTransaction false
+    // A provider notification can publish a complete scan before the consent callback.
+    val record = dao.recording(id) ?: return@withTransaction false
+    if (record.status !in setOf("active", "missing") || record.song.uri != locator ||
+        dao.lastBinding(id)?.version != version) return@withTransaction false
     dao.close(id, System.currentTimeMillis())
     dao.update(listOf(record.copy(status = "deleted", revision = record.revision + 1)))
     songDao().deleteByIds(listOf(id))
-    playlistDao().deleteSongFromAllPlaylists(id)
+    removeReferences(id, operation)
     indexArtists(this, settings, songDao().getAllSongs())
     true
 }

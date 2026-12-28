@@ -51,6 +51,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Checkbox
+import chromahub.rhythm.app.core.domain.scan.DeviceDeletion
 import androidx.compose.material3.DropdownMenu
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmSortMenuContent
 import chromahub.rhythm.app.shared.presentation.components.common.RhythmSortMenuElevation
@@ -361,18 +362,12 @@ fun PlaylistDetailScreen(
     }
 
     val keyTracker = remember(playlist.id) { QueueEntryKeyTracker<Song> { it.id } }
-    var localPlaylistEntries by remember(playlist.id) {
+    var localPlaylistEntries by remember(playlist) {
         mutableStateOf(keyTracker.sync(playlist.songs))
     }
-    var reorderHandleInUse by remember(playlist.id) { mutableStateOf(false) }
-    var lastMovedFrom by remember(playlist.id) { mutableStateOf<Int?>(null) }
-    var lastMovedTo by remember(playlist.id) { mutableStateOf<Int?>(null) }
-
-    LaunchedEffect(playlist.id, playlist.songs) {
-        if (!reorderHandleInUse) {
-            localPlaylistEntries = keyTracker.sync(playlist.songs)
-        }
-    }
+    var reorderHandleInUse by remember(playlist) { mutableStateOf(false) }
+    var lastMovedFrom by remember(playlist) { mutableStateOf<Int?>(null) }
+    var lastMovedTo by remember(playlist) { mutableStateOf<Int?>(null) }
 
     BackHandler(enabled = isReorderMode) {
         isReorderMode = false
@@ -718,15 +713,16 @@ fun PlaylistDetailScreen(
                 } else {
                     operationInProgress = "Adding"
                     showOperationProgress = true
-                    val (successCount, playlistName) = musicViewModel.addSongsToPlaylist(songs, playlist.id)
-                    showOperationProgress = false
-                    val message = when {
-                        successCount == 0 -> "No songs added - they may already be in the playlist"
-                        successCount == songs.size -> "Added $successCount songs to $playlistName"
-                        else -> "Added $successCount of ${songs.size} songs to $playlistName"
+                    musicViewModel.addSongsToPlaylist(songs, playlist.id) { successCount, playlistName ->
+                        showOperationProgress = false
+                        val message = when {
+                            successCount == 0 -> "No songs added - they may already be in the playlist"
+                            successCount == songs.size -> "Added $successCount songs to $playlistName"
+                            else -> "Added $successCount of ${songs.size} songs to $playlistName"
+                        }
+                        operationResult = Pair(message, false)
+                        showSongPicker = false
                     }
-                    operationResult = Pair(message, false)
-                    showSongPicker = false
                 }
             },
             sheetState = sheetState
@@ -1167,6 +1163,51 @@ fun PlaylistDetailScreen(
                     )
                 }
                 
+                if (playlist.unavailableCount > 0) {
+                    var review by remember(playlist) { mutableStateOf(false) }
+                    TextButton(onClick = { review = true }, enabled = playlist.reviewIds.isNotEmpty()) {
+                        Text(pluralStringResource(R.plurals.playlist_unavailable, playlist.unavailableCount,
+                            playlist.unavailableCount))
+                    }
+                    if (review) {
+                        var choices by remember { mutableStateOf(emptyList<DeviceDeletion.Review>()) }
+                        var selected by remember { mutableStateOf(emptySet<DeviceDeletion.Review>()) }
+                        LaunchedEffect(playlist) {
+                            choices = runCatching { musicViewModel.reviewMissing(playlist) }.getOrElse {
+                                review = false
+                                emptyList()
+                            }
+                        }
+                        AlertDialog(
+                            onDismissRequest = { review = false },
+                            text = {
+                                Column(Modifier.verticalScroll(rememberScrollState())) {
+                                    Text(stringResource(R.string.playlist_review_missing))
+                                    choices.forEach { item ->
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Checkbox(item in selected, onCheckedChange = {
+                                                selected = if (it) selected + item else selected - item
+                                            })
+                                            Text(if (item.version == null) stringResource(
+                                                R.string.playlist_unknown_link, item.label,
+                                                stringResource(R.string.unresolved_song)) else item.label)
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(enabled = selected.isNotEmpty(), onClick = {
+                                    review = false
+                                    musicViewModel.removeReviewedLinks(playlist, selected)
+                                }) { Text(stringResource(R.string.content_desc_remove)) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { review = false }) { Text(stringResource(R.string.ui_cancel)) }
+                            }
+                        )
+                    }
+                }
+
                 // Button Group for Play All and Shuffle - Sticky (hidden when empty). Only the
                 // landscape split view has its own buttons, so a portrait tablet or an unfolded
                 // foldable (width >= 600dp, portrait) keeps this row; it used to get no buttons at all.

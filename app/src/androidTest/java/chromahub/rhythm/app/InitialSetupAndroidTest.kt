@@ -17,6 +17,8 @@ import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
 import chromahub.rhythm.app.infrastructure.service.player.PreloadController
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.infrastructure.service.player.QueueFilters
+import chromahub.rhythm.app.infrastructure.service.player.TemporaryQueue
 import chromahub.rhythm.app.infrastructure.service.player.ListeningItem
 import chromahub.rhythm.app.infrastructure.service.player.ListeningMeter
 import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
@@ -471,11 +473,126 @@ class InitialSetupAndroidTest {
         if (count == 0) assertTrue(report.observations.none { it.volume == volume })
     }
 
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun temporaryQueueRegeneratesWithoutRestartingOrAdmittingOutsiders() = withAudio { db, _, row ->
+        withClip("next") { other ->
+            val settings = AppSettings(context, setup = true)
+            settings.setQueuePersistenceEnabled(true)
+            val songs = MediaScanEngine(context, db, settings).performScan()
+            val a = songs.single { it.uri.lastPathSegment == row }
+            val b = songs.single { it.uri.lastPathSegment == other }
+            val library = SavedLibrary(context, settings, db)
+            val filters = QueueFilters(favorites = true)
+            library.favorites { it.add(a.id) }
+            val ids = listOf(a.id, b.id)
+            val playlists = db.playlistDao().getAllPlaylists()
+            withContext(Dispatchers.Main) {
+                suspend fun runPlayer(reopen: Boolean) {
+                    val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+                    val player = ExoPlayer.Builder(app).setMediaSourceFactory(
+                        RhythmMediaDataSourceFactory.createMediaSourceFactory(app, CurrentAsset(context, db))).build()
+                    val recorder = ListeningRecorder(db, scope, "test", java.time.ZoneId.of("UTC")) { error("writer") }
+                    recorder.attach(player)
+                    val service = ServiceQueue(context, scope, { player }, db, settings, recorder) {}
+                    val session = MediaSession.Builder(app, player).setId("temporary-test").build()
+                    val future = androidx.media3.session.MediaController.Builder(app, session.token).buildAsync()
+                    val controller = withContext(Dispatchers.IO) { future.get(10, java.util.concurrent.TimeUnit.SECONDS) }
+                    fun current() = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+                    suspend fun await(condition: suspend () -> Boolean) {
+                        withTimeout(8000) { while (!condition()) delay(15) }
+                    }
+                    try {
+                        service.observe()
+                        if (reopen) {
+                            assertTrue(service.restore().getBoolean("restored"))
+                            assertEquals(filters, TemporaryQueue.active.value)
+                            assertEquals(ids, current())
+                            assertEquals(320L, player.currentPosition)
+                            assertEquals(Player.REPEAT_MODE_ALL, player.repeatMode)
+                            assertTrue(player.shuffleModeEnabled)
+                            assertFalse(player.playWhenReady)
+                            await { controller.mediaItemCount == 2 }
+                            controller.seekToNextMediaItem()
+                            await { player.currentMediaItem?.mediaId == b.id }
+                            controller.repeatMode = Player.REPEAT_MODE_ONE
+                            await { player.repeatMode == Player.REPEAT_MODE_ONE }
+                            library.favorites { it.remove(b.id) }
+                            await { current() == listOf(a.id) }
+                            assertFalse(player.playWhenReady)
+                            assertEquals(0L, player.currentPosition)
+                            library.favorites { it.clear() }
+                            await { current().isEmpty() && library.load().payload == null }
+                            assertFalse(player.playWhenReady)
+                            assertNull(TemporaryQueue.active.value)
+                            return
+                        }
+                        assertFalse(service.generate(TemporaryQueue.Request(QueueFilters(), ids, false)))
+                        assertTrue(service.generate(TemporaryQueue.Request(filters, ids, false)))
+                        assertEquals(listOf(a.id), current())
+                        await { player.isPlaying }
+                        val slot = player.currentMediaItem?.occurrence
+                        val token = checkNotNull(recorder.token)
+                        assertTrue(service.generate(TemporaryQueue.Request(filters, ids, null)))
+                        await { player.isPlaying }
+                        assertEquals(token, recorder.token)
+                        player.pause()
+                        player.seekTo(320)
+                        check(recorder.cutoff())
+                        val heard = db.listeningDao().latest()
+                        library.favorites { it.add(b.id) }
+                        delay(250)
+                        assertEquals(listOf(a.id), current())
+                        assertFalse(service.generate(TemporaryQueue.Request(QueueFilters(genres = setOf("none")), ids, null)))
+                        assertEquals(320L, player.currentPosition)
+                        assertTrue(service.generate(TemporaryQueue.Request(filters, ids, null)))
+                        await { player.playbackState == Player.STATE_READY }
+                        assertEquals(ids, current())
+                        assertEquals(slot, player.currentMediaItem?.occurrence)
+                        assertEquals(320L, player.currentPosition)
+                        assertFalse(player.playWhenReady)
+                        assertTrue(service.manualShuffle(slot, true, true))
+                        assertEquals(ids.toSet(), current().toSet())
+                        assertTrue(service.manualShuffle(slot, false, true))
+                        assertEquals(ids, current())
+                        assertEquals(slot, player.currentMediaItem?.occurrence)
+                        player.shuffleModeEnabled = true
+                        player.repeatMode = Player.REPEAT_MODE_ALL
+                        check(recorder.cutoff())
+                        assertEquals(heard?.durationMs, db.listeningDao().latest()?.durationMs)
+                        assertEquals(token, recorder.token)
+                        assertNull(db.listeningDao().latest()?.qualifiedMs)
+                        service.capture()
+                        await {
+                            val saved = library.load().payload?.let(SavedQueue::decode)
+                            saved?.filters == filters && saved.position == 320L && saved.traversal.size == 2
+                        }
+                        assertFalse(service.restore().getBoolean("restored"))
+                    } finally {
+                        recorder.release()
+                        ListeningRecorder.withCutoff(db) {}
+                        scope.cancel()
+                        controller.release()
+                        session.release()
+                        player.release()
+                        TemporaryQueue.active.value = null
+                    }
+                }
+                runPlayer(false)
+                runPlayer(true)
+            }
+            assertEquals(playlists, db.playlistDao().getAllPlaylists())
+        }
+    }
+
     private fun withAudio(block: suspend (RhythmDatabase, RestoreSession, String) -> Unit) = fixture { db, session ->
+        withClip("setup") { block(db, session, it) }
+    }
+
+    private suspend fun withClip(name: String, block: suspend (String) -> Unit) {
         check(android.os.Build.MODEL.contains("SDK"))
         val resolver = context.contentResolver
         val uri = checkNotNull(resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("_display_name", "setup-${temp.root.name}.wav")
+            put("_display_name", "$name-${temp.root.name}.wav")
             put("mime_type", "audio/wav")
             put("is_pending", 1)
         }))
@@ -486,7 +603,7 @@ class InitialSetupAndroidTest {
                 .put("data".toByteArray()).putInt(16000)
             checkNotNull(resolver.openOutputStream(uri)).use { it.write(data.array()) }
             check(resolver.update(uri, ContentValues().apply { put("is_pending", 0) }, null, null) == 1)
-            block(db, session, checkNotNull(uri.lastPathSegment))
+            block(checkNotNull(uri.lastPathSegment))
         } finally {
             resolver.delete(uri, null, null)
         }

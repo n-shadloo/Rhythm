@@ -8,12 +8,10 @@ package chromahub.rhythm.app.features.local.data.database.dao
 import androidx.room.Dao
 import androidx.room.Upsert
 import androidx.room.Insert
-import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
 import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
 import chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity
-import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 
 @Dao
 interface PlaylistDao {
@@ -26,51 +24,24 @@ interface PlaylistDao {
     @Upsert
     suspend fun insertPlaylist(playlist: PlaylistEntity)
 
-    @Query("UPDATE playlists SET artworkUri = :artworkUri WHERE id = :playlistId")
-    suspend fun updateArtworkForPlaylist(playlistId: String, artworkUri: String?)
-
-    @Upsert
-    suspend fun insertPlaylists(playlists: List<PlaylistEntity>)
-
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylistById(playlistId: String)
 
-    @Query("DELETE FROM playlists")
-    suspend fun deleteAllPlaylists()
-
-    @Query("DELETE FROM playlist_songs")
-    suspend fun deleteAllPlaylistSongs()
-
     // Playlist songs relationships
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertPlaylistSong(playlistSong: PlaylistSongEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertPlaylistSongs(playlistSongs: List<PlaylistSongEntity>)
-
-    @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId AND songId = :songId")
-    suspend fun deletePlaylistSong(playlistId: String, songId: String)
 
     @Query("DELETE FROM playlist_songs WHERE playlistId = :playlistId")
     suspend fun deleteSongsFromPlaylist(playlistId: String)
 
-    @Query("DELETE FROM playlist_songs WHERE songId = :songId")
-    suspend fun deleteSongFromAllPlaylists(songId: String)
-
-    // Retrieve all song entities associated with a playlist, ordered by orderIndex
-    @Query("""
-        SELECT s.* FROM songs s 
-        INNER JOIN playlist_songs ps ON s.id = ps.songId 
-        WHERE ps.playlistId = :playlistId 
-        ORDER BY ps.orderIndex ASC
-    """)
-    suspend fun getSongsForPlaylist(playlistId: String): List<SongEntity>
+    @Query("SELECT * FROM playlist_songs WHERE songId=:songId ORDER BY playlistId")
+    suspend fun linksTo(songId: String): List<PlaylistSongEntity>
 
     @Query("SELECT * FROM playlist_songs WHERE playlistId=:id ORDER BY orderIndex,songId")
     suspend fun members(id: String): List<PlaylistSongEntity>
 
     // Get all song IDs inside a playlist
-    @Query("SELECT songId FROM playlist_songs WHERE playlistId = :playlistId ORDER BY orderIndex ASC")
+    @Query("SELECT songId FROM playlist_songs WHERE playlistId = :playlistId ORDER BY orderIndex,songId")
     suspend fun getSongIdsForPlaylist(playlistId: String): List<String>
 
     @Transaction

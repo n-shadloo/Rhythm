@@ -1,5 +1,10 @@
 package chromahub.rhythm.app
 
+import chromahub.rhythm.app.features.local.data.repository.PlaylistDocument
+import chromahub.rhythm.app.features.local.data.repository.PlaylistSync
+import chromahub.rhythm.app.features.local.data.repository.PlaylistStore
+import chromahub.rhythm.app.shared.data.model.Playlist
+import chromahub.rhythm.app.core.domain.scan.DeviceDeletion
 import android.content.ContextWrapper
 import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
 import chromahub.rhythm.app.core.domain.scan.RecordingJournal
@@ -16,6 +21,9 @@ import chromahub.rhythm.app.infrastructure.service.player.queueItem
 import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
 import chromahub.rhythm.app.infrastructure.service.player.occurrence
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
+import chromahub.rhythm.app.infrastructure.service.player.QueueFilters
+import chromahub.rhythm.app.infrastructure.service.player.queueCatalog
+import chromahub.rhythm.app.infrastructure.service.player.Release
 import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
 import chromahub.rhythm.app.util.StoragePathUtils
@@ -36,6 +44,7 @@ import chromahub.rhythm.app.core.domain.scan.retireDeletedAsset
 import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.toEntity
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -76,6 +85,9 @@ class RecordingScanAndroidTest {
         var stamps = listOf(VolumeStamp("external_primary", "epoch", 3L))
         var fault = ""
         var onRead: suspend () -> Unit = {}
+        override suspend fun lost(asset: AssetEvidence) = fault.isEmpty() &&
+            volumes().any { it.volume == asset.volume && it.epoch == asset.epoch } &&
+            rows.none { it.id.toString() == asset.alias || it.digest.repeat(64) == asset.sha256 }
         override fun current(asset: AssetEvidence) = volumes().any { it.volume == asset.volume &&
             it.epoch == asset.epoch } && rows.any {
                 it.id.toString() == asset.alias && it.path == asset.path && it.volume == asset.volume
@@ -116,6 +128,377 @@ class RecordingScanAndroidTest {
         } finally {
             db.close()
             prefs.forEach(app::deleteSharedPreferences)
+        }
+    }
+
+    @Test fun collidingArtistTileIdsNeverMergeCredits() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13")
+        val songs = engine.performScan()
+        assertEquals("Aa".hashCode(), "BB".hashCode())
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), listOf(
+            songs.first().copy(artist = "Aa").toEntity(), songs.last().copy(artist = "BB").toEntity())))
+        val catalog = db.queueCatalog(settings)
+        assertEquals(songs.first().id, catalog.match(QueueFilters(setOf("aa"))).songs.single().id)
+        assertEquals(songs.last().id, catalog.match(QueueFilters(setOf("bb"))).songs.single().id)
+    }
+
+    @Test fun temporarySelectionUsesCurrentCreditsBindingsAndFavorites() = fixture { db, settings, engine ->
+        provider.rows += listOf(Row(8, "/Music/b.wav", "b", "dev:13"), Row(9, "/Music/c.wav", "c", "dev:14"))
+        val (a, b, c) = engine.performScan().sortedBy { it.path }
+        val tags = listOf(a.copy(artist = "The Weeknd"), b.copy(artist = "NF"),
+            c.copy(artist = "The Weeknd;NF", albumArtist = "Various Artists"))
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), tags.map { it.toEntity() }))
+        val artists = (1..1400).mapTo(mutableSetOf()) { "other$it" } + setOf("the weeknd", "nf")
+        val filter = QueueFilters(artists)
+        suspend fun match(criteria: QueueFilters) = db.queueCatalog(settings).match(criteria)
+        assertEquals(tags.map { it.id }.toSet(), match(filter).songs.map { it.id }.toSet())
+        assertEquals(listOf(b.id), match(QueueFilters(setOf("nf"), true)).songs.map { it.id })
+        val store = SavedLibrary(context, settings, db)
+        store.favorites { it.add(c.id) }
+        assertEquals(c.id, match(filter.copy(favorites = true)).songs.single().id)
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(),
+            listOf(tags[2].copy(artist = "Former", genre = "Classic Rock").toEntity())))
+        assertTrue(match(filter.copy(favorites = true)).songs.isEmpty())
+        val release = Release.of(tags[0])
+        provider.rows = listOf(provider.rows.first().copy(path = "/Music/New/a.wav"), provider.rows.last())
+        engine.performScan()
+        assertEquals(a.id, match(QueueFilters(albums = listOf(release))).songs.single().id)
+        assertEquals(1, match(filter).unavailable)
+        assertEquals(a.id, match(filter).songs.single().id)
+        provider.rows += Row(8, "/Music/new.wav", "f", "dev:111", created = 2)
+        engine.performScan()
+        assertEquals(a.id, match(filter).songs.single().id)
+        assertEquals(1, match(filter).unavailable)
+    }
+
+    @Test fun refreshKeepsLongerSnapshotAfterDeletion() = resurrection(waiting = false)
+    @Test fun waitingSaveAfterDeletion() = resurrection(waiting = true)
+    @Test fun refreshWithDocumentAfterDeletion() = resurrection(waiting = false, managed = true)
+    @Test fun waitingSaveWithDocumentAfterDeletion() = resurrection(waiting = true, managed = true)
+
+    private fun resurrection(waiting: Boolean, managed: Boolean = false) = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val dao = db.playlistDao()
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "Example", listOf(song)))
+        val snapshot = store.read("p").single()
+        val sync = PlaylistSync(db, CurrentAsset(context, db, provider))
+        val doc = Document()
+        if (managed) assertTrue(sync.sync(doc, "p", true))
+        coroutineScope {
+            val lock = kotlinx.coroutines.sync.Mutex(locked = true)
+            val save = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                lock.lock()
+                try {
+                    if (waiting) {
+                        assertTrue(runCatching {
+                            store.replace("p", snapshot.revision, snapshot.songs.map { it.id })
+                        }.isFailure)
+                    } else {
+                        val current = store.read("p").single()
+                        assertTrue(current.songs.isEmpty())
+                        assertTrue(current.revision > snapshot.revision)
+                    }
+                } finally {
+                    lock.unlock()
+                }
+            }
+            provider.rows = emptyList()
+            assertTrue(db.retireDeletedAsset(settings, song.id, song.uri.toString(), 1))
+            assertTrue(dao.members("p").isEmpty())
+            lock.unlock()
+            save.await()
+        }
+        repeat(2) {
+            assertTrue(engine.performScan().isEmpty())
+            if (managed) {
+                assertTrue(sync.sync(doc, "p", false))
+                assertEquals("#EXTM3U\n", String(doc.bytes))
+            }
+        }
+        assertTrue("Deleted membership returned", dao.members("p").isEmpty())
+        val reopened = RhythmDatabase.openLibrary(context)
+        try {
+            assertTrue(PlaylistStore(reopened).read("p").single().songs.isEmpty())
+            assertTrue(reopened.playlistDao().members("p").isEmpty())
+        } finally { reopened.close() }
+    }
+
+    @Test fun providerSuccessThenDeathCompactsAllListsAndPreservesHistory() = fixture { db, settings, engine ->
+        provider.rows += listOf(Row(8, "/Music/b.wav", "b", "dev:13"), Row(9, "/Music/c.wav", "c", "dev:14"))
+        val (a, b, c) = engine.performScan().sortedBy { it.path }
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "First", listOf(b, a, c)))
+        store.create(Playlist("q", "Another", listOf(a, b)))
+        store.create(Playlist("1", "Liked"))
+        val saved = SavedLibrary(context, settings, db)
+        saved.favorites { it.addAll(listOf(a.id, b.id)) }
+        val ids = listOf(a.id, b.id, a.id, c.id)
+        val queue = checkNotNull(SavedQueue.import(ids, ids.reversed(), 1, 427, "p", true, 1))
+        val previous = checkNotNull(saved.save(saved.load(), queue, emptyList()))
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("INSERT INTO song_engagements VALUES(?,40,7200000,1,0)", arrayOf(a.id))
+        val evidence = db.listeningStatsDao().getAllEngagements()
+        val deletion = DeviceDeletion(context, db, settings, provider)
+        val denied = deletion.begin(b)
+        check(db.playlistState().advance(denied.operation, "intent", "consent") == 1)
+        assertFalse(deletion.result(denied.operation, false))
+        assertEquals(previous, saved.load())
+        val row = deletion.begin(a)
+        check(db.playlistState().advance(row.operation, "intent", "consent") == 1)
+        provider.rows = provider.rows.drop(1)
+        engine.performScan()
+        assertEquals("missing", db.recordingDao().recording(a.id)?.status)
+        deletion.effect(row.copy(stage = "consent"), 35) { error("second delete") }
+        assertEquals(ids.take(2), db.playlistDao().getSongIdsForPlaylist("q"))
+        val reopened = RhythmDatabase.openLibrary(context)
+        try {
+            val scan = MediaScanEngine(context, reopened, settings, provider)
+            repeat(2) { scan.performScan() }
+            assertEquals("committed", reopened.playlistState().operation(row.operation)?.stage)
+            val lists = reopened.playlistDao()
+            assertEquals(listOf(b.id, c.id), lists.getSongIdsForPlaylist("p"))
+            assertEquals(listOf(0, 1), lists.members("p").map { it.orderIndex })
+            assertEquals(listOf(b.id), lists.getSongIdsForPlaylist("q"))
+            assertEquals(listOf(b.id), lists.getSongIdsForPlaylist("1"))
+            assertEquals(evidence, reopened.listeningStatsDao().getAllEngagements())
+            val archived = reopened.savedStateDao().links().filter { it.source == "removed/${row.operation}" }
+            assertEquals(5, archived.size)
+            assertTrue(archived.any { it.original.contains("favorite") })
+            val remaining = SavedQueue.decode(checkNotNull(reopened.savedStateDao().checkpoint()?.payload))
+            assertEquals(listOf(queue.slots[1], queue.slots[3]), remaining.slots)
+            assertEquals(listOf(c.id, b.id), remaining.originalIds())
+            assertEquals(427L, remaining.position)
+            assertEquals(0, remaining.index)
+        } finally { reopened.close() }
+        assertEquals(null, saved.save(previous, queue, emptyList()))
+        assertTrue(runCatching { store.add("q", listOf(a)) }.isFailure)
+        assertFalse(deletion.finish(row.operation))
+        provider.rows += Row(digest = "x", key = "dev:17")
+        assertFalse(engine.performScan().any { it.id == a.id })
+        val entries = listOf(chromahub.rhythm.app.util.PlaylistSerializer.ParsedTrackEntry(checkNotNull(a.path)))
+        val sync = PlaylistSync(db, CurrentAsset(context, db, provider))
+        assertTrue(runCatching { sync.resolve(entries, null) }.isFailure)
+        assertEquals(listOf(b.id, c.id), db.playlistDao().getSongIdsForPlaylist("p"))
+    }
+
+    @Test fun legacyDeleteRetryZeroTrashAndReusedIdNeverRetireTheWrongSong() = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "First", listOf(song)))
+        val deletion = DeviceDeletion(context, db, settings, provider)
+        val row = deletion.begin(song)
+        db.playlistState().advance(row.operation, "intent", "consent")
+        var calls = 0
+        deletion.effect(row.copy(stage = "consent"), 29) { calls++; 0 }
+        assertEquals(1, calls)
+        assertFalse(deletion.finish(row.operation))
+        val reused = deletion.begin(song)
+        db.playlistState().advance(reused.operation, "intent", "consent")
+        provider.rows = listOf(Row(digest = "z"))
+        assertTrue(runCatching {
+            deletion.effect(reused.copy(stage = "consent"), 29) { calls++; 1 }
+        }.isFailure)
+        assertEquals(1, calls)
+        provider.rows = listOf(Row())
+        val direct = deletion.begin(song)
+        deletion.effect(direct, 28) { calls++; 1 }
+        assertEquals(2, calls)
+        provider.fault = "trash"
+        provider.rows = emptyList()
+        assertFalse(deletion.finish(direct.operation))
+        provider.fault = ""
+        provider.rows = listOf(Row(27, "/Music/moved.wav"))
+        assertFalse(deletion.finish(direct.operation))
+        assertEquals(song.id, engine.performScan().single().id)
+        assertFalse(deletion.finish(direct.operation))
+        assertEquals(listOf(song.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        val last = deletion.begin(engine.performScan().single())
+        db.playlistState().advance(last.operation, "intent", "consent")
+        deletion.effect(last.copy(stage = "consent"), 29) { provider.rows = emptyList(); 1 }
+        assertTrue(deletion.finish(last.operation))
+        assertTrue(store.read("p").single().songs.isEmpty())
+    }
+
+    @Test fun unavailableSlotsSurviveReorderReviewAndRemount() = fixture { db, _, engine ->
+        provider.rows += listOf(Row(8, "/Music/b.wav", "b", "dev:13"), Row(9, "/Music/c.wav", "c", "dev:14"))
+        val (a, b, c) = engine.performScan().sortedBy { it.path }
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "First", listOf(a, b, c)))
+        val original = provider.rows
+        val stamps = provider.stamps
+        provider.stamps = emptyList()
+        assertTrue(runCatching { engine.performScan() }.isFailure)
+        assertEquals(3, store.read("p", emptySet()).single().unavailableCount)
+        provider.stamps = stamps
+        provider.rows = original.filter { it.id != 8L }
+        engine.performScan()
+        assertTrue(store.read().single().reviewIds.isEmpty())
+        engine.performScan()
+        val before = store.read().single()
+        val sync = PlaylistSync(db, CurrentAsset(context, db, provider))
+        assertFalse(sync.canCreate("p"))
+        assertEquals(listOf(b.id), before.reviewIds)
+        assertEquals(listOf(a.id, c.id), before.songs.map { it.id })
+        store.reorder(before, listOf(c.id, a.id))
+        assertTrue(runCatching { store.reorder(before, listOf(a.id, c.id)) }.isFailure)
+        assertEquals(listOf(c.id, b.id, a.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        provider.rows = original
+        repeat(2) { engine.performScan() }
+        val after = store.read().single()
+        assertTrue(after.reviewIds.isEmpty())
+        assertTrue(sync.canCreate("p"))
+        assertEquals(listOf(c.id, b.id, a.id), after.songs.map { it.id })
+    }
+
+    @Test fun reviewedExternalLossRejectsTrashAndStaleConfirmation() = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "First", listOf(song)))
+        store.create(Playlist("q", "Second", listOf(song)))
+        val deletion = DeviceDeletion(context, db, settings, provider)
+        provider.rows = emptyList()
+        repeat(2) { engine.performScan() }
+        val before = store.read("p").single()
+        val selected = deletion.review(before).toSet()
+        assertEquals(1, selected.size)
+        provider.fault = "trash"
+        assertTrue(runCatching { deletion.confirmMissing(before, selected) }.isFailure)
+        provider.fault = ""
+        provider.rows = listOf(Row())
+        engine.performScan()
+        assertTrue(runCatching { deletion.confirmMissing(before, selected) }.isFailure)
+        provider.rows = emptyList()
+        repeat(2) { engine.performScan() }
+        val again = store.read("p").single()
+        assertTrue(runCatching { deletion.confirmMissing(again, selected) }.isFailure)
+        deletion.confirmMissing(again, deletion.review(again).toSet())
+        repeat(2) { engine.performScan() }
+        assertTrue(db.playlistDao().linksTo(song.id).isEmpty())
+        assertEquals("deleted", db.recordingDao().recording(song.id)?.status)
+    }
+
+    private class Document : PlaylistDocument {
+        override val uri = "content://example.invalid/managed"
+        override val directory = "/Music"
+        var allowed = true
+        var corrupt = false
+        var bytes = byteArrayOf()
+        override fun granted() = allowed
+        override fun read() = bytes
+        override fun write(bytes: ByteArray) {
+            check(allowed)
+            this.bytes = if (corrupt) bytes.copyOf(4) else bytes
+        }
+    }
+
+    @Test fun documentImportCannotCommitAcrossAReorder() = fixture { db, _, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13")
+        val (a, b) = engine.performScan().sortedBy { it.path }
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "First", listOf(a, b)))
+        val sync = PlaylistSync(db, CurrentAsset(context, db, provider))
+        val doc = Document()
+        assertTrue(sync.sync(doc, "p", true))
+        val remote = "#EXTM3U\nAa.wav\n".toByteArray()
+        doc.bytes = remote
+        val before = store.read("p").single()
+        provider.onRead = {
+            provider.onRead = {}
+            store.reorder(before, listOf(b.id, a.id))
+        }
+        assertTrue(runCatching { sync.sync(doc, "p", false) }.isFailure)
+        assertFalse(sync.sync(doc, "p", false))
+        assertEquals(listOf(b.id, a.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        assertTrue(doc.bytes.contentEquals(remote))
+    }
+
+    @Test fun sameTimeDocumentChangesStaleImportsAndReadbackAreFenced() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13")
+        val (a, b) = engine.performScan().sortedBy { it.path }
+        val stream = a.copy(id = "remote::7", uri = Uri.parse("https://example.invalid/r"), path = null)
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "First", listOf(a, b, stream)))
+        val sync = PlaylistSync(db, CurrentAsset(context, db, provider))
+        val doc = Document()
+        assertFalse(sync.sync(doc, "p", false))
+        assertTrue(sync.sync(doc, "p", true))
+        val key = "m3u/" + PlaylistSync.digest(doc.uri.toByteArray()) + "/"
+        val original = doc.bytes
+        doc.bytes = "\uFEFF#EXTM3U\r\n#KEEP:آبی\r\n./b.wav\r\nAa.wav\r\nhttps://example.invalid/r\r\n"
+            .toByteArray(Charsets.UTF_16LE)
+        assertTrue(sync.sync(doc, "p", false))
+        assertEquals(listOf(b.id, a.id, stream.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        val before = doc.bytes
+        val deletion = DeviceDeletion(context, db, settings, provider)
+        val row = deletion.begin(a)
+        deletion.effect(row, 26) { provider.rows = provider.rows.drop(1); 1 }
+        assertTrue(deletion.finish(row.operation))
+        doc.bytes = original
+        assertFalse(sync.sync(doc, "p", false))
+        assertTrue(doc.bytes.contentEquals(original))
+        doc.bytes = before
+        assertTrue(sync.sync(doc, "p", false))
+        val clean = doc.bytes
+        assertEquals(String(before, Charsets.UTF_16LE).replace("Aa.wav\r\n", ""), String(clean, Charsets.UTF_16LE))
+        doc.bytes = before
+        assertFalse(sync.sync(doc, "p", false))
+        doc.bytes = clean
+        repeat(2) {
+            engine.performScan()
+            assertTrue(sync.sync(doc, "p", false))
+        }
+        val reopened = RhythmDatabase.openLibrary(context)
+        try {
+            assertEquals(listOf(b.id, stream.id), reopened.playlistDao().getSongIdsForPlaylist("p"))
+            assertEquals(PlaylistSync.digest(clean), reopened.playlistState().document(doc.uri)?.digest)
+            assertTrue(reopened.savedStateDao().parts(key + PlaylistSync.digest(before)).isNotEmpty())
+        } finally { reopened.close() }
+        store.remove("p", setOf(stream.id))
+        doc.allowed = false
+        assertTrue(runCatching { sync.sync(doc, "p", false) }.isFailure)
+        assertTrue(doc.bytes.contentEquals(clean))
+        doc.allowed = true
+        doc.corrupt = true
+        assertTrue(runCatching { sync.sync(doc, "p", false) }.isFailure)
+        assertEquals(PlaylistSync.digest(clean), db.playlistState().document(doc.uri)?.digest)
+        assertEquals("writing", db.playlistState().document(doc.uri)?.state)
+        assertFalse(sync.sync(doc, "p", false))
+        assertTrue(db.savedStateDao().parts(key + PlaylistSync.digest(clean)).isNotEmpty())
+    }
+
+    @Test
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    fun liveQueueRemovesRepeatedOccurrencesAndKeepsThePlayhead() = fixture { db, settings, engine ->
+        provider.rows += listOf(Row(8, "/Music/b.wav", "b", "dev:13"), Row(9, "/Music/c.wav", "c", "dev:14"))
+        val (a, b, c) = engine.performScan().sortedBy { it.path }
+        kotlinx.coroutines.withContext(Dispatchers.Main) {
+            val player = androidx.media3.exoplayer.ExoPlayer.Builder(app).build()
+            val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Main)
+            val recorder = chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder(
+                db, scope, "test", java.time.ZoneId.of("UTC")) { check(it) }
+            val service = chromahub.rhythm.app.infrastructure.service.player.ServiceQueue(
+                context, scope, { player }, db, settings, recorder) {}
+            try {
+                val queue = db.resolveQueue(listOf(a, b, a, c).map { it.queueItem() })
+                recorder.attach(player)
+                player.setMediaItems(queue, 1, 1245)
+                service.observe()
+                assertTrue(db.retireDeletedAsset(settings, a.id, a.uri.toString(), 1))
+                withTimeout(5000) { while (player.mediaItemCount != 2) kotlinx.coroutines.delay(10) }
+                assertEquals(queue[1].occurrence, player.currentMediaItem?.occurrence)
+                assertEquals(1245L, player.currentPosition)
+                assertTrue(db.retireDeletedAsset(settings, b.id, b.uri.toString(), 1))
+                withTimeout(5000) { while (player.mediaItemCount != 1) kotlinx.coroutines.delay(10) }
+                assertEquals(queue[3].occurrence, player.currentMediaItem?.occurrence)
+                assertEquals(0L, player.currentPosition)
+                assertTrue(db.retireDeletedAsset(settings, c.id, c.uri.toString(), 1))
+                withTimeout(5000) { while (player.mediaItemCount != 0) kotlinx.coroutines.delay(10) }
+            } finally {
+                recorder.release()
+                player.release()
+                scope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            }
         }
     }
 
@@ -175,6 +558,10 @@ class RecordingScanAndroidTest {
             assertTrue(scope.filesDir.resolve("lyrics/$name").readBytes().contentEquals(original))
         }
         withDatabase(context) { verify(context, it) }
+        val saved = SavedLibrary(context, settings, db)
+        val filters = QueueFilters(setOf("new"), albums = listOf(Release.of(records.first().song.toSong())))
+        val filtered = checkNotNull(SavedQueue.import(ids, ids.reversed(), 1, 343, null, true, 2)).copy(filters = filters)
+        checkNotNull(saved.save(saved.load(), filtered, emptyList()))
         val work = enqueue(db, "interrupted", ids, consent = true)
         val journal = RecordingJournal(db, snapshotSourceId(context))
         check(journal.approve(work, "synthetic"))
@@ -193,6 +580,7 @@ class RecordingScanAndroidTest {
                 repeat(2) { archive.file.inputStream().use { session.restore(it, "fixture") } }
                 session.selected { scope, restored ->
                     verify(scope, restored)
+                    assertEquals(filtered, SavedQueue.decode(checkNotNull(restored.savedStateDao().checkpoint()?.payload)))
                     val held = checkNotNull(restored.workDao().work(work.id))
                     assertEquals("held", held.state)
                     assertEquals(null, held.consent)
@@ -551,6 +939,14 @@ class RecordingScanAndroidTest {
         saved.favorites { it.add(first.id) }
         val queue = SavedQueue.import(listOf(first.id, first.id), emptyList(), 1, 427, "source", false, 1)
         checkNotNull(saved.save(saved.load(), queue, emptyList()))
+        val deletion = DeviceDeletion(context, db, settings, provider)
+        assertTrue(runCatching { deletion.begin(moved) }.isFailure)
+        val pending = deletion.begin(checkNotNull(CurrentAsset(context, db, provider).resolve(first.id)))
+        val document = Document()
+        assertTrue(PlaylistSync(db, CurrentAsset(context, db, provider)).sync(document, "p", true))
+        val baseline = checkNotNull(db.playlistState().document(document.uri))
+        db.playlistState().track(listOf(chromahub.rhythm.app.features.local.data.database.Missing("gone", 2)))
+        db.playlistState().save(chromahub.rhythm.app.features.local.data.database.PlaylistVersion("p", 8))
         val copy = ForkArchive.publish(temp.root, "fixture") { SnapshotCapture(context, db).capture(it, null) { null } }
         val target = object : ContextWrapper(context) {
             override fun getApplicationContext() = this
@@ -564,6 +960,10 @@ class RecordingScanAndroidTest {
             RestoreSession(target, blank).use { session ->
                 repeat(2) { copy.file.inputStream().use { session.restore(it, "fixture") } }
                 session.selected { _, restored ->
+                    assertEquals(pending.copy(stage = "held"), restored.playlistState().operation(pending.operation))
+                    assertEquals(baseline.copy(state = "held"), restored.playlistState().document(document.uri))
+                    assertEquals(db.playlistState().missing(), restored.playlistState().missing())
+                    assertEquals(8L, restored.playlistState().revision("p"))
                     assertEquals(dao.recordings(), restored.recordingDao().recordings())
                     assertEquals(dao.history(), restored.recordingDao().history())
                     assertEquals(db.savedStateDao().links(), restored.savedStateDao().links())

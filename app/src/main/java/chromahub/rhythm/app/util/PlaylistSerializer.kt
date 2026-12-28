@@ -36,14 +36,22 @@ object PlaylistSerializer {
         val entries: List<ParsedTrackEntry>
     )
 
+    internal fun location(song: Song): String =
+        (song.path?.takeIf { it.isNotBlank() } ?: song.uri.toString()).also {
+            require(it.isNotBlank() && !it.trimStart().startsWith('#') && '\n' !in it && '\r' !in it)
+        }
+
+    internal fun info(song: Song) = "#EXTINF:${song.duration / 1000},${song.artist} - ${song.title}"
+        .replace('\r', ' ').replace('\n', ' ')
+
     fun serializeM3u(playlist: Playlist, extended: Boolean): String {
         val sb = StringBuilder()
         if (extended) sb.append("#EXTM3U\n")
         playlist.songs.forEach { song ->
             if (extended) {
-                sb.append("#EXTINF:${song.duration / 1000},${song.artist} - ${song.title}\n")
+                sb.append(info(song)).append('\n')
             }
-            sb.append("${song.path?.takeIf { it.isNotBlank() } ?: song.uri}\n")
+            sb.append(location(song)).append('\n')
         }
         return sb.toString()
     }
@@ -112,7 +120,7 @@ object PlaylistSerializer {
         var currentDurationMs = 0L
         var playlistName: String? = null
 
-        content.lineSequence().forEach { rawLine ->
+        content.removePrefix("\uFEFF").lineSequence().forEach { rawLine ->
             val line = rawLine.trim()
             if (line.isEmpty()) return@forEach
             when {

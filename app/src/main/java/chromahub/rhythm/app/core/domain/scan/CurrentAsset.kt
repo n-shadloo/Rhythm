@@ -41,6 +41,22 @@ internal class CurrentAsset(
             it.uri.authority == MediaStore.AUTHORITY
     }
 
+    /** Queue previews check access without hashing the entire selection. Playback still verifies bytes. */
+    suspend fun readable(song: Song): Boolean = withContext(Dispatchers.IO) {
+        val asset = db.recordingDao().binding(song.id)?.asset ?: return@withContext false
+        if (asset.locator != song.uri.toString() || asset.path != song.path ||
+            asset.installation != snapshotSourceId(context)) return@withContext false
+        try {
+            inventory.current(asset) && context.contentResolver.openFileDescriptor(song.uri, "r")?.use { true } == true
+        } catch (_: SecurityException) {
+            false
+        } catch (_: java.io.IOException) {
+            false
+        } catch (_: IllegalStateException) {
+            false
+        }
+    }
+
     suspend fun resolve(id: String, version: Long? = null): Song? = withContext(Dispatchers.IO) {
         try {
             val dao = db.recordingDao()
