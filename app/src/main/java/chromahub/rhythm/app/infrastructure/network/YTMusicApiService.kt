@@ -10,7 +10,6 @@ import retrofit2.Response
 import retrofit2.http.Body
 import retrofit2.http.GET
 import retrofit2.http.POST
-import retrofit2.http.Query
 
 /**
  * Service interface for YouTube Music API
@@ -24,7 +23,6 @@ interface YTMusicApiService {
      */
     @POST("youtubei/v1/search")
     suspend fun search(
-        @Query("key") apiKey: String = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
         @Body request: YTMusicSearchRequest
     ): Response<YTMusicSearchResponse>
     
@@ -33,7 +31,6 @@ interface YTMusicApiService {
      */
     @POST("youtubei/v1/browse")
     suspend fun getArtist(
-        @Query("key") apiKey: String = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
         @Body request: YTMusicBrowseRequest
     ): Response<YTMusicArtistResponse>
     
@@ -42,7 +39,6 @@ interface YTMusicApiService {
      */
     @POST("youtubei/v1/browse")
     suspend fun getAlbum(
-        @Query("key") apiKey: String = "AIzaSyC9XL3ZjWddXya6X74dJoCTL-WEYFDNX30",
         @Body request: YTMusicBrowseRequest
     ): Response<YTMusicAlbumResponse>
 }
@@ -234,7 +230,7 @@ fun YTMusicSearchResponse.extractArtistImageUrl(): String? {
             val items = section.musicShelfRenderer?.contents
             android.util.Log.d("YTMusicExtract", "Section $sectionIndex has ${items?.size ?: 0} items")
             
-            items?.forEachIndexed { itemIndex, item ->
+            items?.forEach { item ->
                 val listItem = item.musicResponsiveListItemRenderer
                 
                 // Check if this is an artist result by looking for navigationEndpoint with browseId starting with "UC"
@@ -248,7 +244,6 @@ fun YTMusicSearchResponse.extractArtistImageUrl(): String? {
                 val isMostLikelyArtist = directBrowseId?.startsWith("UC") == true ||
                     flexColumnBrowseIds?.any { it.startsWith("UC") } == true
                 
-                android.util.Log.d("YTMusicExtract", "Item $itemIndex: directBrowseId=$directBrowseId, flexBrowseIds=$flexColumnBrowseIds, isArtist=$isMostLikelyArtist")
                 
                 if (isMostLikelyArtist) {
                     // Extract thumbnail URL - try different paths
@@ -261,7 +256,6 @@ fun YTMusicSearchResponse.extractArtistImageUrl(): String? {
                         ?.maxByOrNull { it.width ?: 0 }
                         ?: thumbnails?.filter { !it.url.isNullOrEmpty() }?.maxByOrNull { it.width ?: 0 }
                     
-                    android.util.Log.d("YTMusicExtract", "Best thumbnail: ${thumbnail?.url} (${thumbnail?.width}x${thumbnail?.height})")
                     
                     if (thumbnail?.url?.isNotEmpty() == true) {
                         // Enhance image quality by modifying URL parameters if it's a YouTube image
@@ -273,14 +267,7 @@ fun YTMusicSearchResponse.extractArtistImageUrl(): String? {
                         } else {
                             thumbnail.url
                         }
-                        android.util.Log.d("YTMusicExtract", "Enhanced thumbnail URL: $enhancedUrl")
                         return enhancedUrl
-                    }
-                } else {
-                    // Even if not an artist, let's log what we have for debugging
-                    val thumbnails = listItem?.thumbnail?.musicThumbnailRenderer?.thumbnail?.thumbnails
-                    if (!thumbnails.isNullOrEmpty()) {
-                        android.util.Log.d("YTMusicExtract", "Non-artist item $itemIndex has ${thumbnails.size} thumbnails: ${thumbnails.first().url}")
                     }
                 }
             }

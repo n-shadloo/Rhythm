@@ -24,6 +24,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.util.LruCache
 import chromahub.rhythm.app.network.NetworkClient
+import chromahub.rhythm.app.network.RecordingComparison
 import chromahub.rhythm.app.network.ITunesSearchApiService
 import chromahub.rhythm.app.network.RhythmLyricsApiService
 import chromahub.rhythm.app.network.RhythmLyricsResponse
@@ -31,7 +32,6 @@ import chromahub.rhythm.app.network.RhythmLyricsLine
 import chromahub.rhythm.app.network.RhythmLyricsWord
 import chromahub.rhythm.app.network.DeezerApiService
 import chromahub.rhythm.app.network.DeezerArtist
-import chromahub.rhythm.app.network.DeezerAlbum
 import chromahub.rhythm.app.network.YTMusicApiService
 import chromahub.rhythm.app.network.YTMusicSearchRequest
 import chromahub.rhythm.app.network.YTMusicContext
@@ -73,7 +73,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.ByteArrayOutputStream
-import java.net.URL
+import chromahub.rhythm.app.network.LyricSearch
 import chromahub.rhythm.app.shared.data.model.LyricsData
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.shared.data.model.Album
@@ -562,11 +562,11 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             return size > MAX_ALBUM_CACHE_SIZE
         }
     })
-    // Negative caches (circuit breakers) to avoid repeated remote lookups for assets missing online
-    internal val negativeArtistImageCache = Collections.synchronizedSet(LinkedHashSet<String>())
-    internal val negativeAlbumImageCache = Collections.synchronizedSet(LinkedHashSet<String>())
-    internal val negativeTrackArtworkCache = Collections.synchronizedSet(LinkedHashSet<String>())
-    
+    private fun artistKey(name: String) =
+        "${RecordingComparison.VERSION}/${NetworkClient.revision}/${Locale.getDefault()}/$name"
+
+    private val lyricSearch = LyricSearch()
+
     // Rate limiting for API calls
     private val lastApiCalls = mutableMapOf<String, Long>()
     private val apiCallCounts = mutableMapOf<String, Int>()
@@ -2300,21 +2300,15 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
             for (artist in artists) {
                 try {
-                    Log.d(TAG, "Processing artist: ${artist.name}")
 
                     if (artist.artworkUri != null) {
-                        Log.d(
-                            TAG,
-                            "Artist ${artist.name} already has artwork: ${artist.artworkUri}"
-                        )
                         updatedArtists.add(artist)
                         continue
                     }
 
                     // Check cache first
-                    val cachedUri = artistImageCache[artist.name]
+                    val cachedUri = artistImageCache[artistKey(artist.name)]
                     if (cachedUri != null) {
-                        Log.d(TAG, "Using cached image for artist: ${artist.name}")
                         updatedArtists.add(artist.copy(artworkUri = cachedUri))
                         continue
                     }
@@ -2323,8 +2317,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         // Check local storage for artist image
                         val localImage = findLocalArtistImage(artist.name)
                         if (localImage != null) {
-                            Log.d(TAG, "Using local image for artist: ${artist.name}")
-                            artistImageCache[artist.name] = localImage
+                            artistImageCache[artistKey(artist.name)] = localImage
                             updatedArtists.add(artist.copy(artworkUri = localImage))
                             continue
                         }
@@ -2337,8 +2330,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                             preloadedCharDelimiters = preloadedCharDelimiters
                         )
                         if (localFolderImage != null) {
-                            Log.d(TAG, "Using folder image for artist: ${artist.name} -> $localFolderImage")
-                            artistImageCache[artist.name] = localFolderImage
+                            artistImageCache[artistKey(artist.name)] = localFolderImage
                             updatedArtists.add(artist.copy(artworkUri = localFolderImage))
                             continue
                         }
@@ -2346,19 +2338,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
                     if (artistArtworkSource == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.LOCAL_ONLY) {
                         updatedArtists.add(artist)
-                        continue
-                    }
-
-                    // Circuit breaker: skip network search if artist failed in negative cache
-                    val artistKey = artist.name.lowercase().trim()
-                    if (negativeArtistImageCache.contains(artistKey)) {
-                        Log.d(TAG, "Artist ${artist.name} in negative cache, skipping online lookup")
-                        val cached = artistImageCache[artist.name]
-                        if (cached != null) {
-                            updatedArtists.add(artist.copy(artworkUri = cached))
-                        } else {
-                            updatedArtists.add(artist)
-                        }
                         continue
                     }
 
@@ -2375,7 +2354,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                 size = 500,
                                 cacheDir = context.cacheDir
                             )
-                        artistImageCache[artist.name] = placeholderUri
                         placeholderArtists.add(artist.id)
                         updatedArtists.add(artist.copy(artworkUri = placeholderUri))
                         continue
@@ -2383,7 +2361,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
                     // Only try online fetch if network is available and Deezer API is enabled
                     if (isNetworkAvailable() && NetworkClient.isDeezerApiEnabled() && deezerApiService != null) {
-                        Log.d(TAG, "Searching for artist on Deezer: ${artist.name}")
                         
                         // Intelligent delay based on API and previous request timing
                         val apiDelay = calculateApiDelay("deezer", System.currentTimeMillis())
@@ -2410,7 +2387,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                     .trim()
                                 
                                 if (cleanedName.isNotEmpty() && cleanedName != artist.name) {
-                                    Log.d(TAG, "Retrying Deezer search with cleaned name: $cleanedName")
                                     searchResponse = deezerApiService.searchArtists(cleanedName)
                                     deezerArtist = findBestMatch(searchResponse.data, artist.name)
                                 }
@@ -2420,14 +2396,12 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                             if (deezerArtist == null && artist.name.contains(" ")) {
                                 val firstWord = artist.name.split(" ").first().trim()
                                 if (firstWord.isNotEmpty() && firstWord.length > 2) {
-                                    Log.d(TAG, "Retrying Deezer search with first word: $firstWord")
                                     searchResponse = deezerApiService.searchArtists(firstWord)
                                     deezerArtist = findBestMatch(searchResponse.data, artist.name)
                                 }
                             }
 
                             if (deezerArtist != null) {
-                                Log.d(TAG, "Found Deezer artist: ${deezerArtist.name} for ${artist.name}")
                                 
                                 // Choose the highest quality image available
                                 val imageUrl = when {
@@ -2438,31 +2412,22 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                     else -> null
                                 }
                                 
-                                if (!imageUrl.isNullOrEmpty()) {
+                                if (imageUrl != null && NetworkClient.isArtworkUrl(imageUrl)) {
                                     val imageUri = imageUrl.toUri()
-                                    Log.d(TAG, "Found image URL for ${artist.name}: $imageUrl")
-                                    artistImageCache[artist.name] = imageUri
+                                    artistImageCache[artistKey(artist.name)] = imageUri
                                     saveLocalArtistImage(artist.name, imageUrl)
                                     updatedArtists.add(artist.copy(artworkUri = imageUri))
                                     continue
                                 }
-                            } else {
-                                Log.d(TAG, "No Deezer artist found for: ${artist.name}")
                             }
                         } catch (e: Exception) {
-                            Log.w(TAG, "Deezer lookup failed for ${artist.name}: ${e.message}")
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                         }
-                    } else {
-                        Log.d(
-                            TAG,
-                            "No network connection available while fetching ${artist.name} image"
-                        )
                     }
 
                     // -------- YouTube Music fallback (right after Deezer fails) --------
                     if (NetworkClient.isYTMusicApiEnabled() && ytmusicApiService != null) {
                         try {
-                            Log.d(TAG, "Trying YTMusic for artist: ${artist.name}")
                             
                         // Create search request for artist
                         val searchRequest = YTMusicSearchRequest(
@@ -2474,12 +2439,11 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         val searchResponse = ytmusicApiService.search(request = searchRequest)
                         if (searchResponse.isSuccessful) {
                             val imageUrl = searchResponse.body()?.extractArtistImageUrl()
-                            if (!imageUrl.isNullOrEmpty()) {
+                            if (imageUrl != null && NetworkClient.isArtworkUrl(imageUrl)) {
                                 val imageUri = imageUrl.toUri()
-                                artistImageCache[artist.name] = imageUri
+                                artistImageCache[artistKey(artist.name)] = imageUri
                                 saveLocalArtistImage(artist.name, imageUrl)
                                 updatedArtists.add(artist.copy(artworkUri = imageUri))
-                                Log.d(TAG, "Found YTMusic image for ${artist.name}: $imageUrl")
                                 continue
                             }
                             
@@ -2493,38 +2457,33 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                 val artistResponse = ytmusicApiService.getArtist(request = browseRequest)
                                 if (artistResponse.isSuccessful) {
                                     val detailedImageUrl = artistResponse.body()?.extractArtistThumbnail()
-                                    if (!detailedImageUrl.isNullOrEmpty()) {
+                                    if (detailedImageUrl != null && NetworkClient.isArtworkUrl(detailedImageUrl)) {
                                         val imageUri = detailedImageUrl.toUri()
-                                        artistImageCache[artist.name] = imageUri
+                                        artistImageCache[artistKey(artist.name)] = imageUri
                                         saveLocalArtistImage(artist.name, detailedImageUrl)
                                         updatedArtists.add(artist.copy(artworkUri = imageUri))
-                                        Log.d(TAG, "Found detailed YTMusic image for ${artist.name}: $detailedImageUrl")
                                         continue
                                     }
                                 }
                             }
                         }
                         } catch (e: Exception) {
-                            Log.w(TAG, "YTMusic fallback failed for ${artist.name}: ${e.message}")
+                            if (e is kotlinx.coroutines.CancellationException) throw e
                         }
                     }
 
                     // If we get here, generate a placeholder image
-                    Log.d(TAG, "Generating placeholder for artist: ${artist.name}")
                     val placeholderUri =
                         chromahub.rhythm.app.util.ImageUtils.generatePlaceholderImage(
                             name = artist.name,
                             size = 500,
                             cacheDir = context.cacheDir
                         )
-                    artistImageCache[artist.name] = placeholderUri
-                    negativeArtistImageCache.add(artist.name.lowercase().trim())
                     placeholderArtists.add(artist.id)
                     updatedArtists.add(artist.copy(artworkUri = placeholderUri))
 
                 } catch (e: Exception) {
-                    Log.e(TAG, "Error fetching artist image for ${artist.name}", e)
-                    negativeArtistImageCache.add(artist.name.lowercase().trim())
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                     try {
                         val placeholderUri =
                             chromahub.rhythm.app.util.ImageUtils.generatePlaceholderImage(
@@ -2535,7 +2494,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         placeholderArtists.add(artist.id)
                         updatedArtists.add(artist.copy(artworkUri = placeholderUri))
                     } catch (e2: Exception) {
-                        Log.e(TAG, "Error generating placeholder for ${artist.name}", e2)
                         updatedArtists.add(artist)
                     }
                 }
@@ -2554,9 +2512,8 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     )
                 }
                 roomDb.artistDao().insertAll(artistEntities)
-                Log.d(TAG, "Successfully persisted ${artistEntities.size} updated artists to Room")
             } catch (e: Exception) {
-                Log.e(TAG, "Error persisting updated artists to Room", e)
+                if (e is kotlinx.coroutines.CancellationException) throw e
             }
 
             updatedArtists
@@ -4279,7 +4236,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             Locale.getDefault().toLanguageTag(), appSettings.lyricsApiPriority.value,
             appSettings.lyricsApiFallbackRetry.value, appSettings.integrationsEnabled.value,
             appSettings.lrclibApiEnabled.value, appSettings.betterLyricsApiEnabled.value,
-            appSettings.lyricallyApiEnabled.value)
+            appSettings.lyricallyApiEnabled.value, RecordingComparison.VERSION, NetworkClient.revision)
         val cacheKey = providerKey()
         suspend fun checked(result: LyricsData?): LyricsData? {
             if (songId != null) {
@@ -4307,20 +4264,29 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         return@fetchFromEmbedded streamingLyrics
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to fetch streaming lyrics for $songId: ${e.message}")
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                 }
             }
 
             if (isStreaming) null else songUri?.let { getEmbeddedLyrics(it) }
         }
 
+        var unavailable = "No lyrics available for this song"
         val fetchFromAPI: suspend () -> LyricsData? = {
             val cached = if (forceRefresh) null else lyricsDelegate.getCached(cacheKey)
             when {
                 artist.isBlank() || title.isBlank() || !appSettings.integrationsEnabled.value -> null
                 cached != null -> cached
-                isNetworkAvailable() -> fetchLyricsFromAPIs(artist, title)
-                else -> null
+                isNetworkAvailable() -> {
+                    unavailable = "Error fetching lyrics"
+                    val result = fetchLyricsFromAPIs(artist, title, cacheKey, forceRefresh)
+                    if (result == null) unavailable = "No lyrics found for this song"
+                    result
+                }
+                else -> {
+                    unavailable = "Lyrics not available offline"
+                    null
+                }
             }
         }
 
@@ -4347,38 +4313,20 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 return@withContext current
             }
         }
-        checked(LyricsData("No lyrics found for this song", null, null))
+        checked(LyricsData(unavailable, null, null))
     }
 
-    private fun canonicalizeForMatch(str: String): String {
-        val normalized = java.text.Normalizer.normalize(str.lowercase(), java.text.Normalizer.Form.NFD)
-        val withoutAccents = Regex("\\p{InCombiningDiacriticalMarks}+").replace(normalized, "")
-        return withoutAccents
-            .replace(Regex("\\(.*?\\)"), "") // remove parenthetical content
-            .replace(Regex("\\[.*?\\]"), "") // remove brackets content
-            .replace(Regex("\\b(feat|ft|featuring|and|with|&|vs|prod|by)\\b"), "") // remove collaboration keywords
-            .filter { it.isLetterOrDigit() }
-    }
-    
-    private fun sanitizeSearchQuery(input: String): String {
-        return input.trim()
-            .replace(Regex("\\[.*?\\]"), "") // remove bracketed content like [Explicit], [Clean], [Official Video]
-            .replace(Regex("\\(.*?\\)"), "") // remove parenthetical content like (Explicit), (feat. X)
-            .replace(Regex("(?i)\\s*-\\s*explicit\\b"), "")
-            .replace(Regex("(?i)\\s+explicit\\b"), "")
-            .replace(Regex("(?i)\\s*-\\s*clean\\b"), "")
-            .replace(Regex("(?i)\\s+clean\\b"), "")
-            .replace(Regex("(?i)\\s*-\\s*official\\s+(?:video|audio|music\\s+video)\\b"), "")
-            .trim()
-    }
-    
     /**
      * Fetches lyrics from online APIs (LRCLib, etc.)
      * Extracted as a separate method for cleaner code
      */
-    private suspend fun fetchLyricsFromAPIs(artist: String, title: String): LyricsData? {
-        val cleanArtist = sanitizeSearchQuery(artist)
-        val cleanTitle = sanitizeSearchQuery(title)
+    private suspend fun fetchLyricsFromAPIs(
+        artist: String, title: String, cacheKey: List<Any?>, refresh: Boolean
+    ): LyricsData? {
+        var emptySearch = false
+        var incomplete = false
+        val cleanArtist = artist.trim()
+        val cleanTitle = title.trim()
 
         var lyricallyBackup: LyricsData? = null
         var lrclibPlainBackup: LyricsData? = null
@@ -4389,16 +4337,9 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val fetchBetterLyrics = suspend {
             if (NetworkClient.isBetterLyricsApiEnabled() && betterLyricsApiService != null) {
                 try {
-                    var response = betterLyricsApiService.getLyrics(artist = cleanArtist, song = cleanTitle)
+                    val response = betterLyricsApiService.getLyrics(artist = cleanArtist, song = cleanTitle)
                     
-                    if (response.ttml.isNullOrBlank()) {
-                        val simplifiedArtist = cleanArtist.split(" feat.", " ft.", " featuring").first().trim()
-                        val simplifiedTitle = cleanTitle.split(" feat.", " ft.", " featuring").first().trim()
-                        if (simplifiedArtist != cleanArtist || simplifiedTitle != cleanTitle) {
-                            response = betterLyricsApiService.getLyrics(artist = simplifiedArtist, song = simplifiedTitle)
-                        }
-                    }
-                    
+                    incomplete = true
                     response.ttml?.let { ttml ->
                         if (ttml.isNotBlank()) {
                             val parsedLines = RhythmLyricsParser.parseTtmlLyrics(ttml)
@@ -4408,13 +4349,13 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                 val lrc = RhythmLyricsParser.toLRCFormat(parsedWordByWordLines)
                                 val plain = RhythmLyricsParser.toPlainText(parsedWordByWordLines)
                                 val hasWordTiming = RhythmLyricsParser.hasWordTiming(parsedWordByWordLines)
-                                Log.d(TAG, "Better Lyrics: TTML lyrics found and parsed successfully (hasWordTiming=$hasWordTiming)")
                                 LyricsData(plain, lrc, if (hasWordTiming) wordByWordJson else null, "Better Lyrics", isCorrected = true)
                             } else null
                         } else null
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "Better Lyrics lyrics fetch failed: ${e.message}", e)
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    incomplete = true
                     null
                 }
             } else null
@@ -4423,9 +4364,11 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val fetchLyrically = suspend {
             if (NetworkClient.isLyricallyApiEnabled() && rhythmLyricsApiService != null) {
                 try {
+                    incomplete = true
                     fetchSourceLyrics("APPLE_MUSIC", artist, title, cleanArtist, cleanTitle, preferWordByWord = true)
                 } catch (e: Exception) {
-                    Log.e(TAG, "Lyrically API fetch failed: ${e.message}", e)
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    incomplete = true
                     null
                 }
             } else null
@@ -4434,41 +4377,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val fetchLrcLib = suspend {
             if (NetworkClient.isLrcLibApiEnabled() && lrclibApiService != null) {
                 try {
-                    // Strategy 1: Search by track name and artist name
-                    var results = lrclibApiService.searchLyrics(trackName = cleanTitle, artistName = cleanArtist)
-
-                    // If no results, try fallback strategies
-                    if (results.isEmpty()) {
-                        // Strategy 2: Search with generic query combining artist and title
-                        val query = "$cleanArtist $cleanTitle"
-                        results = lrclibApiService.searchLyrics(query = query)
+                    val bestMatch = lyricSearch.lookup(LyricSearch.Key(cacheKey, cleanArtist, cleanTitle), refresh) { credit, name ->
+                        lrclibApiService.searchLyrics(trackName = name, artistName = credit)
                     }
-
-                    if (results.isEmpty()) {
-                        // Strategy 3: Try without parenthetical content and with simplified names
-                        val simplifiedArtist = cleanArtist.split(" feat.", " ft.", " featuring").first().trim()
-                        val simplifiedTitle = cleanTitle.split(" feat.", " ft.", " featuring").first().trim()
-                        results = lrclibApiService.searchLyrics(
-                            trackName = simplifiedTitle,
-                            artistName = simplifiedArtist
-                        )
-                    }
-
-                    // Find the best match - require both artist and title match, prioritize synced lyrics
-                    val matchingResults = results.filter { result ->
-                        val resArtist = canonicalizeForMatch(result.artistName ?: "")
-                        val resTitle = canonicalizeForMatch(result.trackName ?: "")
-                        val targetArtist = canonicalizeForMatch(cleanArtist)
-                        val targetTitle = canonicalizeForMatch(cleanTitle)
-
-                        val artistMatch = resArtist.contains(targetArtist) || targetArtist.contains(resArtist)
-                        val titleMatch = resTitle.contains(targetTitle) || targetTitle.contains(resTitle)
-
-                        (artistMatch && titleMatch) && result.hasLyrics()
-                    }
-                    val bestMatch = matchingResults.firstOrNull { it.hasSyncedLyrics() }
-                        ?: matchingResults.firstOrNull { it.hasLyrics() }
-
+                    emptySearch = bestMatch == null
                     bestMatch?.let { bm ->
                         val syncedLyrics = bm.getSyncedLyricsOrNull()
                         val plainLyrics = bm.getPlainLyricsOrNull()
@@ -4483,7 +4395,8 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         } else null
                     }
                 } catch (e: Exception) {
-                    Log.e(TAG, "LRCLib lyrics fetch failed: ${e.message}", e)
+                    if (e is kotlinx.coroutines.CancellationException) throw e
+                    incomplete = true
                     null
                 }
             } else null
@@ -4493,7 +4406,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val fallbackRetry = appSettings.lyricsApiFallbackRetry.value
         val isPrioritySet = appSettings.isLyricsApiPrioritySet()
 
-        Log.d(TAG, "fetchLyricsFromAPIs: priority=$apiPriority, isPrioritySet=$isPrioritySet, fallbackRetry=$fallbackRetry")
 
         if (!isPrioritySet || apiPriority == LyricsApiPriority.BETTERLYRICS_FIRST) {
             // Default first: Better Lyrics -> Lyrically -> LRCLib
@@ -4542,7 +4454,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             return lyricallyBackup
         }
 
-        // No lyrics found from APIs
+        if (!emptySearch || incomplete) throw chromahub.rhythm.app.network.ProviderFailure(chromahub.rhythm.app.network.Block.REJECTED)
         return null
     }
 
@@ -4572,17 +4484,13 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         val resp = searchService.searchSongs(term = t, limit = 10)
                         allResults.addAll(resp.results)
                     } catch (e: Exception) {
-                        Log.e(TAG, "iTunes search failed for term $t", e)
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                     }
                 }
 
                 val bestTrack = allResults.firstOrNull { result ->
-                    val resultTitleCanon = canonicalizeForMatch(result.trackName ?: "")
-                    val resultArtistCanon = canonicalizeForMatch(result.artistName ?: "")
-                    val targetTitleCanon = canonicalizeForMatch(cleanTitle)
-                    val targetArtistCanon = canonicalizeForMatch(cleanArtist)
-                    (resultTitleCanon.contains(targetTitleCanon) || targetTitleCanon.contains(resultTitleCanon)) &&
-                    (resultArtistCanon.contains(targetArtistCanon) || targetArtistCanon.contains(resultArtistCanon))
+                    RecordingComparison.same(result.trackName, cleanTitle) &&
+                        RecordingComparison.sameCredit(result.artistName, cleanArtist)
                 }
 
                 bestTrack?.let { track ->
@@ -4590,7 +4498,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         val response = apiService.getAppleMusicLyrics(track.trackId.toString())
                         parseLyricallyResponse(response, "Lyrically (Apple Music)")
                     } catch (e: Exception) {
-                        Log.d(TAG, "Apple Music lyrics fetch failed: ${e.message}")
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                         null
                     }
                 }
@@ -4646,7 +4554,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error parsing lyrics response from $sourceName: ${e.message}", e)
+            if (e is kotlinx.coroutines.CancellationException) throw e
         }
         return null
     }
@@ -4922,11 +4830,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                             artworkExists = true
                         }
                     } catch (e: Exception) {
-                        Log.d(
-                            TAG,
-                            "Album artwork URI exists but can't be accessed for ${album.title}: ${album.artworkUri}",
-                            e
-                        )
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                         artworkExists = false
                     }
 
@@ -4941,17 +4845,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             }
 
             // Check cache first
-            val cacheKey = "${album.artist}:${album.title}"
-            val normalizedAlbumKey = cacheKey.lowercase().trim()
-            if (negativeAlbumImageCache.contains(normalizedAlbumKey)) {
-                val cached = albumImageCache[cacheKey]
-                if (cached != null) {
-                    updatedAlbums.add(album.copy(artworkUri = cached))
-                } else {
-                    updatedAlbums.add(album)
-                }
-                continue
-            }
+            val cacheKey = "album/${album.id}/${artistKey(album.artist)}/${album.title}"
             val cachedUri = albumImageCache[cacheKey]
             if (cachedUri != null) {
                 updatedAlbums.add(album.copy(artworkUri = cachedUri))
@@ -4978,7 +4872,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 // Add delay to avoid rate limiting
                 delay(500)
 
-                Log.d(TAG, "Searching for album: ${album.title} by ${album.artist}")
 
                 // Search for the album on Deezer (only if enabled)
                 if (NetworkClient.isDeezerApiEnabled() && deezerApiService != null) {
@@ -4989,12 +4882,12 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         // First try searching for the album by title and artist
                         val searchQuery = "${album.title} ${album.artist}"
                         var albumSearchResponse = deezerApiService.searchAlbums(searchQuery)
-                        var deezerAlbum = findBestAlbumMatch(albumSearchResponse.data, album.title, album.artist)
+                        var deezerAlbum = RecordingComparison.album(albumSearchResponse.data, album.title, album.artist)
 
                         // If no match, try with just the album title
                         if (deezerAlbum == null && album.title.isNotBlank()) {
                             albumSearchResponse = deezerApiService.searchAlbums(album.title)
-                            deezerAlbum = findBestAlbumMatch(albumSearchResponse.data, album.title, album.artist)
+                            deezerAlbum = RecordingComparison.album(albumSearchResponse.data, album.title, album.artist)
                         }
 
                         if (deezerAlbum != null) {
@@ -5007,18 +4900,15 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                 else -> null
                             }
 
-                            if (!imageUrl.isNullOrEmpty() && imageUrl.startsWith("http")) {
+                            if (imageUrl != null && NetworkClient.isArtworkUrl(imageUrl)) {
                                 val imageUri = imageUrl.toUri()
                                 albumImageCache[cacheKey] = imageUri
                                 updatedAlbums.add(album.copy(artworkUri = imageUri))
-                                Log.d(TAG, "Found Deezer album artwork for: ${album.title}, URL: $imageUrl")
                                 continue
                             }
-                        } else {
-                            Log.d(TAG, "No Deezer album found for: ${album.title} by ${album.artist}")
                         }
                     } catch (e: Exception) {
-                        Log.w(TAG, "Deezer album search failed for ${album.title}: ${e.message}")
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                     }
                 }
 
@@ -5027,7 +4917,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 if (NetworkClient.isYTMusicApiEnabled() && ytmusicApiService != null) {
                     var foundAlbumArt = false
                     try {
-                        Log.d(TAG, "Trying YTMusic for album: ${album.title} by ${album.artist}")
                         
                         // Create search request for album
                         val searchQuery = "${album.title} ${album.artist}"
@@ -5040,11 +4929,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     val searchResponse = ytmusicApiService.search(request = searchRequest)
                     if (searchResponse.isSuccessful) {
                         val imageUrl = searchResponse.body()?.extractAlbumImageUrl()
-                        if (!imageUrl.isNullOrEmpty()) {
+                        if (imageUrl != null && NetworkClient.isArtworkUrl(imageUrl)) {
                             val imageUri = imageUrl.toUri()
                             albumImageCache[cacheKey] = imageUri
                             updatedAlbums.add(album.copy(artworkUri = imageUri))
-                            Log.d(TAG, "Found YTMusic album art for ${album.title}: $imageUrl")
                             foundAlbumArt = true
                         } else {
                             // Try to get detailed album info for better quality cover art
@@ -5057,11 +4945,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                                 val albumResponse = ytmusicApiService.getAlbum(request = browseRequest)
                                 if (albumResponse.isSuccessful) {
                                     val detailedImageUrl = albumResponse.body()?.extractAlbumCover()
-                                    if (!detailedImageUrl.isNullOrEmpty()) {
+                                    if (detailedImageUrl != null && NetworkClient.isArtworkUrl(detailedImageUrl)) {
                                         val imageUri = detailedImageUrl.toUri()
                                         albumImageCache[cacheKey] = imageUri
                                         updatedAlbums.add(album.copy(artworkUri = imageUri))
-                                        Log.d(TAG, "Found detailed YTMusic album art for ${album.title}: $detailedImageUrl")
                                         foundAlbumArt = true
                                     }
                                 }
@@ -5069,33 +4956,20 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         }
                     }
                     } catch (e: Exception) {
-                        Log.w(TAG, "YTMusic fallback failed for album ${album.title}: ${e.message}")
+                        if (e is kotlinx.coroutines.CancellationException) throw e
                     }
 
                     // If YTMusic didn't find anything, use placeholder
                     if (!foundAlbumArt) {
-                        Log.d(
-                            TAG,
-                            "No valid image found for album: ${album.title}, using generated placeholder"
-                        )
-                        albumImageCache[cacheKey] = placeholderUri
-                        negativeAlbumImageCache.add(normalizedAlbumKey)
                         updatedAlbums.add(album.copy(artworkUri = placeholderUri))
                     }
                 } else {
                     // YTMusic is disabled, use placeholder
-                    Log.d(
-                        TAG,
-                        "No valid image found for album: ${album.title}, using generated placeholder"
-                    )
-                    albumImageCache[cacheKey] = placeholderUri
-                    negativeAlbumImageCache.add(normalizedAlbumKey)
                     updatedAlbums.add(album.copy(artworkUri = placeholderUri))
                 }
 
             } catch (e: Exception) {
-                Log.e(TAG, "Error fetching album artwork for ${album.title}", e)
-                negativeAlbumImageCache.add(normalizedAlbumKey)
+                if (e is kotlinx.coroutines.CancellationException) throw e
                 // Try to use a generated placeholder
                 try {
                     val placeholderUri =
@@ -5148,18 +5022,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val updatedSongs = mutableListOf<Song>()
 
         for (song in songs) {
-            val cacheKey = "${song.artist}:${song.title}"
-            val normalizedTrackKey = cacheKey.lowercase().trim()
-            if (negativeTrackArtworkCache.contains(normalizedTrackKey)) {
-                val cached = albumImageCache[cacheKey]
-                if (cached != null) {
-                    updatedSongs.add(song.copy(artworkUri = cached))
-                } else {
-                    updatedSongs.add(song)
-                }
-                continue
-            }
-            
+            val cacheKey = "track/${song.id}/${artistKey(song.artist)}/${song.title}"
             // Skip songs with empty or "Unknown" title
             if (song.title.isBlank() || song.title.equals("Unknown", ignoreCase = true)) {
                 updatedSongs.add(song)
@@ -5175,14 +5038,13 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         "${song.title} ${song.artist}"
                     } else song.title
                     val response = deezerApiService.searchAlbums(query)
-                    val bestMatch = findBestAlbumMatch(response.data, song.album.ifBlank { song.title }, song.artist)
-                    val imgUrl = bestMatch?.coverXl ?: bestMatch?.coverBig ?: bestMatch?.coverMedium ?: response.data.firstOrNull()?.coverXl ?: response.data.firstOrNull()?.coverBig
-                    if (!imgUrl.isNullOrEmpty() && imgUrl.startsWith("http")) {
+                    val bestMatch = RecordingComparison.album(response.data, song.album.ifBlank { song.title }, song.artist)
+                    val imgUrl = bestMatch?.coverXl ?: bestMatch?.coverBig ?: bestMatch?.coverMedium ?: bestMatch?.cover
+                    if (imgUrl != null && NetworkClient.isArtworkUrl(imgUrl)) {
                         fetchedUri = imgUrl.toUri()
-                        Log.d(TAG, "Found Deezer artwork for track: ${song.title}, URL: $imgUrl")
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "Deezer track search failed for ${song.title}: ${e.message}")
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                 }
             }
 
@@ -5198,13 +5060,12 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     val searchResponse = ytmusicApiService.search(request = searchRequest)
                     if (searchResponse.isSuccessful) {
                         val imageUrl = searchResponse.body()?.extractAlbumImageUrl()
-                        if (!imageUrl.isNullOrEmpty()) {
+                        if (imageUrl != null && NetworkClient.isArtworkUrl(imageUrl)) {
                             fetchedUri = imageUrl.toUri()
-                            Log.d(TAG, "Found YTMusic track image for ${song.title}: $imageUrl")
                         }
                     }
                 } catch (e: Exception) {
-                    Log.w(TAG, "YTMusic track search failed for ${song.title}: ${e.message}")
+                    if (e is kotlinx.coroutines.CancellationException) throw e
                 }
             }
 
@@ -5212,7 +5073,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 albumImageCache[cacheKey] = fetchedUri
                 updatedSongs.add(song.copy(artworkUri = fetchedUri))
             } else {
-                negativeTrackArtworkCache.add(normalizedTrackKey)
                 updatedSongs.add(song)
             }
         }
@@ -5501,14 +5361,12 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             imageDir.mkdirs()
 
             val file = File(imageDir, fileName)
-            URL(imageUrl).openStream().use { input ->
-                file.outputStream().use { output ->
-                    input.copyTo(output)
-                }
+            val request = okhttp3.Request.Builder().url(imageUrl).build()
+            genericHttpClient.newCall(request).execute().use { response ->
+                file.outputStream().use { output -> response.body.byteStream().copyTo(output) }
             }
-            Log.d(TAG, "Saved artist image to local file: ${file.absolutePath}")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error saving artist image to local file: ${e.message}", e)
+        } catch (_: java.io.IOException) {
+            Log.w(TAG, "Artist image unavailable")
         }
     }
 
@@ -5537,7 +5395,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         legacyFile.delete()
                     }
                 }
-                artistImageCache.remove(artistName)
+                artistImageCache.remove(artistKey(artistName))
                 roomDb.artistDao().updateArtworkForArtist(artistName, null)
                 null
             } else {
@@ -5547,7 +5405,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     }
                 }
                 val newUri = Uri.fromFile(file).buildUpon().appendQueryParameter("t", System.currentTimeMillis().toString()).build()
-                artistImageCache[artistName] = newUri
+                artistImageCache[artistKey(artistName)] = newUri
                 roomDb.artistDao().updateArtworkForArtist(artistName, newUri.toString())
                 newUri
             }
@@ -5600,10 +5458,8 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             synchronized(albumImageCache) {
                 albumImageCache.clear()
             }
+            lyricSearch.clear()
             lyricsDelegate.clearAll()
-            negativeArtistImageCache.clear()
-            negativeAlbumImageCache.clear()
-            negativeTrackArtworkCache.clear()
             // Also clear the song in-memory cache
             cache = null
             Log.d(TAG, "Cleared all in-memory caches (artist images, album images, lyrics, songs)")
@@ -5735,10 +5591,14 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
      * Clears only the lyrics cache
      */
     fun clearLyricsCache() {
+        lyricSearch.clear()
         lyricsDelegate.clearAll()
     }
 
-    fun clearLyricsCacheForSong(songId: String) = lyricsDelegate.clearSong(songId)
+    fun clearLyricsCacheForSong(songId: String) {
+        lyricSearch.clear()
+        lyricsDelegate.clearSong(songId)
+    }
 
     internal suspend fun saveLyrics(id: String, raw: String, data: LyricsData, offset: Int) =
         lyricsDelegate.save(id, raw, data, offset)
@@ -5836,50 +5696,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         return artists.maxByOrNull { it.nbFan }
     }
     
-    /**
-     * Finds the best matching Deezer album from search results using fuzzy matching
-     */
-    private fun findBestAlbumMatch(albums: List<DeezerAlbum>, originalTitle: String, originalArtist: String): DeezerAlbum? {
-        if (albums.isEmpty()) return null
-
-        val lowerTitle = originalTitle.lowercase().trim()
-        val lowerArtist = originalArtist.lowercase().trim()
-
-        // First, try exact match (case insensitive) for both title and artist
-        albums.find { album ->
-            album.title.lowercase().trim() == lowerTitle &&
-            (album.artist?.name?.lowercase()?.trim() == lowerArtist || lowerArtist.contains(album.artist?.name?.lowercase()?.trim() ?: ""))
-        }?.let { return it }
-
-        // Second, try exact title match with fuzzy artist match
-        albums.find { album ->
-            album.title.lowercase().trim() == lowerTitle
-        }?.let { return it }
-
-        // Third, try contains match for title
-        albums.find { album ->
-            album.title.lowercase().contains(lowerTitle) || lowerTitle.contains(album.title.lowercase())
-        }?.let { return it }
-
-        // Fourth, try word-by-word matching for title
-        val titleWords = lowerTitle.split(Regex("\\s+")).filter { it.isNotEmpty() }
-        if (titleWords.isNotEmpty()) {
-            albums.find { album ->
-                val albumWords = album.title.lowercase().split(Regex("\\s+"))
-                titleWords.any { titleWord ->
-                    albumWords.any { albumWord ->
-                        titleWord == albumWord ||
-                        titleWord.startsWith(albumWord) ||
-                        albumWord.startsWith(titleWord)
-                    }
-                }
-            }?.let { return it }
-        }
-
-        // Finally, return the first result with the most tracks (most complete album)
-        return albums.maxByOrNull { it.nbTracks }
-    }
-
     /**
      * Detects genres for songs in background after initial app load
      * This method processes songs in batches to avoid blocking the UI
@@ -6082,6 +5898,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         // Clear all caches
         artistImageCache.clear()
         albumImageCache.clear()
+        lyricSearch.clear()
         lyricsDelegate.clearAll()
         
         // Clear rate limiting maps

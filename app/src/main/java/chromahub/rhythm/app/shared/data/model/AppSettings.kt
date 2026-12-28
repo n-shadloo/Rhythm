@@ -1840,29 +1840,30 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     private val _lastPlayedTimestamp = MutableStateFlow(safeLong(KEY_LAST_PLAYED_TIMESTAMP, 0L))
     val lastPlayedTimestamp: StateFlow<Long> = _lastPlayedTimestamp.asStateFlow()
     
+    internal val providers = chromahub.rhythm.app.network.ProviderSettings(context)
     private val _integrationsEnabled = MutableStateFlow(prefs.getBoolean(KEY_INTEGRATIONS_ENABLED, DEFAULT_INTEGRATIONS_ENABLED))
     val integrationsEnabled: StateFlow<Boolean> = _integrationsEnabled.asStateFlow()
 
     // API Enable/Disable States
-    private val _deezerApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_DEEZER_API_ENABLED, false))
+    private val _deezerApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_DEEZER_API_ENABLED, false))
     val deezerApiEnabled: StateFlow<Boolean> = _deezerApiEnabled.asStateFlow()
     
-    private val _lrclibApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_LRCLIB_API_ENABLED, false))
+    private val _lrclibApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_LRCLIB_API_ENABLED, false))
     val lrclibApiEnabled: StateFlow<Boolean> = _lrclibApiEnabled.asStateFlow()
     
-    private val _betterLyricsApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_BETTERLYRICS_API_ENABLED, false))
+    private val _betterLyricsApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_BETTERLYRICS_API_ENABLED, false))
     val betterLyricsApiEnabled: StateFlow<Boolean> = _betterLyricsApiEnabled.asStateFlow()
     
-    private val _ytMusicApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_YTMUSIC_API_ENABLED, false))
+    private val _ytMusicApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_YTMUSIC_API_ENABLED, false))
     val ytMusicApiEnabled: StateFlow<Boolean> = _ytMusicApiEnabled.asStateFlow()
     
-    private val _spotifyApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_SPOTIFY_API_ENABLED, false))
+    private val _spotifyApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_SPOTIFY_API_ENABLED, false))
     val spotifyApiEnabled: StateFlow<Boolean> = _spotifyApiEnabled.asStateFlow()
     
-    private val _lyricallyApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_LYRICALLY_API_ENABLED, false))
+    private val _lyricallyApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_LYRICALLY_API_ENABLED, false))
     val lyricallyApiEnabled: StateFlow<Boolean> = _lyricallyApiEnabled.asStateFlow()
 
-    private val _wikipediaApiEnabled = MutableStateFlow(prefs.getBoolean(KEY_WIKIPEDIA_API_ENABLED, false))
+    private val _wikipediaApiEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_WIKIPEDIA_API_ENABLED, false))
     val wikipediaApiEnabled: StateFlow<Boolean> = _wikipediaApiEnabled.asStateFlow()
     
     private val _autoFetchArtwork = MutableStateFlow(prefs.getBoolean(KEY_AUTO_FETCH_ARTWORK, DEFAULT_AUTO_FETCH_ARTWORK))
@@ -1873,7 +1874,7 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     )
     val artistArtworkSource: StateFlow<ArtistArtworkSource> = _artistArtworkSource.asStateFlow()
 
-    private val _appleCanvasEnabled = MutableStateFlow(prefs.getBoolean(KEY_APPLE_CANVAS_ENABLED, false))
+    private val _appleCanvasEnabled = MutableStateFlow(providers.prefs.getBoolean(KEY_APPLE_CANVAS_ENABLED, false))
     val appleCanvasEnabled: StateFlow<Boolean> = _appleCanvasEnabled.asStateFlow()
 
     private val _appleCanvasNetworkMode = MutableStateFlow(
@@ -1881,10 +1882,10 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     )
     val appleCanvasNetworkMode: StateFlow<CanvasNetworkMode> = _appleCanvasNetworkMode.asStateFlow()
     
-    private val _spotifyClientId = MutableStateFlow(prefs.getString(KEY_SPOTIFY_CLIENT_ID, "") ?: "")
+    private val _spotifyClientId = MutableStateFlow(providers.credential(KEY_SPOTIFY_CLIENT_ID))
     val spotifyClientId: StateFlow<String> = _spotifyClientId.asStateFlow()
     
-    private val _spotifyClientSecret = MutableStateFlow(prefs.getString(KEY_SPOTIFY_CLIENT_SECRET, "") ?: "")
+    private val _spotifyClientSecret = MutableStateFlow(providers.credential(KEY_SPOTIFY_CLIENT_SECRET))
     val spotifyClientSecret: StateFlow<String> = _spotifyClientSecret.asStateFlow()
 
 
@@ -2347,6 +2348,13 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
 
         // Only the live settings singleton schedules recurring work.
         if (!setup) Thread {
+            for (key in listOf(KEY_SPOTIFY_CLIENT_ID, KEY_SPOTIFY_CLIENT_SECRET)) {
+                val old = prefs.getString(key, null) ?: continue
+                if (!providers.prefs.contains(key) && providers.saveCredential(key, old)) {
+                    prefs.edit { remove(key) }
+                    if (key == KEY_SPOTIFY_CLIENT_ID) _spotifyClientId.value = old else _spotifyClientSecret.value = old
+                }
+            }
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND)
             if (prefs.getBoolean(KEY_AUTO_BACKUP_ENABLED, false)) {
                 scheduleAutoBackup()
@@ -3977,14 +3985,16 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     
     // API Enable/Disable Methods
     fun setAppleCanvasEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_APPLE_CANVAS_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_APPLE_CANVAS_ENABLED, enabled) }
         _appleCanvasEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
 
     fun setAppleCanvasNetworkMode(mode: CanvasNetworkMode) {
         prefs.edit { putInt(KEY_APPLE_CANVAS_NETWORK_MODE, mode.ordinal) }
         _appleCanvasNetworkMode.value = mode
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
     }
 
     fun setArtistArtworkSource(source: ArtistArtworkSource) {
@@ -3995,48 +4005,56 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     fun setIntegrationsEnabled(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_INTEGRATIONS_ENABLED, enabled) }
         _integrationsEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         updateDerivedSettings()
     }
 
     fun setDeezerApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_DEEZER_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_DEEZER_API_ENABLED, enabled) }
         _deezerApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
     
     fun setLrcLibApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_LRCLIB_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_LRCLIB_API_ENABLED, enabled) }
         _lrclibApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
     
     fun setBetterLyricsApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_BETTERLYRICS_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_BETTERLYRICS_API_ENABLED, enabled) }
         _betterLyricsApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
     
     fun setYTMusicApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_YTMUSIC_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_YTMUSIC_API_ENABLED, enabled) }
         _ytMusicApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
     
     fun setSpotifyApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_SPOTIFY_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_SPOTIFY_API_ENABLED, enabled) }
         _spotifyApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
     
     fun setLyricallyApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_LYRICALLY_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_LYRICALLY_API_ENABLED, enabled) }
         _lyricallyApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
 
     fun setWikipediaApiEnabled(enabled: Boolean) {
-        prefs.edit { putBoolean(KEY_WIKIPEDIA_API_ENABLED, enabled) }
+        providers.prefs.edit { putBoolean(KEY_WIKIPEDIA_API_ENABLED, enabled) }
         _wikipediaApiEnabled.value = enabled
+        chromahub.rhythm.app.network.NetworkClient.permissionsChanged()
         if (enabled) setIntegrationsEnabled(true)
     }
     
@@ -4047,12 +4065,12 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     }
     
     fun setSpotifyClientId(clientId: String) {
-        prefs.edit { putString(KEY_SPOTIFY_CLIENT_ID, clientId) }
+        if (!providers.saveCredential(KEY_SPOTIFY_CLIENT_ID, clientId)) return
         _spotifyClientId.value = clientId
     }
     
     fun setSpotifyClientSecret(clientSecret: String) {
-        prefs.edit { putString(KEY_SPOTIFY_CLIENT_SECRET, clientSecret) }
+        if (!providers.saveCredential(KEY_SPOTIFY_CLIENT_SECRET, clientSecret)) return
         _spotifyClientSecret.value = clientSecret
     }
 
@@ -5643,14 +5661,14 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         
         // API Enable/Disable States
         _integrationsEnabled.value = prefs.getBoolean(KEY_INTEGRATIONS_ENABLED, DEFAULT_INTEGRATIONS_ENABLED)
-        _deezerApiEnabled.value = prefs.getBoolean(KEY_DEEZER_API_ENABLED, false)
-        _lrclibApiEnabled.value = prefs.getBoolean(KEY_LRCLIB_API_ENABLED, false)
-        _betterLyricsApiEnabled.value = prefs.getBoolean(KEY_BETTERLYRICS_API_ENABLED, false)
-        _ytMusicApiEnabled.value = prefs.getBoolean(KEY_YTMUSIC_API_ENABLED, false)
-        _spotifyApiEnabled.value = prefs.getBoolean(KEY_SPOTIFY_API_ENABLED, false)
-        _lyricallyApiEnabled.value = prefs.getBoolean(KEY_LYRICALLY_API_ENABLED, false)
-        _wikipediaApiEnabled.value = prefs.getBoolean(KEY_WIKIPEDIA_API_ENABLED, false)
-        _appleCanvasEnabled.value = prefs.getBoolean(KEY_APPLE_CANVAS_ENABLED, false)
+        _deezerApiEnabled.value = providers.prefs.getBoolean(KEY_DEEZER_API_ENABLED, false)
+        _lrclibApiEnabled.value = providers.prefs.getBoolean(KEY_LRCLIB_API_ENABLED, false)
+        _betterLyricsApiEnabled.value = providers.prefs.getBoolean(KEY_BETTERLYRICS_API_ENABLED, false)
+        _ytMusicApiEnabled.value = providers.prefs.getBoolean(KEY_YTMUSIC_API_ENABLED, false)
+        _spotifyApiEnabled.value = providers.prefs.getBoolean(KEY_SPOTIFY_API_ENABLED, false)
+        _lyricallyApiEnabled.value = providers.prefs.getBoolean(KEY_LYRICALLY_API_ENABLED, false)
+        _wikipediaApiEnabled.value = providers.prefs.getBoolean(KEY_WIKIPEDIA_API_ENABLED, false)
+        _appleCanvasEnabled.value = providers.prefs.getBoolean(KEY_APPLE_CANVAS_ENABLED, false)
         _appleCanvasNetworkMode.value = CanvasNetworkMode.fromOrdinal(
             prefs.getInt(KEY_APPLE_CANVAS_NETWORK_MODE, CanvasNetworkMode.BOTH.ordinal)
         )
@@ -5665,8 +5683,8 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
             ?.toSet()
             ?: defaultDisabledLyricallySources
         _autoFetchArtwork.value = prefs.getBoolean(KEY_AUTO_FETCH_ARTWORK, DEFAULT_AUTO_FETCH_ARTWORK)
-        _spotifyClientId.value = prefs.getString(KEY_SPOTIFY_CLIENT_ID, "") ?: ""
-        _spotifyClientSecret.value = prefs.getString(KEY_SPOTIFY_CLIENT_SECRET, "") ?: ""
+        _spotifyClientId.value = providers.credential(KEY_SPOTIFY_CLIENT_ID)
+        _spotifyClientSecret.value = providers.credential(KEY_SPOTIFY_CLIENT_SECRET)
 
         // General Broadcast Status Settings
         _broadcastStatusEnabled.value = prefs.getBoolean(KEY_BROADCAST_STATUS_ENABLED, true)

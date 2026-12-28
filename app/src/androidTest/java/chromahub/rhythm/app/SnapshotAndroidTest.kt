@@ -41,6 +41,7 @@ import chromahub.rhythm.app.core.domain.backup.checkHistory
 import chromahub.rhythm.app.shared.presentation.screens.settings.inspectDocument
 import com.google.gson.JsonObject
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.network.ProviderSettings
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -1066,6 +1067,46 @@ class SnapshotAndroidTest {
             val partial = JSONObject(manager.createBackupPayload(library))
             assertTrue(partial.has("playlists_data"))
             assertFalse(partial.has("listening_spans_data"))
+        }
+    }
+
+    @Test fun providerConsentAndKeystoreSecretsAreInstallationLocal() = runBlocking {
+        fixture { db ->
+            val legacy = context.getSharedPreferences("rhythm_preferences", 0)
+            check(legacy.edit().putBoolean("lrclib_api_enabled", true).commit())
+            val source = AppSettings(context, setup = true)
+            assertFalse(source.lrclibApiEnabled.value)
+            source.setLrcLibApiEnabled(true)
+            source.providers.set(ProviderSettings.ITUNES, true)
+            val key = ProviderSettings.YOUTUBE_KEY
+            assertTrue(source.providers.saveCredential(key, "synthetic-key"))
+            val encrypted = source.providers.prefs.getString(key, null)!!
+            assertTrue(encrypted.startsWith("enc:v1:"))
+            assertFalse(encrypted.contains("synthetic-key"))
+            val reopened = AppSettings(context, setup = true)
+            assertTrue(reopened.lrclibApiEnabled.value)
+            assertTrue(ProviderSettings.ITUNES in reopened.providers.choices.value)
+            assertEquals("synthetic-key", reopened.providers.credential(key))
+            val copy = BackupRestoreManager(context, source, db)
+                .exportSnapshot(temp.newFolder("provider"), password, null) { null }
+            val data = replay(copy.file)
+            assertFalse(data.keys.any { it.contains("provider_access") })
+            assertFalse(data.values.any { it.toString("UTF-8").contains(encrypted) })
+            blank("recipient") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    copy.file.inputStream().use { session.restore(it, password) }
+                    session.selected { scope, _ ->
+                        val recipient = AppSettings(scope, setup = true)
+                        assertFalse(recipient.lrclibApiEnabled.value)
+                        assertTrue(recipient.providers.choices.value.isEmpty())
+                        assertEquals("", recipient.providers.credential(key))
+                    }
+                }
+            }
+            source.setLrcLibApiEnabled(false)
+            assertTrue(source.providers.saveCredential(key, ""))
+            assertFalse(AppSettings(context, setup = true).lrclibApiEnabled.value)
+            assertEquals("", reopened.providers.credential(key))
         }
     }
 

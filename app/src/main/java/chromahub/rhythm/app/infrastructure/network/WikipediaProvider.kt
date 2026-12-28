@@ -8,12 +8,11 @@ package chromahub.rhythm.app.network
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.net.URLEncoder
 
 object WikipediaProvider {
-    private val client by lazy { OkHttpClient() }
+    private val client by lazy { NetworkClient.client(Purpose.SUMMARY) }
 
     suspend fun getAlbumDescription(albumTitle: String, artistName: String?): String? = withContext(Dispatchers.IO) {
         try {

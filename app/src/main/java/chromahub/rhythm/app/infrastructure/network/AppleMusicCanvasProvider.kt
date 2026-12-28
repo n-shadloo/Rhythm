@@ -5,70 +5,19 @@
 
 package chromahub.rhythm.app.network
 
-import android.util.Log
-import com.google.gson.Gson
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
-import java.io.IOException
-import java.util.Base64
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
-import java.util.regex.Pattern
 import okhttp3.HttpUrl.Companion.toHttpUrl
 
-private object AppleCanvasLogger {
-    private const val TAG = "AppleMusicCanvas"
-    fun d(msg: String) {
-        try {
-            Log.d(TAG, msg)
-        } catch (e: RuntimeException) {
-            println("[$TAG] D: $msg")
-        }
-    }
-    fun w(msg: String) {
-        try {
-            Log.w(TAG, msg)
-        } catch (e: RuntimeException) {
-            println("[$TAG] W: $msg")
-        }
-    }
-    fun e(msg: String, t: Throwable) {
-        try {
-            Log.e(TAG, msg, t)
-        } catch (e: RuntimeException) {
-            System.err.println("[$TAG] E: $msg")
-            t.printStackTrace()
-        }
-    }
-}
-
 object AppleMusicCanvasProvider {
-
-
-    // Fallback/Default public JWT token — loaded from local.properties via BuildConfig (not hardcoded)
-    private val APPLE_MUSIC_TOKEN: String
-        get() = chromahub.rhythm.app.BuildConfig.APPLE_MUSIC_FALLBACK_TOKEN
-
-    private var cachedToken: String? = null
-    private var tokenExpiryMs: Long = 0L
-
-
-    private val client by lazy {
-        OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .writeTimeout(25, TimeUnit.SECONDS)
-            .build()
-    }
-
-    private val gson = Gson()
+    private val client by lazy { NetworkClient.client(Purpose.CANVAS) }
+    private val notesClient by lazy { NetworkClient.client(Purpose.NOTES) }
 
     private data class CacheEntry(
         val value: CanvasArtwork?,
@@ -77,102 +26,6 @@ object AppleMusicCanvasProvider {
 
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private const val CACHE_TTL_MS = 1000L * 60 * 60 * 24 // 24 hours
-
-    private suspend fun getOrFetchToken(): String = withContext(Dispatchers.IO) {
-        val now = System.currentTimeMillis()
-        if (cachedToken != null && now < tokenExpiryMs - 60_000) {
-            return@withContext cachedToken!!
-        }
-
-        AppleCanvasLogger.d("Fetching fresh developer token dynamically...")
-        try {
-            val request = Request.Builder()
-                .url("https://music.apple.com/us/browse")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    AppleCanvasLogger.w("Failed to get Apple Music browse page: ${response.code}")
-                    return@use null
-                }
-                val html = response.body.string()
-
-                val scriptRegex = Pattern.compile("/assets/index(?:-legacy)?[~-][a-zA-Z0-9_-]+\\.js")
-                val matcher = scriptRegex.matcher(html)
-                val scripts = mutableListOf<String>()
-                while (matcher.find()) {
-                    val script = matcher.group()
-                    if (!scripts.contains(script)) {
-                        scripts.add(script)
-                    }
-                }
-                AppleCanvasLogger.d("Found script candidates in HTML: $scripts")
-
-                var fetchedToken: String? = null
-                for (scriptPath in scripts) {
-                    val scriptUrl = "https://music.apple.com$scriptPath"
-                    AppleCanvasLogger.d("Fetching script: $scriptUrl")
-
-                    val scriptReq = Request.Builder()
-                        .url(scriptUrl)
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                        .build()
-
-                    client.newCall(scriptReq).execute().use { scriptRes ->
-                        if (!scriptRes.isSuccessful) return@use
-
-                        val scriptText = scriptRes.body.string()
-                        val tokenRegex = Pattern.compile("ey[a-zA-Z0-9_-]+\\.ey[a-zA-Z0-9_-]+\\.[a-zA-Z0-9_-]+")
-                        val tokenMatcher = tokenRegex.matcher(scriptText)
-                        
-                        while (tokenMatcher.find()) {
-                            val token = tokenMatcher.group()
-                            try {
-                                val parts = token.split(".")
-                                if (parts.size >= 2) {
-                                    val body = parts[1]
-                                    val decodedBytes = Base64.getUrlDecoder().decode(body)
-                                    val decoded = String(decodedBytes, Charsets.UTF_8)
-                                    
-                                    if (decoded.contains("iss") && decoded.contains("exp")) {
-                                        val expIndex = decoded.indexOf("\"exp\":")
-                                        if (expIndex != -1) {
-                                            val endIdx = decoded.indexOf("}", expIndex)
-                                            val segment = if (endIdx != -1) decoded.substring(expIndex + 6, endIdx) else decoded.substring(expIndex + 6)
-                                            val expValStr = segment.takeWhile { it.isDigit() }
-                                            val expSeconds = expValStr.toLongOrNull() ?: 0L
-                                            
-                                            if (expSeconds * 1000 > now) {
-                                                fetchedToken = token
-                                                tokenExpiryMs = expSeconds * 1000
-                                                AppleCanvasLogger.d("Successfully decoded and verified new token. Expires at: ${Date(tokenExpiryMs)}")
-                                                break
-                                            }
-                                        }
-                                    }
-                                }
-                            } catch (e: Exception) {
-                                // Ignore decoding exceptions for invalid matches
-                            }
-                        }
-                    }
-                    if (fetchedToken != null) break
-                }
-
-                if (fetchedToken != null) {
-                    cachedToken = fetchedToken
-                    fetchedToken
-                } else {
-                    AppleCanvasLogger.w("Could not locate any valid fresh token in script files. Using fallback token.")
-                    APPLE_MUSIC_TOKEN
-                }
-            } ?: APPLE_MUSIC_TOKEN
-        } catch (e: Exception) {
-            AppleCanvasLogger.e("Error occurred during dynamic token fetch. Using fallback token.", e)
-            APPLE_MUSIC_TOKEN
-        }
-    }
 
     suspend fun getBySongArtist(
         song: String,
@@ -191,7 +44,6 @@ object AppleMusicCanvasProvider {
 
         // Fallback: if song search returned null, try searching for the album of the song
         if (!album.isNullOrBlank()) {
-            AppleCanvasLogger.d("Song search returned null for '$song' by '$artist'. Falling back to album search for '$album'...")
             val albumResult = searchAndFetchMotion(term = album, artist = artist, album = null, storefront = storefront, type = "albums")
             if (albumResult != null) {
                 val songResult = albumResult.copy(name = song)
@@ -225,7 +77,6 @@ object AppleMusicCanvasProvider {
     ): String? = withContext(Dispatchers.IO) {
         try {
             val query = if (album.contains(artist, ignoreCase = true)) album else "$artist $album"
-            val token = getOrFetchToken()
             val urlBuilder = "https://amp-api.music.apple.com/v1/catalog/$storefront/search".toHttpUrl().newBuilder()
             urlBuilder.addQueryParameter("term", query)
             urlBuilder.addQueryParameter("types", "albums")
@@ -234,13 +85,12 @@ object AppleMusicCanvasProvider {
 
             val request = Request.Builder()
                 .url(urlBuilder.build())
-                .header("Authorization", "Bearer $token")
                 .header("Origin", "https://music.apple.com")
                 .header("Referer", "https://music.apple.com/")
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            notesClient.newCall(request).execute().use { response ->
                 if (response.code != 200) return@use null
                 val bodyStr = response.body.string()
                 val root = JsonParser.parseString(bodyStr).asJsonObject
@@ -272,7 +122,6 @@ object AppleMusicCanvasProvider {
                 null
             }
         } catch (e: Exception) {
-            AppleCanvasLogger.e("Error fetching album description", e)
             null
         }
     }
@@ -286,13 +135,11 @@ object AppleMusicCanvasProvider {
         type: String,
     ): CanvasArtwork? = withContext(Dispatchers.IO) {
         try {
-            AppleCanvasLogger.d("searching for $type: $term (album: $album) in $storefront")
             var query = if (term.contains(artist, ignoreCase = true)) term else "$artist $term"
             if (!album.isNullOrBlank() && !query.contains(album, ignoreCase = true)) {
                 query = "$query $album"
             }
 
-            val token = getOrFetchToken()
             val urlBuilder = "https://amp-api.music.apple.com/v1/catalog/$storefront/search".toHttpUrl().newBuilder()
             
             urlBuilder.addQueryParameter("term", query)
@@ -303,7 +150,6 @@ object AppleMusicCanvasProvider {
 
             val request = Request.Builder()
                 .url(urlBuilder.build())
-                .header("Authorization", "Bearer $token")
                 .header("Origin", "https://music.apple.com")
                 .header("Referer", "https://music.apple.com/")
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
@@ -311,7 +157,6 @@ object AppleMusicCanvasProvider {
 
             client.newCall(request).execute().use { response ->
                 if (response.code != 200) {
-                    AppleCanvasLogger.w("Search failed with status ${response.code}")
                     return@use null
                 }
 
@@ -343,7 +188,6 @@ object AppleMusicCanvasProvider {
                             nameLower.contains("session") || collectionLower.contains("session")
 
                     if (isBlacklisted) {
-                        AppleCanvasLogger.d("Skipping blacklisted result: '$resultName' (Album: '$resultCollectionName')")
                         continue
                     }
 
@@ -379,7 +223,6 @@ object AppleMusicCanvasProvider {
                         else if (albumFuzzy) score += 10
                     }
 
-                    AppleCanvasLogger.d("Result candidate: '$resultName' by '$resultArtistName' (Album: '$resultCollectionName') -> Score: $score")
                     scoredResults.add(score to obj)
                 }
 
@@ -387,7 +230,6 @@ object AppleMusicCanvasProvider {
 
                 for ((score, obj) in scoredResults) {
                     if (score < 12) {
-                        AppleCanvasLogger.d("skipping result with low score: $score")
                         continue
                     }
                     val attributes = obj.getAsJsonObject("attributes") ?: continue
@@ -426,11 +268,9 @@ object AppleMusicCanvasProvider {
                     }
 
                     if (targetAlbumId == null || targetAlbumId.startsWith("pl.")) {
-                        AppleCanvasLogger.d("skipping null or playlist albumId ($targetAlbumId) for $resultName")
                         continue
                     }
 
-                    AppleCanvasLogger.d("trying resolve for $targetAlbumId (from $objType)")
 
                     // Check editorialVideo directly in the search result
                     val ev = attributes.getAsJsonObject("editorialVideo")
@@ -439,7 +279,6 @@ object AppleMusicCanvasProvider {
                         if (!hlsUrl.isNullOrBlank()) {
                             val collName = attributes.get("collectionName")?.asString
                             val resolvedAlbumName = if (objType == "songs") collName else resultName
-                            AppleCanvasLogger.d("Found direct editorialVideo for $resultName (ID: $targetAlbumId)")
                             return@use CanvasArtwork(
                                 name = resultName,
                                 artist = resultArtistName,
@@ -463,7 +302,6 @@ object AppleMusicCanvasProvider {
                 null
             }
         } catch (e: Exception) {
-            AppleCanvasLogger.e("Error searching and fetching motion", e)
             null
         }
     }
@@ -477,13 +315,10 @@ object AppleMusicCanvasProvider {
     ): CanvasArtwork? = withContext(Dispatchers.IO) {
         if (albumId.startsWith("pl.")) return@withContext null
         try {
-            AppleCanvasLogger.d("fetching album $albumId")
-            val token = getOrFetchToken()
             val url = "https://amp-api.music.apple.com/v1/catalog/$storefront/albums/$albumId?extend=editorialVideo&include=tracks"
 
             val request = Request.Builder()
                 .url(url)
-                .header("Authorization", "Bearer $token")
                 .header("Origin", "https://music.apple.com")
                 .header("Referer", "https://music.apple.com/")
                 .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
@@ -491,7 +326,6 @@ object AppleMusicCanvasProvider {
 
             client.newCall(request).execute().use { response ->
                 if (response.code != 200) {
-                    AppleCanvasLogger.w("album fetch failed for $albumId: ${response.code}")
                     return@use null
                 }
 
@@ -512,7 +346,6 @@ object AppleMusicCanvasProvider {
                         nameLower.contains("today's hits") || nameLower.contains("session")
 
                 if (isBlacklisted) {
-                    AppleCanvasLogger.d("fetchMotionArtwork: ignoring blacklisted album '$albumName' ($albumId)")
                     return@use null
                 }
 
@@ -523,7 +356,6 @@ object AppleMusicCanvasProvider {
                 if (ev != null) {
                     val videoUrl = extractEditorialVideoUrl(ev)
                     if (!videoUrl.isNullOrBlank()) {
-                        AppleCanvasLogger.d("found editorialVideo for $finalTitle (album: $albumName, id: $albumId)")
                         return@use CanvasArtwork(
                             name = finalTitle,
                             artist = finalArtist,
@@ -533,11 +365,9 @@ object AppleMusicCanvasProvider {
                         )
                     }
                 }
-                AppleCanvasLogger.d("no editorialVideo for $albumId")
                 null
             }
         } catch (e: Exception) {
-            AppleCanvasLogger.e("error in fetchMotionArtwork for $albumId", e)
             null
         }
     }
@@ -566,7 +396,7 @@ object AppleMusicCanvasProvider {
     }
 
     private fun cacheKey(prefix: String, vararg parts: String): String {
-        return "$prefix|" + parts.joinToString("|") { it.trim().lowercase(Locale.ROOT) }
+        return "${RecordingComparison.VERSION}|${Locale.getDefault().toLanguageTag()}|$prefix|" + parts.joinToString("|") { it.trim().lowercase(Locale.ROOT) }
     }
 
     private fun artistMatches(requested: String, returned: String): Boolean {

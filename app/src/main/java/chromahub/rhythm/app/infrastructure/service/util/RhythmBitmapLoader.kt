@@ -115,7 +115,7 @@ class RhythmBitmapLoader(
                         return Futures.immediateFuture(copy)
                     }
                 } else {
-                    Log.w(TAG, "Cached artwork for URI $key was recycled or invalid, invalidating cache")
+                    Log.w(TAG, "Cached artwork was recycled or invalid, invalidating cache")
                     clearCacheLocked()
                 }
             }
@@ -143,10 +143,10 @@ class RhythmBitmapLoader(
                     val copy = createDefensiveCopy(softwareBmp) ?: softwareBmp
                     future.set(copy)
                 } else {
-                    future.setException(IllegalStateException("Failed to load bitmap from uri: $uri"))
+                    future.setException(IllegalStateException("Failed to load artwork"))
                 }
             } catch (t: Throwable) {
-                Log.e(TAG, "Failed to load bitmap from uri: $uri", t)
+                Log.e(TAG, "Failed to load artwork")
                 future.setException(t)
             }
         }

@@ -229,7 +229,11 @@ class RhythmApplication : Application(), ImageLoaderFactory {
             .build()
 
         return ImageLoader.Builder(this)
-            .okHttpClient(imageOkHttpClient)
+            .callFactory(okhttp3.Call.Factory { request ->
+                if (chromahub.rhythm.app.network.Purpose.artwork(request.url.host) != null)
+                    chromahub.rhythm.app.network.NetworkClient.genericHttpClient.newCall(request)
+                else imageOkHttpClient.newCall(request)
+            })
             .components {
                 add(chromahub.rhythm.app.util.coil.AudioArtworkKeyer())
                 add(chromahub.rhythm.app.util.coil.StreamingArtworkKeyer())

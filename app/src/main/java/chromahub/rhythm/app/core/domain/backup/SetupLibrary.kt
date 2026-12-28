@@ -125,15 +125,14 @@ internal fun inspectArtwork(context: Context, song: SongEntity) {
     }
 }
 
-internal suspend fun hasCandidate(context: Context, song: SongEntity): Boolean {
+internal suspend fun hasCandidate(context: Context, run: SetupRun, song: SongEntity): Boolean {
     val network = context.getSystemService(ConnectivityManager::class.java)
     val caps = checkNotNull(network.getNetworkCapabilities(network.activeNetwork))
     check(caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) &&
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
     check(song.title.isNotBlank() && song.artist.isNotBlank())
-    return checkNotNull(NetworkClient.lrclibApiService)
-        .searchLyrics(trackName = song.title, artistName = song.artist).isNotEmpty()
+    return NetworkClient.setupCandidate(run, song.title, song.artist)
 }
 
 internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, songs: List<SongEntity>) {

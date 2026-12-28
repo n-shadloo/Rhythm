@@ -54,6 +54,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.border
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import chromahub.rhythm.app.network.ProviderSettings
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.*
 import androidx.compose.material3.CircularWavyProgressIndicator
@@ -221,7 +223,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                     Spacer(modifier = Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = stringResource(if (integrationsEnabled) R.string.status_active else R.string.status_disabled),
+                            text = stringResource(if (integrationsEnabled) R.string.status_active else R.string.provider_local),
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
@@ -248,6 +250,10 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
             item { Spacer(modifier = Modifier.height(8.dp)) }
 
 
+            item {
+                Text(stringResource(R.string.provider_privacy), style = MaterialTheme.typography.bodyMedium)
+            }
+
             // API Services
             item {
                 Text(
@@ -258,7 +264,24 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
                 )
+                val options by appSettings.providers.choices.collectAsState()
                 val apiServiceItems = buildList {
+                    for ((option, title) in listOf(
+                        ProviderSettings.MOBILE to R.string.provider_mobile,
+                        ProviderSettings.CHARGING to R.string.provider_charging,
+                        ProviderSettings.ITUNES to R.string.provider_itunes,
+                        ProviderSettings.NOTES to R.string.provider_notes
+                    )) {
+                        add(toMaterial3SettingsItem(context, hapticFeedback = hapticFeedback, item = SettingItem(
+                            icon = null,
+                            title = stringResource(title),
+                            description = null,
+                            enabled = integrationsEnabled,
+                            toggleState = option in options,
+                            onToggleChange = { appSettings.providers.set(option, it) }
+                        )))
+                    }
+
                     if (chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER) {
                         add(
                             toMaterial3SettingsItem(
@@ -404,6 +427,9 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                 )
             }
 
+            item { ProviderKey(appSettings.providers, ProviderSettings.YOUTUBE_KEY, R.string.provider_youtube_key) }
+            item { ProviderKey(appSettings.providers, ProviderSettings.APPLE_KEY, R.string.provider_apple_key) }
+
             item { Spacer(modifier = Modifier.height(16.dp)) }
 
             item {
@@ -452,6 +478,46 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                 context = context,
                 haptic = hapticFeedback
             )
+        }
+    }
+}
+
+@Composable
+private fun ProviderKey(settings: ProviderSettings, name: String, label: Int) {
+    // Never put the input or a decrypted key in saved state.
+    val value = remember { TextFieldState() }
+    var stored by remember { mutableStateOf(settings.prefs.contains(name)) }
+    var failed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun save(secret: String) {
+        busy = true
+        scope.launch {
+            failed = !kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                settings.saveCredential(name, secret)
+            }
+            if (!failed) {
+                value.edit { replace(0, length, "") }
+                stored = secret.isNotEmpty()
+            }
+            busy = false
+        }
+    }
+    Column {
+        OutlinedSecureTextField(
+            state = value, enabled = !busy,
+            label = { Text(stringResource(label)) },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (failed) Text(stringResource(R.string.provider_failed), color = MaterialTheme.colorScheme.error)
+        else if (stored) Text(stringResource(R.string.provider_stored))
+        Row {
+            TextButton(onClick = { save(value.text.toString()) }, enabled = !busy && value.text.isNotBlank()) {
+                Text(stringResource(R.string.provider_save))
+            }
+            if (stored) TextButton(onClick = { save("") }, enabled = !busy) {
+                Text(stringResource(R.string.provider_forget))
+            }
         }
     }
 }

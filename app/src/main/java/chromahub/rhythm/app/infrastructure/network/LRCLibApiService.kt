@@ -74,3 +74,11 @@ data class LrcLibLyrics(
      */
     fun getPlainLyricsOrNull(): String? = if (plainLyrics.isNullOrBlank()) null else plainLyrics
 }
+
+internal fun List<LrcLibLyrics>.validated(): List<LrcLibLyrics> {
+    val rows: List<LrcLibLyrics?> = this
+    if (rows.any { row -> row == null || row.id <= 0 || row.trackName.isNullOrBlank() || row.artistName.isNullOrBlank() }) {
+        throw ProviderFailure(Block.MALFORMED)
+    }
+    return this
+}

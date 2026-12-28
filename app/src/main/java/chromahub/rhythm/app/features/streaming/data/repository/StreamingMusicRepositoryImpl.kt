@@ -2511,12 +2511,13 @@ class StreamingMusicRepositoryImpl(
                             // Prefer the Deezer artist image over album art; look each artist up
                             // at most once per cache TTL.
                             val key = normalizeKey(artist.name)
-                            val cached = deezerArtistImageCache.get(key)
+                            val query = "${chromahub.rhythm.app.network.RecordingComparison.VERSION}/${java.util.Locale.getDefault()}/$key"
+                            val cached = deezerArtistImageCache.get(query)
                             val imageUrl = if (cached != null) {
                                 cached.imageUrl
                             } else {
                                 lookups++
-                                lookUpDeezerArtistImage(deezerService, artist.name, key)
+                                lookUpDeezerArtistImage(deezerService, artist.name, query)
                             }
                             val enrichedArtist = if (imageUrl != null) artist.copy(artworkUri = imageUrl) else artist
 
@@ -2560,15 +2561,14 @@ class StreamingMusicRepositoryImpl(
             val imageUrl = deezerArtist?.let {
                 // Choose best quality image available
                 listOf(it.pictureXl, it.pictureBig, it.pictureMedium, it.picture)
-                    .firstOrNull { url -> !url.isNullOrEmpty() }
+                    .firstOrNull { url -> url != null && NetworkClient.isArtworkUrl(url) }
             }
-            deezerArtistImageCache.put(key, imageUrl)
+            if (imageUrl != null || searchResponse.data.isEmpty()) deezerArtistImageCache.put(key, imageUrl)
             imageUrl
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w("StreamingMusicRepo", "Failed to fetch Deezer image for $artistName: ${e.message}")
-            deezerArtistImageCache.markFailed(key)
+            Log.w("StreamingMusicRepo", "Deezer image unavailable")
             null
         }
     }

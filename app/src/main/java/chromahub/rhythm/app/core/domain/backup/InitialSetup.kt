@@ -22,7 +22,7 @@ internal class InitialSetup(
     private val original: RhythmDatabase,
     private val session: RestoreSession,
     private val revision: () -> String = { inventory(context) },
-    private val lookup: suspend (SongEntity) -> Boolean = { hasCandidate(context, it) },
+    private val lookup: (suspend (SongEntity) -> Boolean)? = null,
     private val progress: (SetupProgress) -> Unit = {}
 ) {
     private val dao = session.catalog.setup()
@@ -121,7 +121,7 @@ internal class InitialSetup(
                         }
                         else -> {
                             val candidate = try {
-                                lookup(song)
+                                lookup?.invoke(song) ?: hasCandidate(context, run, song)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Exception) {

@@ -171,10 +171,10 @@ object ImageUtils {
                 // Disable success logging entirely to eliminate main thread overhead
                 // Success is implied by the image being displayed
             },
-            onError = { _, result ->
+            onError = { _, _ ->
                 // Only log critical errors occasionally to reduce overhead
                 if (System.currentTimeMillis() % 100 == 0L) {
-                    Log.w(TAG, "Image load error: ${result.throwable.message}")
+                    Log.w(TAG, "Image unavailable")
                 }
             }
         )
@@ -206,25 +206,8 @@ object ImageUtils {
                     .build()
                 val result = coil.Coil.imageLoader(context).execute(request)
                 val bitmapDrawable = result.drawable as? android.graphics.drawable.BitmapDrawable
-                if (bitmapDrawable != null) {
-                    return bitmapDrawable.bitmap.copy(Bitmap.Config.ARGB_8888, false)
-                }
-                val bytes = (result.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    ?: run {
-                        val url = java.net.URL(uri.toString())
-                        val peekOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        val conn = url.openConnection()
-                        conn.connectTimeout = 3000
-                        conn.readTimeout = 5000
-                        conn.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it, null, peekOpts) }
-                        val sample = calculateInSampleSize(peekOpts.outWidth, peekOpts.outHeight, maxSize)
-                        val conn2 = url.openConnection()
-                        conn2.connectTimeout = 3000
-                        conn2.readTimeout = 5000
-                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
-                        conn2.getInputStream().use { android.graphics.BitmapFactory.decodeStream(it, null, opts) }
-                    }
-                bytes
+                // A failed Coil request may be a policy denial. Never retry outside its client.
+                bitmapDrawable?.bitmap?.copy(Bitmap.Config.ARGB_8888, false)
             } else {
                 val peekOpts = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 context.contentResolver.openInputStream(uri)?.use { stream ->
@@ -239,7 +222,8 @@ object ImageUtils {
                 }
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error loading artwork bitmap for $uri", e)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Log.w(TAG, "Artwork bitmap unavailable")
             null
         }
     }
