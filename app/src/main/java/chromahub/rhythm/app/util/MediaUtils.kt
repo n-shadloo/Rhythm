@@ -109,9 +109,8 @@ data class PendingLyricsWriteRequest(
  * Data class representing a pending delete request for Android 10/11+
  */
 data class PendingDeleteRequest(
-    val intentSender: IntentSender,
-    val song: Song,
-    val version: Long
+    val intentSender: IntentSender?,
+    val operation: String
 )
 
 /**

@@ -223,7 +223,10 @@ data class Playlist(
     val songs: List<Song> = emptyList(),
     val dateCreated: Long = System.currentTimeMillis(),
     val dateModified: Long = System.currentTimeMillis(),
-    val artworkUri: Uri? = null
+    val artworkUri: Uri? = null,
+    val revision: Long = 0,
+    val unavailableCount: Int = 0,
+    val reviewIds: List<String> = emptyList()
 ) : Parcelable {
     val isDefault: Boolean
         get() = id in DEFAULT_PLAYLIST_IDS

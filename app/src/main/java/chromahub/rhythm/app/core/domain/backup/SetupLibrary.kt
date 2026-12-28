@@ -202,7 +202,7 @@ internal suspend fun preparePlaylists(db: RhythmDatabase, settings: AppSettings,
     }
 }
 
-internal fun checkReferences(context: Context, db: RhythmDatabase) {
+internal fun checkReferences(context: Context, db: RhythmDatabase) = db.runInTransaction {
     val sql = db.openHelper.writableDatabase
     RestoreGeneration.integrity(sql)
     sql.query("""SELECT 1 FROM playlist_songs p LEFT JOIN songs s ON s.id=p.songId

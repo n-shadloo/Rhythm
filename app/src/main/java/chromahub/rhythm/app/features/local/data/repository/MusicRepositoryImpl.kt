@@ -9,7 +9,6 @@ import chromahub.rhythm.app.shared.data.model.ScanProgress
 import chromahub.rhythm.app.core.domain.scan.MediaInventory
 import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
 import chromahub.rhythm.app.core.domain.scan.editCatalog
-import chromahub.rhythm.app.core.domain.scan.retireDeletedAsset
 import chromahub.rhythm.app.core.domain.scan.StableDateAddedResolver
 import chromahub.rhythm.app.core.domain.backup.BackupRestoreManager
 
@@ -192,7 +191,6 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
     // Room database for persistent storage backend
     private val roomDb by lazy { database ?: RhythmDatabase.getInstance(context) }
     val songDao by lazy { roomDb.songDao() }
-    val playlistDao by lazy { roomDb.playlistDao() }
     private val queryDelegate by lazy { LibraryQueryDelegate(songDao, roomDb.artistDao()) }
     private val lyricsDelegate by lazy { LyricsRepositoryDelegate(context, roomDb) }
 
@@ -5560,9 +5558,9 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
      * Saves custom playlist artwork URI to local storage and database.
      * If artworkUri is null, removes custom image and updates database.
      */
-    suspend fun savePlaylistArtwork(playlistId: String, artworkUri: Uri?): Uri? = withContext(Dispatchers.IO) {
+    suspend fun savePlaylistArtwork(before: Playlist, artworkUri: Uri?): Uri? = withContext(Dispatchers.IO) {
         try {
-            val fileName = "${playlistId}.jpg".replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            val fileName = "${before.id}-${java.util.UUID.randomUUID()}.jpg".replace(Regex("[^a-zA-Z0-9._-]"), "_")
             val imageDir = File(context.filesDir, "playlist_images")
             if (!imageDir.exists()) {
                 imageDir.mkdirs()
@@ -5570,35 +5568,24 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             val file = File(imageDir, fileName)
 
             if (artworkUri == null) {
-                if (file.exists()) {
-                    file.delete()
-                }
-                playlistDao.updateArtworkForPlaylist(playlistId, null)
+                PlaylistStore(roomDb).update(before, artwork = null)
                 null
             } else {
-                context.contentResolver.openInputStream(artworkUri)?.use { inputStream ->
+                checkNotNull(context.contentResolver.openInputStream(artworkUri)).use { inputStream ->
                     file.outputStream().use { outputStream ->
                         inputStream.copyTo(outputStream)
                     }
                 }
-                val newUri = Uri.fromFile(file).buildUpon().appendQueryParameter("t", System.currentTimeMillis().toString()).build()
-                playlistDao.updateArtworkForPlaylist(playlistId, newUri.toString())
+                val newUri = Uri.fromFile(file)
+                PlaylistStore(roomDb).update(before, artwork = newUri)
                 newUri
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save playlist artwork", e)
-            null
+            throw e
         }
     }
     
-    /**
-     * Deletes a song from local database and invalidates local caches.
-     */
-    suspend fun deleteSong(song: Song, version: Long) = withContext(Dispatchers.IO) {
-        check(roomDb.retireDeletedAsset(appSettings, song.id, song.uri.toString(), version))
-        clearInMemoryCaches()
-    }
-
     /**
      * Clears all in-memory caches
      */

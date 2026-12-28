@@ -809,12 +809,13 @@ fun LibraryScreen(
                 if (songsToAddToPlaylist.size == 1) {
                     onAddSongToPlaylist(songsToAddToPlaylist.first(), playlist.id)
                 } else {
-                    val (successCount, playlistName) = musicViewModel.addSongsToPlaylist(songsToAddToPlaylist, playlist.id)
-                    Toast.makeText(
-                        context,
-                        "Added $successCount songs to $playlistName",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    musicViewModel.addSongsToPlaylist(songsToAddToPlaylist, playlist.id) { successCount, playlistName ->
+                        Toast.makeText(
+                            context,
+                            "Added $successCount songs to $playlistName",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                 }
                 scope.launch {
                     addToPlaylistSheetState.hide()

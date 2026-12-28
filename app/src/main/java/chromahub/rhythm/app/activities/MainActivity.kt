@@ -284,29 +284,36 @@ class MainActivity : AppCompatActivity() {
                     val lastCrashLog by appSettings.lastCrashLog.collectAsState() // Observe last crash log
 
                     val pendingDeleteRequest by musicViewModel.pendingDeleteRequest.collectAsState()
+                    var launchedDelete by rememberSaveable { mutableStateOf<String?>(null) }
+                    val legacyWriteLauncher = rememberLauncherForActivityResult(
+                        contract = ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        val operation = launchedDelete
+                        launchedDelete = null
+                        if (operation != null) musicViewModel.deletionResult(operation, granted)
+                    }
                     val deletePermissionLauncher = rememberLauncherForActivityResult(
                         contract = ActivityResultContracts.StartIntentSenderForResult()
                     ) { result ->
-                        if (result.resultCode == RESULT_OK) {
-                            val pending = musicViewModel.pendingDeleteRequest.value
-                            if (pending != null) {
-                                musicViewModel.completeSongDeletion(pending.song)
-                            }
-                        } else {
-                            musicViewModel.cancelPendingDelete()
-                        }
+                        val operation = launchedDelete
+                        launchedDelete = null
+                        if (operation != null) musicViewModel.deletionResult(operation, result.resultCode == RESULT_OK)
                     }
 
                     LaunchedEffect(pendingDeleteRequest) {
-                        pendingDeleteRequest?.let { pending ->
+                        pendingDeleteRequest?.takeIf { launchedDelete == null }?.let { pending ->
+                            launchedDelete = pending.operation
                             try {
-                                val intentSenderRequest = IntentSenderRequest.Builder(
-                                    pending.intentSender
-                                ).build()
-                                deletePermissionLauncher.launch(intentSenderRequest)
+                                val sender = pending.intentSender
+                                if (sender == null) {
+                                    legacyWriteLauncher.launch(android.Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                                } else {
+                                    deletePermissionLauncher.launch(IntentSenderRequest.Builder(sender).build())
+                                }
                             } catch (e: Exception) {
                                 android.util.Log.e("MainActivity", "Failed to launch delete permission request", e)
-                                musicViewModel.cancelPendingDelete()
+                                launchedDelete = null
+                                musicViewModel.deletionResult(pending.operation, false)
                             }
                         }
                     }
@@ -1205,13 +1212,11 @@ class MainActivity : AppCompatActivity() {
         try {
             mediaRouter?.removeCallback(mediaRouterCallback)
         } catch (_: Exception) {}
-        musicViewModel.ensurePlaylistsSaved()
     }
 
     override fun onDestroy() {
         if (setupOnly) return super.onDestroy()
         Log.d(TAG, "MainActivity onDestroy - cleaning up resources")
-        musicViewModel.ensurePlaylistsSaved()
         
         // Cancel all tracked coroutine jobs to prevent memory leaks
         lifecycleScopeJobs.forEach { job ->

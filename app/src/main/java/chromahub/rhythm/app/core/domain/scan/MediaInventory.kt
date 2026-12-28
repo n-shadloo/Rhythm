@@ -71,6 +71,41 @@ internal open class MediaInventory(private val context: Context) {
         }
     }
 
+    // An ordinary scan hides trash and pending rows. Check all mounted volumes without
+    // library filters, including same-sized candidates at a different path or row ID.
+    open suspend fun lost(asset: AssetEvidence): Boolean {
+        val before = volumes()
+        if (before.none { it.volume == asset.volume && it.epoch == asset.epoch }) return false
+        for (stamp in before) {
+            val collection = MediaStore.Audio.Media.getContentUri(stamp.volume)
+            val columns = arrayOf("_id", "_data", "_size")
+            val cursor = if (Build.VERSION.SDK_INT >= 30) {
+                context.contentResolver.query(collection, columns, android.os.Bundle().apply {
+                    putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE)
+                    putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE)
+                }, null)
+            } else {
+                @Suppress("DEPRECATION")
+                val all = if (Build.VERSION.SDK_INT == 29) MediaStore.setIncludePending(collection) else collection
+                context.contentResolver.query(all, columns, null, null, null)
+            }
+            cursor?.use { rows ->
+                val count = rows.count
+                var visited = 0
+                while (rows.moveToNext()) {
+                    visited++
+                    val uri = Uri.withAppendedPath(collection, rows.getString(0))
+                    if (uri.toString() == asset.locator || (asset.path != null && rows.getString(1) == asset.path))
+                        return false
+                    if ((rows.getLong(2) <= 0 || rows.getLong(2) == asset.size) &&
+                        fingerprint(uri, rows.getLong(2)).first == asset.sha256) return false
+                }
+                if (count != visited) return false
+            } ?: return false
+        }
+        return before == volumes() && asset.path?.let { java.io.File(it).exists() } != true
+    }
+
     open fun query(volume: String, projection: Array<String>): Cursor? =
         context.contentResolver.query(MediaStore.Audio.Media.getContentUri(volume), projection,
             null, null, "date_added DESC")

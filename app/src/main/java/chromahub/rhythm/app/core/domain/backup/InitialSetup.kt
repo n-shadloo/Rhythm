@@ -236,7 +236,7 @@ private suspend fun verifyPreservation(
         check(before == after || (before.active == true && after.active == null &&
             before.copy(active = null, validUntil = after.validUntil) == after))
     }
-    for ((table, order) in SnapshotStores.tables(17)) {
+    for ((table, order) in SnapshotStores.tables(18)) {
         val appendOnly = table !in SnapshotStores.tables(14) || table in setOf("personal_operations", "personal_subjects", "personal_effects")
         if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue

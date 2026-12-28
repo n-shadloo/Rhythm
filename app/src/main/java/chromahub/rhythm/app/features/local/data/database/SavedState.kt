@@ -27,11 +27,17 @@ interface SavedStateDao {
     @Insert
     suspend fun preserve(links: List<SavedLink>)
 
+    @Query("SELECT original FROM personal_links WHERE source=:source ORDER BY ordinal")
+    suspend fun parts(source: String): List<String>
+
     @Query("SELECT * FROM personal_links ORDER BY source, ordinal")
     suspend fun links(): List<SavedLink>
 
     @Query("SELECT songId FROM personal_favorites ORDER BY ordinal")
     suspend fun favorites(): List<String>
+
+    @Query("DELETE FROM personal_favorites WHERE songId=:id")
+    suspend fun removeFavorite(id: String)
 
     @Query("DELETE FROM personal_favorites")
     suspend fun clearFavorites()

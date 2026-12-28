@@ -46,6 +46,19 @@ internal data class SavedQueue(
             traversal = traversal.filter { it in tokens }, index = present.indexOf(slots[index]))
     }
 
+    fun without(id: String): SavedQueue? {
+        val remaining = slots.filterNot { it.id == id }
+        if (remaining.isEmpty()) return null
+        val tokens = remaining.mapTo(hashSetOf()) { it.token }
+        val current = slots[index].token
+        val order = traversal.ifEmpty { slots.map { it.token } }
+        val target = order.drop(order.indexOf(current)).firstOrNull { it in tokens }
+            ?: order.first { it in tokens }
+        return copy(slots = remaining, original = original.filter { it in tokens },
+            traversal = traversal.filter { it in tokens }, index = remaining.indexOfFirst { it.token == target },
+            position = if (current == target) position else 0, listenToken = listenToken.takeIf { current == target })
+    }
+
     fun retainMissing(previous: SavedQueue?, missing: Set<String>): SavedQueue {
         if (previous == null || missing.isEmpty()) return this
         val active = slots.mapTo(hashSetOf()) { it.token }

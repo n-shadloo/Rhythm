@@ -4167,8 +4167,8 @@ private fun LocalNavigationContent(
                                 onPlayPlaylistShuffled(playlist)
                             },
                             onSongClick = onPlaySong,
-                            onPlaySongFromPlaylist = { song, playlistSongs ->
-                                viewModel.playSongFromContext(song, playlistSongs, playlist.name)
+                            onPlaySongFromPlaylist = { song, _ ->
+                                viewModel.playPlaylist(playlist, start = song)
                             },
                             onBack = {
                                 navigateBackOrToLanding()
@@ -4191,10 +4191,10 @@ private fun LocalNavigationContent(
                             onAddSongsToPlaylist = {},
                             onSkipNext = onSkipNext,
                             onReorderSongs = { fromIndex, toIndex ->
-                                viewModel.reorderPlaylistSongs(playlistId, fromIndex, toIndex)
+                                viewModel.reorderPlaylistSongs(playlist, fromIndex, toIndex)
                             },
                             onUpdatePlaylistSongs = { newSongList ->
-                                viewModel.updatePlaylistSongs(playlistId, newSongList)
+                                viewModel.updatePlaylistSongs(playlist, newSongList)
                             },
                             onPlayNext = { song ->
                                 viewModel.playNext(song)
@@ -4890,16 +4890,17 @@ private fun LocalNavigationContent(
                                                     Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                                 }
                                             } else {
-                                                val (successCount, playlistName) = viewModel.addSongsToPlaylist(
+                                                viewModel.addSongsToPlaylist(
                                                     songsToAdd,
                                                     targetPlaylistId
-                                                )
-                                                val message = when {
-                                                    successCount == 0 -> "No songs added - they may already be in the playlist"
-                                                    successCount == songsToAdd.size -> "Added $successCount songs to $playlistName"
-                                                    else -> "Added $successCount of ${songsToAdd.size} songs to $playlistName"
+                                                ) { successCount, playlistName ->
+                                                    val message = when {
+                                                        successCount == 0 -> "No songs added - they may already be in the playlist"
+                                                        successCount == songsToAdd.size -> "Added $successCount songs to $playlistName"
+                                                        else -> "Added $successCount of ${songsToAdd.size} songs to $playlistName"
+                                                    }
+                                                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                                 }
-                                                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                                             }
                                             viewModel.clearTargetPlaylistForAddingSongs()
                                             navigateBackOrToLanding()

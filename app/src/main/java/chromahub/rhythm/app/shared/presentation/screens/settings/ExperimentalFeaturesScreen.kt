@@ -223,6 +223,10 @@ fun LabsSettingsScreen(
     val statusBarTickerEnabled by uiPrefs.statusBarTickerEnabled.collectAsState()
     val stallMonitorEnabled by appSettings.mainThreadStallMonitorEnabled.collectAsState()
     val playlistSyncUri by appSettings.playlistSyncUri.collectAsState()
+    val playlistWork by remember(context) {
+        androidx.work.WorkManager.getInstance(context).getWorkInfosForUniqueWorkFlow(
+            chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.UNIQUE_WORK_NAME)
+    }.collectAsState(initial = emptyList())
 
     val listenBrainzToken by streamingPrefs.listenBrainzToken.collectAsState()
     val libreFmSessionKey by streamingPrefs.libreFmSessionKey.collectAsState()
@@ -480,6 +484,8 @@ fun LabsSettingsScreen(
                             title = stringResource(R.string.exp_auto_sync),
                             description = if (playlistSyncUri.isNullOrBlank()) {
                                 stringResource(R.string.exp_m3u8_keep_synced)
+                            } else if (playlistWork.any { it.state == androidx.work.WorkInfo.State.FAILED }) {
+                                stringResource(R.string.playlist_sync_review)
                             } else {
                                 stringResource(R.string.exp_m3u8_syncing)
                             },

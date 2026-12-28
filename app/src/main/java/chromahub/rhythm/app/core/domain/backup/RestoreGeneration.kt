@@ -319,6 +319,8 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         read { room ->
             room.runInTransaction {
                 val db = room.openHelper.writableDatabase
+                db.execSQL("UPDATE personal_deletions SET stage='held' WHERE stage IN ('intent','consent','provider')")
+                db.execSQL("UPDATE personal_documents SET state='held'")
                 db.execSQL("UPDATE personal_subjects SET reserved=NULL WHERE reserved IS NOT NULL")
                 db.execSQL("""UPDATE personal_effects SET state='held'
                     WHERE state IN ('queued','intent')""")

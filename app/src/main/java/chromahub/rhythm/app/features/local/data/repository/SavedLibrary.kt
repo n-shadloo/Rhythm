@@ -6,8 +6,6 @@ import chromahub.rhythm.app.features.local.data.database.Favorite
 import chromahub.rhythm.app.features.local.data.database.PlaybackCheckpoint
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.SavedLink
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
-import chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity
 import chromahub.rhythm.app.infrastructure.service.player.SavedQueue
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.Playlist
@@ -73,12 +71,7 @@ internal class SavedLibrary(
         val legacy = (prefs["playlists"] as? String)?.let { gson.fromJson(it, Array<Playlist>::class.java) }
         for (playlist in legacy.orEmpty()) {
             if (playlists.getPlaylistById(playlist.id) != null) continue
-            playlists.insertPlaylist(PlaylistEntity(playlist.id, playlist.name, playlist.dateCreated,
-                playlist.dateModified, playlist.artworkUri?.toString()))
-            db.songDao().storeStreams(playlist.songs)
-            playlists.insertPlaylistSongs(playlist.songs.distinctBy { it.id }.mapIndexed { i, song ->
-                PlaylistSongEntity(playlist.id, song.id, i)
-            })
+            PlaylistStore(db).create(playlist.copy(songs = playlist.songs.distinctBy { it.id }), legacy = true)
         }
         for (playlist in playlists.getAllPlaylists()) {
             val source = "playlist/" + playlist.id
@@ -115,10 +108,12 @@ internal class SavedLibrary(
     }
 
     private suspend fun writeFavorites(ids: List<String>) {
-        state.clearFavorites()
-        state.insertFavorites(ids.mapIndexed { i, id -> Favorite(id, i) })
-        if (playlists.getPlaylistById("1") != null) {
-            playlists.updatePlaylistSongs("1", ids.mapIndexed { i, id -> PlaylistSongEntity("1", id, i) })
+        if (playlists.getPlaylistById("1") != null && playlists.getSongIdsForPlaylist("1") != ids) {
+            val store = PlaylistStore(db)
+            store.replace("1", store.revision("1"), ids, touch = false)
+        } else {
+            state.clearFavorites()
+            state.insertFavorites(ids.mapIndexed { i, id -> Favorite(id, i) })
         }
     }
 
@@ -134,6 +129,7 @@ internal class SavedLibrary(
             if (change != null) {
                 db.songDao().storeStreams(streams)
                 change(ids)
+                ids.removeAll(db.playlistState().deleted().toSet())
                 writeFavorites(ids.toList())
             }
             ids
@@ -161,6 +157,8 @@ internal class SavedLibrary(
                 val current = importOnce()
                 if (current != expected || settings.queueEpoch != expected.epoch ||
                     !settings.queuePersistenceEnabled.value) return@withTransaction null
+                val retired = db.playlistState().deleted().toSet()
+                if (queue?.slots?.any { it.id in retired } == true) return@withTransaction null
                 db.songDao().storeStreams(streams)
                 current.copy(revision = current.revision + 1, payload = queue?.encode()).also { state.save(it) }
             }

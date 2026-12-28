@@ -11,6 +11,10 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.util.Log
+import androidx.room.withTransaction
+import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.repository.PlaylistStore
+import chromahub.rhythm.app.features.local.data.repository.PlaylistSync
 import androidx.documentfile.provider.DocumentFile
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.shared.data.model.Song
@@ -35,7 +39,7 @@ object PlaylistImportExportUtils {
     /**
      * Gets the directory path from the M3U file URI for resolving relative paths.
      */
-    private fun getM3uDirectoryPath(context: Context, m3uUri: Uri): String? {
+    internal fun getM3uDirectoryPath(context: Context, m3uUri: Uri): String? {
         return try {
             when (m3uUri.scheme) {
                 "content" -> {
@@ -123,11 +127,14 @@ object PlaylistImportExportUtils {
                     exportDir.mkdirs()
                 }
                 val file = File(exportDir, fileName)
-                
+                check(file.createNewFile())
                 when (format) {
                     PlaylistExportFormat.JSON -> exportToJson(playlist, file)
-                    PlaylistExportFormat.M3U -> file.writeText(PlaylistSerializer.serializeM3u(playlist, false))
-                    PlaylistExportFormat.M3U8 -> file.writeText(PlaylistSerializer.serializeM3u(playlist, true))
+                    PlaylistExportFormat.M3U, PlaylistExportFormat.M3U8 -> {
+                        val bytes = PlaylistSerializer.serializeM3u(playlist, format == PlaylistExportFormat.M3U8).toByteArray()
+                        file.writeBytes(bytes)
+                        check(file.readBytes().contentEquals(bytes))
+                    }
                     PlaylistExportFormat.PLS -> file.writeText(PlaylistSerializer.serializePls(playlist))
                     PlaylistExportFormat.XSPF -> file.writeText(PlaylistSerializer.serializeXspf(playlist))
                     PlaylistExportFormat.WPL -> file.writeText(PlaylistSerializer.serializeWpl(playlist))
@@ -154,6 +161,7 @@ object PlaylistImportExportUtils {
         userSelectedDirectoryUri: Uri? = null
     ): Result<File> {
         return try {
+            check(playlists.map { sanitizeFileName(it.name).lowercase() }.distinct().size == playlists.size)
             val fileName = "RhythmPlaylists_${getCurrentTimestamp()}.zip"
             
             // Use user-selected directory if provided, otherwise use default
@@ -167,6 +175,7 @@ object PlaylistImportExportUtils {
                     exportDir.mkdirs()
                 }
                 val file = File(exportDir, fileName)
+                check(file.createNewFile())
                 createPlaylistsZip(context, playlists, format, file)
                 file
             }
@@ -253,7 +262,8 @@ object PlaylistImportExportUtils {
             val inputStream = context.contentResolver.openInputStream(uri)
                 ?: return Result.failure(IllegalArgumentException("Cannot open file"))
             
-            val content = inputStream.bufferedReader().use { it.readText() }
+            val bytes = inputStream.use { it.readBytes() }
+            val content = M3uDocument(bytes).text
             if (content.isBlank()) {
                 return Result.failure(IllegalArgumentException("Selected file is empty"))
             }
@@ -279,12 +289,15 @@ object PlaylistImportExportUtils {
                 else -> null
             }
 
+            val db = RhythmDatabase.getInstance(context)
+            val assets = CurrentAsset(context, db)
             val defaultName = fileName.substringBeforeLast(".")
             val playlist = when (resolvedFormat) {
                 "json" -> importFromJson(content, availableSongs)
                 "m3u" -> {
                     val parsed = PlaylistSerializer.parseM3u(content)
-                    buildImportedPlaylist(parsed.name ?: defaultName, parsed.entries, availableSongs, m3uDirectory)
+                    val songs = PlaylistSync(db, assets).resolve(parsed.entries, m3uDirectory)
+                    Playlist(UUID.randomUUID().toString(), parsed.name ?: defaultName, songs)
                 }
                 "pls" -> {
                     val parsed = PlaylistSerializer.parsePls(content)
@@ -301,12 +314,20 @@ object PlaylistImportExportUtils {
                 else -> return Result.failure(IllegalArgumentException("Unsupported or unrecognized file format"))
             }
             
-            val assets = CurrentAsset(context)
-            require(playlist.songs.all { !it.isCatalogItem() || assets.resolve(it.id)?.uri == it.uri }) {
-                "Playlist references an unavailable asset"
+            if (resolvedFormat != "m3u") require(playlist.songs.all {
+                !it.isCatalogItem() || assets.resolve(it.id)?.uri == it.uri
+            }) { "Playlist references an unavailable asset" }
+            val committed = db.withTransaction {
+                if (resolvedFormat == "m3u") {
+                    check(db.playlistState().document(uri.toString()) == null) { "Use Sync now for a managed playlist" }
+                    check(context.contentResolver.openInputStream(uri)?.use { it.readBytes().contentEquals(bytes) } == true)
+                }
+                val copy = if (db.playlistDao().getAllPlaylists().any { it.name == playlist.name })
+                    playlist.copy(name = "${playlist.name} (Imported)") else playlist
+                PlaylistStore(db).create(copy)
+                copy
             }
-            Log.d(TAG, "Successfully imported playlist '${playlist.name}' with ${playlist.songs.size} songs")
-            Result.success(playlist)
+            Result.success(committed)
         } catch (e: RhythmBackupDetectedException) {
             // Re-throw so the ViewModel can redirect to batch import
             throw e
@@ -351,7 +372,7 @@ object PlaylistImportExportUtils {
             availableSongs = availableSongs,
             baseDirectory = m3uDirectory
         )
-        require(matchedSongs.size == entries.distinctBy { it.location }.size) { "Unresolved playlist location" }
+        require(matchedSongs.size == entries.size) { "Unresolved playlist location" }
         return Playlist(
             id = System.currentTimeMillis().toString(),
             name = name,
@@ -475,9 +496,17 @@ object PlaylistImportExportUtils {
         val directory = DocumentFile.fromTreeUri(context, directoryUri)
             ?: throw IllegalArgumentException("Cannot access selected directory")
         
+        check(directory.canRead() && directory.canWrite())
         val documentFile = directory.createFile(format.mimeType, fileName)
             ?: throw IllegalArgumentException("Cannot create file in selected directory")
         
+        if (format == PlaylistExportFormat.M3U || format == PlaylistExportFormat.M3U8) {
+            val bytes = PlaylistSerializer.serializeM3u(playlist, format == PlaylistExportFormat.M3U8).toByteArray()
+            check(context.contentResolver.openInputStream(documentFile.uri)?.use { it.read() == -1 } == true)
+            checkNotNull(context.contentResolver.openOutputStream(documentFile.uri, "wt")).use { it.write(bytes) }
+            check(context.contentResolver.openInputStream(documentFile.uri)?.use { it.readBytes().contentEquals(bytes) } == true)
+            return File(directory.uri.path ?: "user_selected", fileName)
+        }
         context.contentResolver.openOutputStream(documentFile.uri)?.use { outputStream ->
             when (format) {
                 PlaylistExportFormat.JSON -> {
@@ -502,8 +531,7 @@ object PlaylistImportExportUtils {
                     val json = GsonUtils.gson.toJson(exportData)
                     outputStream.write(json.toByteArray())
                 }
-                PlaylistExportFormat.M3U -> outputStream.write(PlaylistSerializer.serializeM3u(playlist, false).toByteArray(Charsets.UTF_8))
-                PlaylistExportFormat.M3U8 -> outputStream.write(PlaylistSerializer.serializeM3u(playlist, true).toByteArray(Charsets.UTF_8))
+                PlaylistExportFormat.M3U, PlaylistExportFormat.M3U8 -> error("Handled above")
                 PlaylistExportFormat.PLS -> outputStream.write(PlaylistSerializer.serializePls(playlist).toByteArray(Charsets.UTF_8))
                 PlaylistExportFormat.XSPF -> outputStream.write(PlaylistSerializer.serializeXspf(playlist).toByteArray(Charsets.UTF_8))
                 PlaylistExportFormat.WPL -> outputStream.write(PlaylistSerializer.serializeWpl(playlist).toByteArray(Charsets.UTF_8))

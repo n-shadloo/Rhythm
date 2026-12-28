@@ -57,7 +57,7 @@ internal class ServiceQueue(
             }
         }
         scope.launch {
-            db.recordingDao().bindingChanges().collect {
+            db.invalidationTracker.createFlow("personal_bindings", "personal_recordings").collect {
                 runCatching { rebind() }.onFailure { Log.w("ServiceQueue", "Cannot refresh queue", it) }
             }
         }
@@ -78,6 +78,25 @@ internal class ServiceQueue(
     }
 
     private suspend fun rebind() {
+        val retired = db.playlistState().deleted().toSet()
+        if (retired.isNotEmpty()) {
+            lock.withLock {
+                val row = library.load()
+                if (row != checkpoint) {
+                    checkpoint = row
+                    restored = row.payload?.let(SavedQueue::decode)
+                    missing = missing.intersect(restored?.slots.orEmpty().map { it.token }.toSet())
+                }
+            }
+            val remove = items().indices.filter { player.getMediaItemAt(it).mediaId in retired }
+            if (remove.isNotEmpty()) {
+                cancelPreload()
+                // Removing by descending index preserves duplicate survivors and the live playhead.
+                // Media3 advances the current item using the active shuffle order.
+                for (index in remove.asReversed()) player.removeMediaItem(index)
+                capture()
+            }
+        }
         val before = items()
         if (before.isEmpty()) return
         val catalog = db.recordingDao().revision()
