@@ -8,29 +8,14 @@ package chromahub.rhythm.app.shared.presentation.screens
 import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
-import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import android.widget.Toast
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -38,29 +23,21 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
-import coil.compose.AsyncImage
-import coil.request.ImageRequest
 import chromahub.rhythm.app.R
 import chromahub.rhythm.app.features.local.presentation.navigation.Screen
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
 import chromahub.rhythm.app.shared.presentation.viewmodel.rememberMusicViewModel
-import chromahub.rhythm.app.shared.data.model.Artist
+import androidx.compose.runtime.saveable.rememberSaveable
+import chromahub.rhythm.app.shared.data.repository.StatsOrder
+import java.time.LocalDate
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
 import chromahub.rhythm.app.shared.data.repository.HistoryIndex
@@ -69,22 +46,16 @@ import chromahub.rhythm.app.shared.presentation.components.Material3SettingsGrou
 import chromahub.rhythm.app.shared.presentation.components.Material3SettingsItem
 import chromahub.rhythm.app.shared.presentation.components.SettingsPalettes
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveCookieEmptyState
-import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShapeTarget
 import chromahub.rhythm.app.shared.presentation.components.common.CollapsibleHeaderScreen
 import chromahub.rhythm.app.shared.presentation.components.common.TabAnimation
 import chromahub.rhythm.app.shared.presentation.components.common.SmallTabAnimation
-import chromahub.rhythm.app.shared.presentation.components.common.M3CircularLoader
 import chromahub.rhythm.app.shared.presentation.components.common.horizontalEdgeBlend
-import chromahub.rhythm.app.shared.presentation.components.common.rememberExpressiveShapeFor
-import chromahub.rhythm.app.util.M3ImageUtils
 import chromahub.rhythm.app.util.HapticUtils
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.safeGetQuantityString
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.res.stringResource
 import chromahub.rhythm.app.util.windowScreenWidthDp
-import chromahub.rhythm.app.util.windowScreenHeightDp
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -95,8 +66,9 @@ fun RhythmStatsScreen(
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
     val songs by viewModel.songs.collectAsState()
-    val artists by viewModel.artists.collectAsState()
-    val ranges = StatsTimeRange.entries
+    val ranges = StatsTab.entries
+    val repo = viewModel.getPlaybackStatsRepository()
+    var order by rememberSaveable { mutableStateOf(StatsOrder.DURATION) }
 
     val pagerState = rememberPagerState(
         initialPage = 1, // Default to WEEK (index 1)
@@ -157,10 +129,25 @@ fun RhythmStatsScreen(
                 state = pagerState,
                 modifier = Modifier.fillMaxSize()
             ) { page ->
-                StatsPageContent(
-                    range = ranges[page],
+                val tab = ranges[page]
+                val today = LocalDate.now(repo.zone)
+                var period by rememberSaveable {
+                    mutableStateOf(when (tab) {
+                        StatsTab.YEAR -> today.year.toString()
+                        StatsTab.CUSTOM -> "${today.minusDays(6)}..$today"
+                        else -> tab.name
+                    })
+                }
+                if (page == pagerState.currentPage) StatsPageContent(
+                    period = period,
+                    order = order,
+                    controls = {
+                        if (tab == StatsTab.YEAR || tab == StatsTab.CUSTOM)
+                            DateSelector(period, today) { period = it }
+                        OrderChips(order) { order = it }
+                    },
+                    open = { category, song -> navController.openStats(category, period, order, song) },
                     songs = songs,
-                    artists = artists,
                     viewModel = viewModel,
                     useHoursFormat = useHoursFormat,
                     onOpenReRhythm = { navController.navigate(Screen.ReRhythm.route) }
@@ -176,61 +163,27 @@ fun RhythmStatsScreen(
 
 @Composable
 private fun StatsPageContent(
-    range: StatsTimeRange,
+    period: String,
+    order: StatsOrder,
+    controls: @Composable () -> Unit,
+    open: (CategoryDimension, String?) -> Unit,
     songs: List<chromahub.rhythm.app.shared.data.model.Song>,
-    artists: List<Artist>,
     viewModel: MusicViewModel,
     useHoursFormat: Boolean,
     onOpenReRhythm: () -> Unit
 ) {
-    var statsSummary by remember { mutableStateOf<PlaybackStatsRepository.PlaybackStatsSummary?>(null) }
-    var previousSummary by remember { mutableStateOf<PlaybackStatsRepository.PlaybackStatsSummary?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
-
-    LaunchedEffect(range, songs) {
-        isLoading = true
-        val repo = viewModel.getPlaybackStatsRepository()
-        repo.changes.collectLatest {
-            val (current, previous) = repo.comparison(range)
-            statsSummary = current
-            previousSummary = previous
-            isLoading = false
-        }
-        isLoading = false
-    }
-
+    val repo = viewModel.getPlaybackStatsRepository()
     val context = LocalContext.current
     val resources = LocalResources.current
+    val artists by viewModel.artists.collectAsState()
+    val artistMap = remember(artists) { artists.associateBy { it.name } }
     val songMap = remember(songs) { songs.associateBy { it.id } }
-    val onSaveTopSongsAsPlaylist: (() -> Unit)? = remember(statsSummary, songMap, range, resources) {
-        val summary = statsSummary ?: return@remember null
-        val matchedSongs = summary.topSongs.take(5).mapNotNull { songMap[it.songId] }
-        if (matchedSongs.isEmpty()) null
-        else {
-            {
-                val rangeName = range.displayName
-                val playlistName = "Top Songs ($rangeName)"
-                viewModel.createPlaylist(playlistName, matchedSongs)
-                Toast.makeText(
-                    context,
-                    resources.safeGetQuantityString(
-                        R.plurals.settings_saved_top_songs_playlist,
-                        matchedSongs.size,
-                        playlistName,
-                        matchedSongs.size
-                    ),
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-    }
-
     val pageScrollState = rememberScrollState()
+    var category by rememberSaveable { mutableStateOf(CategoryDimension.SONG) }
     var activeReRhythm by remember { mutableStateOf<chromahub.rhythm.app.shared.data.repository.ReRhythm?>(null) }
     var showDuplicatesSheet by remember { mutableStateOf(false) }
 
-    LaunchedEffect(songs, range) {
-        val repo = viewModel.getPlaybackStatsRepository()
+    LaunchedEffect(repo) {
         repo.changes.collectLatest {
             val today = java.time.LocalDate.now(repo.zone)
             activeReRhythm = if (chromahub.rhythm.app.shared.data.repository.ReRhythmMath.isReRhythmSeason(today))
@@ -238,109 +191,52 @@ private fun StatsPageContent(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = isLoading,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(200))
-            },
-            label = "statsPageContentTransition"
-        ) { loading ->
-            if (loading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(top = 100.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    M3CircularLoader(modifier = Modifier.size(48.dp), strokeWidth = 4f)
-                }
-            } else if (statsSummary == null) {
-                Text(stringResource(R.string.history_failed), modifier = Modifier.padding(24.dp))
-            } else if (statsSummary!!.totalPlayCount == 0L && statsSummary!!.totalDurationMs == 0L &&
-                statsSummary!!.balances.isEmpty()) {
-                EmptyStatsView()
-            } else {
-                val stats = statsSummary!!
-                val isTablet = windowScreenWidthDp() >= 600
-                if (isTablet) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(pageScrollState)
-                            .padding(horizontal = 24.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(28.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(24.dp)
-                        ) {
-                            ListeningOverviewCard(
-                                stats = stats, 
-                                previousStats = previousSummary,
-                                useHoursFormat = useHoursFormat
-                            )
-
-                            ListeningHabitsCard(
-                                stats = stats,
-                                useHoursFormat = useHoursFormat
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(24.dp)
-                        ) {
-                            CategoryMetricsSection(
-                                stats = stats, 
-                                artists = artists,
-                                useHoursFormat = useHoursFormat,
-                                onSaveTopSongsAsPlaylist = onSaveTopSongsAsPlaylist
-                            )
-
-                            DiscoveryToolsCard(
-                                reRhythmAvailable = activeReRhythm != null,
-                                onOpenReRhythm = onOpenReRhythm,
-                                onOpenDuplicates = { showDuplicatesSheet = true }
-                            )
-                        }
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(pageScrollState)
-                            .padding(horizontal = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(24.dp)
-                    ) {
-                        ListeningOverviewCard(
-                            stats = stats, 
-                            previousStats = previousSummary,
-                            useHoursFormat = useHoursFormat
-                        )
-
-                        CategoryMetricsSection(
-                            stats = stats, 
-                            artists = artists,
-                            useHoursFormat = useHoursFormat,
-                            onSaveTopSongsAsPlaylist = onSaveTopSongsAsPlaylist
-                        )
-
-                        ListeningHabitsCard(
-                            stats = stats,
-                            useHoursFormat = useHoursFormat
-                        )
-
-                        DiscoveryToolsCard(
-                            reRhythmAvailable = activeReRhythm != null,
-                            onOpenReRhythm = onOpenReRhythm,
-                            onOpenDuplicates = { showDuplicatesSheet = true }
-                        )
-
-                        Spacer(modifier = Modifier.height(32.dp + LocalMiniPlayerPadding.current.calculateBottomPadding()))
-                    }
+    val tablet = windowScreenWidthDp() >= 600
+    StatsResults(repo, period, order, compare = true) { result ->
+        Column(Modifier.fillMaxSize().verticalScroll(pageScrollState)
+            .padding(horizontal = if (tablet) 24.dp else 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            controls()
+            val stats = result.stats
+            val matched = stats.previewSongs(songMap)
+            val save: (() -> Unit)? = if (matched.isEmpty()) null else {
+                {
+                    val rangeName = StatsTimeRange.entries.find { it.name == period }?.displayName ?: period
+                    val name = "Top Songs ($rangeName)"
+                    viewModel.createPlaylist(name, matched)
+                    Toast.makeText(context, resources.safeGetQuantityString(R.plurals.settings_saved_top_songs_playlist,
+                        matched.size, name, matched.size), Toast.LENGTH_SHORT).show()
                 }
             }
+            val rankings = @Composable {
+                if (stats.topSongs.isNotEmpty()) {
+                    CategoryMetricsSection(stats, category, { category = it }, useHoursFormat, open, save, artistMap)
+                } else if (stats.coveredDays > 0) EmptyStatsView()
+            }
+            val discovery = @Composable {
+                DiscoveryToolsCard(activeReRhythm != null, onOpenReRhythm) { showDuplicatesSheet = true }
+            }
+            if (tablet) {
+                Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        ListeningOverviewCard(stats, result.previous, useHoursFormat)
+                        ListeningCalendar(stats.daily)
+                        if (stats.topSongs.isNotEmpty()) ListeningHabitsCard(stats, useHoursFormat)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+                        rankings()
+                        discovery()
+                    }
+                }
+            } else {
+                ListeningOverviewCard(stats, result.previous, useHoursFormat)
+                rankings()
+                ListeningCalendar(stats.daily)
+                if (stats.topSongs.isNotEmpty()) ListeningHabitsCard(stats, useHoursFormat)
+                discovery()
+            }
+            Spacer(Modifier.height(32.dp + LocalMiniPlayerPadding.current.calculateBottomPadding()))
         }
     }
 
@@ -396,18 +292,10 @@ private fun DiscoveryToolsCard(
 
 @Composable
 private fun RhythmTimeRangeTabs(
-    selectedRange: StatsTimeRange,
-    onRangeSelected: (StatsTimeRange) -> Unit,
+    selectedRange: StatsTab,
+    onRangeSelected: (StatsTab) -> Unit,
     tabRowState: androidx.compose.foundation.lazy.LazyListState
 ) {
-    val context = LocalContext.current
-    val tabNames = mapOf(
-        StatsTimeRange.TODAY to context.getString(R.string.stats_today),
-        StatsTimeRange.WEEK to context.getString(R.string.stats_last_seven),
-        StatsTimeRange.MONTH to context.getString(R.string.stats_last_thirty),
-        StatsTimeRange.ALL_TIME to context.getString(R.string.stats_all_time)
-    )
-
     LazyRow(
         state = tabRowState,
         modifier = Modifier
@@ -417,13 +305,13 @@ private fun RhythmTimeRangeTabs(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         contentPadding = PaddingValues(horizontal = 4.dp)
     ) {
-        itemsIndexed(StatsTimeRange.entries, key = { _, range -> "tab_${range.name}" }) { index, range ->
+        itemsIndexed(StatsTab.entries, key = { _, range -> "tab_${range.name}" }) { index, range ->
             val isSelected = range == selectedRange
-            val title = tabNames[range] ?: range.displayName
+            val title = stringResource(range.title)
 
             TabAnimation(
                 index = index,
-                selectedIndex = StatsTimeRange.entries.indexOf(selectedRange),
+                selectedIndex = StatsTab.entries.indexOf(selectedRange),
                 title = title,
                 selectedColor = MaterialTheme.colorScheme.primary,
                 onSelectedColor = MaterialTheme.colorScheme.onPrimary,
@@ -449,8 +337,8 @@ private fun ListeningOverviewCard(
     previousStats: PlaybackStatsRepository.PlaybackStatsSummary?,
     useHoursFormat: Boolean
 ) {
-    val timeline = stats.timeline.filter { it.totalDurationMs > 0 }.sortedByDescending { it.totalDurationMs }.take(3)
-    val durationText = formatDurationAsMinutes(stats.totalDurationMs, useHoursFormat)
+    val durationText = if (stats.coveredDays == 0L) stringResource(R.string.stats_missing)
+        else formatDurationAsMinutes(stats.totalDurationMs, useHoursFormat)
 
     val coverage = stringResource(if (stats.incomplete) R.string.stats_partial else R.string.stats_coverage,
         stats.coveredDays, stats.zone)
@@ -509,7 +397,6 @@ private fun ListeningOverviewCard(
                     style = MaterialTheme.typography.displayMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
                     textAlign = TextAlign.Center
                 )
             }
@@ -522,284 +409,24 @@ private fun ListeningOverviewCard(
             )
         }
 
-        if (timeline.isNotEmpty()) {
-            val segmentColors = listOf(
-                MaterialTheme.colorScheme.primary,
-                MaterialTheme.colorScheme.tertiary,
-                MaterialTheme.colorScheme.secondary
-            )
-            val maxDuration = timeline.maxOf { it.totalDurationMs }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                timeline.forEachIndexed { index, entry ->
-                    val progress = entry.totalDurationMs.toFloat() / maxDuration
-                    Surface(
-                        shape = when (index) {
-                            0 -> RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp)
-                            timeline.lastIndex -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp)
-                            else -> RoundedCornerShape(4.dp)
-                        },
-                        color = segmentColors[index % segmentColors.size],
-                        modifier = Modifier
-                            .weight(progress)
-                            .fillMaxHeight()
-                    ) {}
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.stats_most_active_at, timeline.first().label),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                timeline.drop(1).forEach { entry ->
-                    Text(
-                        text = entry.label,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        if (stats.coveredDays > 0) Text(metrics(stats.totalPlayCount, "${stats.totalDurationMs} ms"))
+        if (stats.range == StatsTimeRange.TODAY && stats.peakHour != null) {
+            Text(stringResource(R.string.stats_most_active_at, stats.timeline[stats.peakHour].label))
         }
+        if (stats.incomplete && stats.balances.isNotEmpty()) Text(stringResource(R.string.stats_undated))
     }
 }
 
-// ---------------------------------------------------------------------------
-// Top Songs & Artists
-// ---------------------------------------------------------------------------
-
 @Composable
-private fun TopSongsList(
+internal fun CategoryMetricsSection(
     stats: PlaybackStatsRepository.PlaybackStatsSummary,
+    selectedDimension: CategoryDimension,
+    select: (CategoryDimension) -> Unit,
     useHoursFormat: Boolean,
-    onSaveAsPlaylist: (() -> Unit)? = null
+    open: (CategoryDimension, String?) -> Unit,
+    onSaveTopSongsAsPlaylist: (() -> Unit)? = null,
+    artists: Map<String, chromahub.rhythm.app.shared.data.model.Artist> = emptyMap()
 ) {
-    if (stats.topSongs.isEmpty()) return
-
-    val items = stats.topSongs.take(5).mapIndexed { index, song ->
-        val isTop = index == 0
-        val songArtShape = rememberExpressiveShapeFor(
-            ExpressiveShapeTarget.SONG_ART,
-            fallbackShape = RoundedCornerShape(16.dp)
-        )
-
-        Material3SettingsItem(
-            isHighlighted = isTop,
-            leadingContent = {
-                Surface(
-                    shape = songArtShape,
-                    color = if (isTop) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = if (isTop) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                ) {
-                    Box(
-                        modifier = Modifier.size(40.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (song.albumArtUri != null) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(LocalContext.current)
-                                    .data(song.albumArtUri)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = null,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Text(
-                                text = (index + 1).toString(),
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-            },
-            title = {
-                Text(
-                    text = song.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            description = {
-                Text(
-                    text = song.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            trailingContent = {
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = formatDuration(song.totalDurationMs, useHoursFormat),
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${song.playCount} plays",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        )
-    }
-
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = stringResource(R.string.rhythmstatsscreen_top_songs),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            if (onSaveAsPlaylist != null) {
-                FilledTonalButton(
-                    onClick = onSaveAsPlaylist,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.settings_save_top_songs_as_playlist),
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                }
-            }
-        }
-
-        Material3SettingsGroup(
-            items = items,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer
-        )
-    }
-}
-
-@Composable
-private fun TopArtistsList(
-    stats: PlaybackStatsRepository.PlaybackStatsSummary,
-    artists: List<Artist>
-) {
-    if (stats.topArtists.isEmpty()) return
-
-    val artistByName = remember(artists) { artists.associateBy { it.name } }
-    val artistArtShape = rememberExpressiveShapeFor(
-        ExpressiveShapeTarget.ARTIST_ART,
-        fallbackShape = RoundedCornerShape(16.dp)
-    )
-
-    Column(
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Text(
-            text = stringResource(R.string.settings_top_artists),
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-
-        val topArtistsListState = rememberLazyListState()
-        LazyRow(
-            state = topArtistsListState,
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalEdgeBlend(lazyListState = topArtistsListState, fadeWidth = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(horizontal = 0.dp)
-        ) {
-            items(stats.topArtists.take(5), key = { it.artist }) { artist ->
-                val libraryArtist = artistByName[artist.artist]
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Surface(
-                        shape = artistArtShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.size(84.dp)
-                    ) {
-                        M3ImageUtils.ArtistImage(
-                            imageUrl = libraryArtist?.artworkUri,
-                            artistName = artist.artist,
-                            modifier = Modifier.fillMaxSize(),
-                            applyExpressiveShape = false
-                        )
-                    }
-                    Text(
-                        text = artist.artist,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        textAlign = TextAlign.Center,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.width(80.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Category Metrics Section
-// ---------------------------------------------------------------------------
-
-private enum class CategoryDimension(val displayName: String) {
-    SONG("Songs"),
-    ARTIST("Artists"),
-    ALBUM("Albums"),
-    GENRE("Genres")
-}
-
-private data class CategoryMetricEntry(
-    val label: String,
-    val durationMs: Long,
-    val plays: Long,
-    val supporting: String
-)
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun CategoryMetricsSection(
-    stats: PlaybackStatsRepository.PlaybackStatsSummary,
-    artists: List<Artist>,
-    useHoursFormat: Boolean,
-    onSaveTopSongsAsPlaylist: (() -> Unit)? = null
-) {
-    var selectedDimension by remember { mutableStateOf(CategoryDimension.SONG) }
-
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         val categoryTabsListState = rememberLazyListState()
         LazyRow(
@@ -812,7 +439,7 @@ private fun CategoryMetricsSection(
         ) {
             itemsIndexed(CategoryDimension.entries, key = { _, dimension -> "dim_${dimension.name}" }) { index, dimension ->
                 val isSelected = dimension == selectedDimension
-                val title = dimension.displayName
+                val title = stringResource(dimension.title)
 
                 SmallTabAnimation(
                     index = index,
@@ -822,7 +449,7 @@ private fun CategoryMetricsSection(
                     onSelectedColor = MaterialTheme.colorScheme.onPrimary,
                     unselectedColor = MaterialTheme.colorScheme.surfaceContainer,
                     onUnselectedColor = MaterialTheme.colorScheme.onSurface,
-                    onClick = { selectedDimension = dimension },
+                    onClick = { select(dimension) },
                     modifier = Modifier.padding(all = 2.dp),
                     content = {
                         Text(
@@ -836,151 +463,28 @@ private fun CategoryMetricsSection(
             }
         }
 
-        AnimatedContent(
-            targetState = selectedDimension,
-            transitionSpec = {
-                fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(300))
-            },
-            label = "categorySectionTransition"
-        ) { targetDimension ->
-            when (targetDimension) {
-                CategoryDimension.SONG -> TopSongsList(
-                    stats = stats,
-                    useHoursFormat = useHoursFormat,
-                    onSaveAsPlaylist = onSaveTopSongsAsPlaylist
-                )
-                CategoryDimension.ARTIST -> TopArtistsList(stats = stats, artists = artists)
-                else -> {
-                    val entries = when (targetDimension) {
-                        CategoryDimension.ALBUM -> stats.topAlbums.map {
-                            CategoryMetricEntry(it.album, it.totalDurationMs, it.playCount, "${it.albumArtist} · ${it.uniqueSongs} tracks")
-                        }
-                        CategoryDimension.GENRE -> stats.topGenres.map {
-                            CategoryMetricEntry(it.genre, it.totalDurationMs, it.playCount, "${it.playCount} plays · ${(it.percentage * 100).toInt()}% of genre credits")
-                        }
-                    }.filter { it.plays > 0 || it.durationMs > 0 }
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp)
-                            .animateContentSize(),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.stats_top_dimension, targetDimension.displayName),
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-
-                        if (entries.isEmpty()) {
-                            Text(
-                                "No data available for this category yet.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            val maxVal = entries.maxOf { if (it.durationMs > 0) it.durationMs.toFloat() else it.plays.toFloat() }.coerceAtLeast(1f)
-
-                            val settingsItems = entries.take(5).mapIndexed { index, entry ->
-                                val isTop = index == 0
-                                val rawVal = if (entry.durationMs > 0) entry.durationMs.toFloat() else entry.plays.toFloat()
-                                val progress = (rawVal / maxVal).coerceIn(0f, 1f)
-
-                                Material3SettingsItem(
-                                    isHighlighted = isTop,
-                                    leadingContent = {
-                                        CategoryRankBadge(
-                                            rank = index + 1,
-                                            isTop = isTop
-                                        )
-                                    },
-                                    title = {
-                                        Text(
-                                            text = entry.label,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    },
-                                    description = {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Text(
-                                                text = entry.supporting,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            LinearProgressIndicator(
-                                                progress = { progress },
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(6.dp)
-                                                    .clip(CircleShape),
-                                                color = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
-                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
-                                            )
-                                        }
-                                    },
-                                    trailingContent = {
-                                        Column(horizontalAlignment = Alignment.End) {
-                                            if (entry.durationMs > 0) {
-                                                Text(
-                                                    text = formatDuration(entry.durationMs, useHoursFormat),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                            Text(
-                                                text = "${entry.plays} plays",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-
-                            Material3SettingsGroup(
-                                items = settingsItems,
-                                containerColor = MaterialTheme.colorScheme.surfaceContainer
-                            )
-                        }
-                    }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val heading = if (selectedDimension == CategoryDimension.SONG) stringResource(R.string.rhythmstatsscreen_top_songs)
+                else stringResource(R.string.stats_top_dimension, stringResource(selectedDimension.title))
+            Text(heading,
+                Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            TextButton(onClick = { open(selectedDimension, null) }) { Text(stringResource(R.string.stats_see_all)) }
+        }
+        Card(Modifier.fillMaxWidth()) {
+            selectedDimension.rows(stats).take(PREVIEW_SIZE).forEachIndexed { index, entry ->
+                val art = if (entry is PlaybackStatsRepository.ArtistPlaybackSummary) artists[entry.label]?.artworkUri else null
+                CreditRow(index + 1, entry, useHoursFormat, preview = true, artistArt = art) {
+                    open(CategoryDimension.SONG, it)
                 }
+            }
+        }
+        if (selectedDimension == CategoryDimension.SONG && onSaveTopSongsAsPlaylist != null) {
+            FilledTonalButton(onClick = onSaveTopSongsAsPlaylist) {
+                Text(stringResource(R.string.settings_save_top_songs_as_playlist))
             }
         }
     }
 }
-
-@Composable
-private fun CategoryRankBadge(rank: Int, isTop: Boolean) {
-    val containerColor = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
-    val contentColor = if (isTop) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
-
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Text(
-                text = rank.toString(),
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Listening Habits & Timeline
-// ---------------------------------------------------------------------------
 
 @Composable
 private fun ListeningHabitsCard(

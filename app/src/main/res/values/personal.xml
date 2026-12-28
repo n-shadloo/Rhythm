@@ -61,4 +61,44 @@
     <string name="listening_failed">Could not save listening history. Check available storage and restart Rhythm.</string>
     <string name="stats_partial">Partial history · Days covered %1$d · %2$s</string>
     <string name="stats_coverage">Days covered %1$d · %2$s</string>
+    <string name="stats_year">Calendar year</string>
+    <string name="stats_custom">Custom dates</string>
+    <string name="stats_start">From (YYYY-MM-DD)</string>
+    <string name="stats_end">Through (YYYY-MM-DD)</string>
+    <string name="stats_invalid">Enter a valid year or ordered dates through %1$s.</string>
+    <string name="stats_duration">Duration</string>
+    <string name="stats_plays">Plays</string>
+    <string name="stats_see_all">See all</string>
+    <string name="stats_songs">Songs</string>
+    <string name="stats_performers">Artists</string>
+    <string name="stats_albums">Albums</string>
+    <string name="stats_album_artists">Album artists</string>
+    <string name="stats_genres">Genres</string>
+    <string name="stats_song_history">Song history</string>
+    <string name="stats_rank">Rank %1$d</string>
+    <string name="stats_available">Available</string>
+    <string name="stats_deleted">Deleted</string>
+    <string name="stats_unavailable">Unavailable or unknown</string>
+    <plurals name="stats_metrics">
+        <item quantity="one">%1$d play · %2$s</item>
+        <item quantity="other">%1$d plays · %2$s</item>
+    </plurals>
+    <string name="stats_share">%1$.1f%% of genre play credits</string>
+    <plurals name="stats_tracks">
+        <item quantity="one">%1$d track</item>
+        <item quantity="other">%1$d tracks</item>
+    </plurals>
+    <string name="stats_trend">Listening time by day</string>
+    <string name="stats_heatmap">Calendar · Monday to Sunday</string>
+    <string name="stats_values">Daily totals</string>
+    <string name="stats_missing">No coverage</string>
+    <string name="stats_incomplete">Partial</string>
+    <string name="stats_legend">Taller bars and stronger colors show more listening. A dash means no coverage. Partial days show only recorded time.</string>
+    <string name="stats_earlier">Earlier</string>
+    <string name="stats_later">Later</string>
+    <string name="stats_legacy">Legacy play</string>
+    <string name="stats_credited">Play credited</string>
+    <string name="stats_uncredited">No play credited in range</string>
+    <string name="stats_undated">Undated history is excluded from dated totals. Review the original sources for gaps.</string>
+    <string name="stats_balance">%1$s · Undated plays %2$s · Undated ms %3$s</string>
 </resources>

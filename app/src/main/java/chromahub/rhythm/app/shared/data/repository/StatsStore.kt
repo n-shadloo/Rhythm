@@ -12,6 +12,8 @@ import chromahub.rhythm.app.util.ArtistSeparator
 import com.google.gson.Gson
 import java.time.LocalDate
 import java.time.ZoneId
+import kotlinx.coroutines.job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -80,9 +82,12 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
     private var bindings = 0L
     private var earliest = Long.MAX_VALUE
 
-    suspend fun read(window: Window, raw: Boolean = false, recent: Boolean = false): StatsProjection {
+    suspend fun read(window: Window, raw: Boolean = false, recent: Boolean = false,
+        songId: String? = null): StatsProjection {
+        require(songId == null || raw)
         val old = activate()
         return db.withTransaction {
+            val job = kotlinx.coroutines.currentCoroutineContext().job
             val sql = db.openHelper.readableDatabase
             val prefs = context.getSharedPreferences("rhythm_preferences", Context.MODE_PRIVATE)
             val separators = ArtistSeparator.parseDelimiters(prefs.getString("artist_separator_delimiters",
@@ -124,29 +129,35 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             val slice = if (cached == null) window else window.copy(from = cached.start(zone))
             val tags = mutableMapOf<String, Credits>()
             val available = mutableSetOf<String>()
-            val entries = old.entries.filterTo(mutableListOf()) { slice.overlaps(it.start, it.end) }
+            val deleted = mutableSetOf<String>()
+            val entries = old.entries.filterTo(mutableListOf()) {
+                job.ensureActive()
+                (songId == null || it.songId == songId) && slice.overlaps(it.start, it.end)
+            }
             for (entry in entries) tags[entry.songId] = old.tags.getValue(entry.songId)
             // Restoring into another setup zone can move a date by more than one local day.
             val args = arrayOf<Any>(slice.from?.dateIn(zone)?.minusDays(2)?.toString() ?: "",
                 slice.until.dateIn(zone).plusDays(2).toString(), LIVE_POLICY)
-            fun android.database.Cursor.identity(offset: Int): String {
+            fun android.database.Cursor.identity(offset: Int): String? {
                 val id = getString(offset)
                 val key = when (getString(offset + 1)) {
                     "local" -> if (isNull(offset + 5)) "unbound/$id" else id
                     "streaming" -> if (id.startsWith("local_")) "streaming/$id" else id
                     else -> "external/$id"
                 }
+                if (songId != null && songId != key) return null
                 if (key !in tags) tags[key] = Credits(getString(offset + 2).orEmpty(), getString(offset + 3).orEmpty(),
                     getString(offset + 4).orEmpty(), "", null, null, 0, null)
                 return key
             }
             sql.query(DURATION_QUERY, args).use { cursor ->
                 while (cursor.moveToNext()) {
+                    job.ensureActive()
                     val start = cursor.getLong(1)
                     val end = minOf(slice.until, start + cursor.getLong(2))
                     if (!slice.overlaps(start, end)) continue
                     val token = cursor.getString(0)
-                    val key = cursor.identity(3)
+                    val key = cursor.identity(3) ?: continue
                     val previous = entries.lastOrNull()
                     if (previous != null && previous.token == token && previous.songId == key && previous.end == start) {
                         entries[entries.lastIndex] = previous.copy(end = end)
@@ -156,8 +167,9 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             // The five-second instant can fall exactly on the following midnight with no duration there.
             sql.query(PLAY_QUERY, args).use { cursor ->
                 while (cursor.moveToNext()) {
+                    job.ensureActive()
                     val at = cursor.getLong(1)
-                    if (slice.contains(at)) entries.add(ListeningEntry(cursor.getString(0), cursor.identity(2), at, at, false, at))
+                    if (slice.contains(at)) entries.add(ListeningEntry(cursor.getString(0), cursor.identity(2) ?: continue, at, at, false, at))
                 }
             }
             entries.sortBy { it.start }
@@ -165,7 +177,7 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             // remain bounded by their own indexed days, including on a cold start.
             val extend = !raw && window.from == null && boundary > (through ?: first)
             if (extend) {
-                val closed = timing(entries, zone, slice.copy(until = boundary.start(zone)))
+                val closed = timing(entries, zone, slice.copy(until = boundary.start(zone)), job)
                 for (day in closed.values) for (key in day.songs.keys) {
                     original.putIfAbsent(key, tags.getValue(key))
                 }
@@ -182,11 +194,13 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
                 for (record in catalog.forStats(chunk)) {
                     tags[record.song.id] = Credits(record.song)
                     if (record.status == "active") available.add(record.song.id)
+                    if (record.status == "deleted") deleted.add(record.song.id)
                 }
             }
             val revision = "${old.digest}/$LIVE_POLICY/$last/$bound/${catalog.revision()}/$zone/$separators"
-            StatsProjection(zone, revision, coverage, entries, tags, available, old.balances,
-                old.unresolved, old.incomplete, separators, old.cutoff, days, edge)
+            val balances = if (songId == null) old.balances else old.balances.filter { it.subject == songId }
+            StatsProjection(zone, revision, coverage, entries, tags, available, balances,
+                old.unresolved, old.incomplete, separators, old.cutoff, days, edge, deleted)
         }
     }
 }

@@ -10,6 +10,8 @@ import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.HistoryBalance
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
@@ -101,7 +103,8 @@ class PlaybackStatsRepository internal constructor(private val store: StatsStore
     
     data class SongPlaybackSummary(
         val songId: String, val title: String, val artist: String, val albumArtUri: String?,
-        override val totalDurationMs: Long, override val playCount: Long, val available: Boolean = false
+        override val totalDurationMs: Long, override val playCount: Long, val available: Boolean = false,
+        val deleted: Boolean = false
     ) : RankedCredit {
         override val key get() = songId
         override val label get() = title
@@ -128,7 +131,10 @@ class PlaybackStatsRepository internal constructor(private val store: StatsStore
         override val label get() = album
     }
 
-    data class TimelineEntry(val label: String, val totalDurationMs: Long, val playCount: Long)
+    enum class Coverage { MISSING, PARTIAL, COMPLETE }
+
+    data class TimelineEntry(val label: String, val totalDurationMs: Long, val playCount: Long,
+        val coverage: Coverage = Coverage.COMPLETE)
 
     /**
      * Daily listening bucket for hour-by-hour distribution
@@ -187,7 +193,7 @@ class PlaybackStatsRepository internal constructor(private val store: StatsStore
         order: StatsOrder = StatsOrder.DURATION
     ): PlaybackStatsSummary = withContext(Dispatchers.IO) {
         val period = window(range, nowMillis)
-        store.read(period).reduce(period, nowMillis, order)
+        store.read(period).reduce(period, nowMillis, order, coroutineContext.job)
     }
 
     suspend fun guard(range: StatsTimeRange = StatsTimeRange.WEEK, now: Long = System.currentTimeMillis()) =
@@ -205,21 +211,22 @@ class PlaybackStatsRepository internal constructor(private val store: StatsStore
     ): PlaybackStatsSummary = withContext(Dispatchers.IO) {
         require(start < endExclusive && start <= now.dateIn(zone))
         val period = Window(start.start(zone), minOf(now, endExclusive.start(zone)))
-        store.read(period).reduce(period, now, order)
+        store.read(period).reduce(period, now, order, coroutineContext.job)
     }
 
     suspend fun year(year: Int, now: Long = System.currentTimeMillis(), order: StatsOrder = StatsOrder.DURATION) =
         calendar(LocalDate.of(year, 1, 1), LocalDate.of(year + 1, 1, 1), now, order)
 
-    suspend fun comparison(range: StatsTimeRange, now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
+    suspend fun comparison(range: StatsTimeRange, now: Long = System.currentTimeMillis(),
+        order: StatsOrder = StatsOrder.DURATION) = withContext(Dispatchers.IO) {
         val period = window(range, now)
         val priorNow = if (range == StatsTimeRange.ALL_TIME) null else
             Instant.ofEpochMilli(now).atZone(zone).minusDays(range.daysBack.toLong()).toInstant().toEpochMilli()
         val prior = priorNow?.let { window(range, it) }
         val frame = store.read(period.copy(from = prior?.from), raw = prior != null)
-        val current = frame.reduce(period, now)
+        val current = frame.reduce(period, now, order, coroutineContext.job)
         val previous = if (prior == null || current.incomplete) null else
-            frame.reduce(prior, prior.until).takeUnless { it.incomplete }
+            frame.reduce(prior, prior.until, order, coroutineContext.job).takeUnless { it.incomplete }
         current to previous
     }
 
@@ -238,12 +245,31 @@ class PlaybackStatsRepository internal constructor(private val store: StatsStore
         val entries = store.read(Window(null, now), raw = true).entries
         val songEntries = entries.filter { it.songId == songId }
             .ifEmpty { entries.filter { it.songId == "external/$songId" } }
-        songEntries.groupBy { it.token }
-            .map { (token, parts) ->
-                val intervals = parts.filter { it.start < it.end }
-                HistoryPlay(token, parts.first().songId, parts.first().start, intervals.sumOf { minOf(it.end, now) - it.start },
-                    parts.first().legacy, parts.firstNotNullOfOrNull { it.qualification }, intervals)
-            }.sortedWith(compareByDescending<HistoryPlay> { it.start }.thenBy { it.token })
+        plays(songEntries, Window(null, now))
+    }
+
+    internal suspend fun songTimeline(songId: String, period: Window, now: Long) = withContext(Dispatchers.IO) {
+        val frame = store.read(period, raw = true, songId = songId)
+        val summary = frame.reduce(period, now, job = coroutineContext.job)
+        summary to plays(frame.entries, period)
+    }
+
+    private suspend fun plays(entries: List<ListeningEntry>, period: Window): List<HistoryPlay> {
+        val job = kotlinx.coroutines.currentCoroutineContext().job
+        return entries.groupBy {
+            job.ensureActive()
+            it.token
+        }.map { (token, parts) ->
+            job.ensureActive()
+            val first = parts.first()
+            val from = period.from ?: Long.MIN_VALUE
+            val intervals = parts.filter { it.start < it.end }.map {
+                if (it.start >= from && it.end <= period.until) it
+                else it.copy(start = maxOf(from, it.start), end = minOf(period.until, it.end))
+            }
+            HistoryPlay(token, first.songId, maxOf(first.start, from), intervals.sumOf { it.end - it.start },
+                first.legacy, parts.firstNotNullOfOrNull { it.qualification }, intervals)
+        }.sortedWith(compareByDescending<HistoryPlay> { it.start }.thenBy { it.token })
     }
 
     suspend fun loadReRhythm(year: Int = LocalDate.now(zone).year,

@@ -2,6 +2,12 @@ package chromahub.rhythm.app.shared.data.repository
 
 import chromahub.rhythm.app.features.local.data.database.Credits
 import chromahub.rhythm.app.shared.presentation.screens.formatDurationAsMinutes
+import androidx.paging.PagingSource
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository.Coverage
+import chromahub.rhythm.app.shared.presentation.screens.CategoryDimension
+import chromahub.rhythm.app.shared.presentation.screens.StatsPages
+import chromahub.rhythm.app.shared.presentation.screens.calendarDates
+import kotlinx.coroutines.runBlocking
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.TimeZone
@@ -142,5 +148,75 @@ class StatsProjectionTest {
         assertEquals(1_000_000L, stats.totalPlayCount)
         assertEquals(stats.totalDurationMs, stats.daily.sumOf { it.totalDurationMs })
         assertEquals(stats.totalPlayCount, stats.daily.sumOf { it.playCount })
+        // 14,400 six-second slots fit exactly in a UTC day.
+        assertEquals(70, stats.daily.size)
+        stats.daily.forEachIndexed { index, bucket ->
+            val count = if (index < 69) 14400L else 6400L
+            assertEquals(LocalDate.ofEpochDay(index.toLong()).toString(), bucket.label)
+            assertEquals(count, bucket.playCount)
+            assertEquals(count * 5000, bucket.totalDurationMs)
+        }
+    }
+
+    @Test fun calendarValidationLeapYearAndCoverage() {
+        val today = LocalDate.of(2025, 1, 1)
+        for (invalid in listOf("", "0000", "2026", "2023-02-29..2024-02-29",
+            "2024-03-01..2024-02-29", "2024-03-01..2025-01-02", "2024-01-01")) {
+            assertEquals(null, calendarDates(invalid, today))
+        }
+        val leap = LocalDate.of(2024, 2, 29)
+        assertEquals(leap to leap, calendarDates("2024-02-29..2024-02-29", today))
+        val (first, last) = checkNotNull(calendarDates("2024", today))
+        val now = today.start(zone)
+        val summary = StatsProjection(zone, "empty", leap.start(zone) + 1, emptyList(), emptyMap(), emptySet())
+            .reduce(Window(first.start(zone), last.plusDays(1).start(zone)), now)
+        assertTrue(summary.topSongs.isEmpty())
+        assertEquals(366, summary.daily.size)
+        assertEquals(307L, summary.coveredDays)
+        summary.daily.forEachIndexed { i, bucket ->
+            assertEquals(first.plusDays(i.toLong()).toString(), bucket.label)
+            assertEquals(0L, bucket.totalDurationMs)
+            assertEquals(0L, bucket.playCount)
+            assertEquals(when {
+                i < 59 -> Coverage.MISSING
+                i == 59 -> Coverage.PARTIAL
+                else -> Coverage.COMPLETE
+            }, bucket.coverage)
+        }
+    }
+
+    @Test fun pagingReachesEveryKeyOnceAcrossCategoriesAndRevisions() = runBlocking {
+        val keys = (100..251).map { "$it" }
+        val rows = keys.map { ListeningEntry(it, it, 0, if (it == "251") 4000 else 1, it != "251") }
+        for (rename in listOf(false, true)) {
+            val labels = keys.associateWith {
+                val name = if (rename && it == "150") "First" else "Track $it"
+                Credits(name, name, name, it, name, name, 0, null)
+            }
+            for (order in StatsOrder.entries) {
+                val stats = StatsProjection(zone, "v", 0, rows.reversed(), labels, emptySet())
+                    .reduce(Window(null, 5000), 5000, order)
+                val tied = (keys - "251").map { labels.getValue(it).title }.sorted()
+                val expected = if (order == StatsOrder.PLAYS) tied + "Track 251" else listOf("Track 251") + tied
+                for (category in CategoryDimension.entries) {
+                    val source = StatsPages(category.rows(stats))
+                    val loaded = mutableListOf<RankedCredit>()
+                    var next: Int? = 0
+                    while (next != null) {
+                        val result = source.load(PagingSource.LoadParams.Append(next, 50, true))
+                            as PagingSource.LoadResult.Page
+                        assertEquals(loaded.size, result.itemsBefore)
+                        assertEquals(minOf(50, keys.size - loaded.size), result.data.size)
+                        loaded.addAll(result.data)
+                        next = result.nextKey
+                    }
+                    assertEquals(expected, loaded.map { it.label })
+                    assertEquals(keys.size, loaded.distinctBy { it.key }.size)
+                    for (rank in listOf(6, 51, keys.size)) {
+                        assertEquals(1, loaded.count { it.label == expected[rank - 1] })
+                    }
+                }
+            }
+        }
     }
 }

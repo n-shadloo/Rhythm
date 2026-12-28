@@ -12,6 +12,8 @@ import java.time.ZoneId
 import java.time.format.TextStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 
 internal fun Long.dateIn(zone: ZoneId): LocalDate = Instant.ofEpochMilli(this).atZone(zone).toLocalDate()
 internal fun LocalDate.start(zone: ZoneId) = atStartOfDay(zone).toInstant().toEpochMilli()
@@ -30,10 +32,12 @@ interface RankedCredit {
     val totalDurationMs: Long
 }
 
-fun <T : RankedCredit> List<T>.page(index: Int): List<T> {
+internal const val STATS_PAGE_SIZE = 50
+
+fun <T> List<T>.page(index: Int): List<T> {
     require(index >= 0)
-    val start = (index * 50L).coerceAtMost(size.toLong()).toInt()
-    return subList(start, minOf(size.toLong(), start + 50L).toInt())
+    val start = (index.toLong() * STATS_PAGE_SIZE).coerceAtMost(size.toLong()).toInt()
+    return subList(start, minOf(size.toLong(), start.toLong() + STATS_PAGE_SIZE).toInt())
 }
 
 data class ListeningEntry(val token: String, val songId: String, val start: Long, val end: Long,
@@ -101,11 +105,12 @@ internal class StatsDay {
 
 /** Materialize timing before attribution. A legacy segment can count in two single-day
  * queries but contributes only once to their union. Live qualification is a point. */
-internal fun timing(entries: List<ListeningEntry>, zone: ZoneId, window: Window): Map<LocalDate, StatsDay> {
+internal fun timing(entries: List<ListeningEntry>, zone: ZoneId, window: Window, job: Job? = null): Map<LocalDate, StatsDay> {
     val days = sortedMapOf<LocalDate, StatsDay>()
     val from = window.from ?: Long.MIN_VALUE
     val rules = zone.rules
     for (entry in entries) {
+        job?.ensureActive()
         val at = entry.qualification
         if (at != null && window.contains(at)) {
             val local = Instant.ofEpochMilli(at).atZone(zone)
@@ -167,13 +172,15 @@ internal class StatsProjection(
     private val delimiters: List<String> = listOf(";", "/"),
     private val cutoff: Long = Long.MAX_VALUE,
     private val materialized: Map<LocalDate, StatsDay> = emptyMap(),
-    private val rawFrom: Long? = null
+    private val rawFrom: Long? = null,
+    private val deleted: Set<String> = emptySet()
 ) {
     private fun artists(value: String?) =
         ArtistSeparator.splitArtistNames(value.known(), delimiters).mapNotNull { it.known() }
             .distinctBy { it.normal() }.ifEmpty { listOf("Unknown Artist") }
 
-    fun reduce(window: Window, now: Long, order: StatsOrder = StatsOrder.DURATION): PlaybackStatsSummary {
+    fun reduce(window: Window, now: Long, order: StatsOrder = StatsOrder.DURATION,
+        job: Job? = null): PlaybackStatsSummary {
         val from = window.from ?: Long.MIN_VALUE
         val until = window.until
         val today = now.dateIn(zone)
@@ -184,10 +191,11 @@ internal class StatsProjection(
         val empty = StatsDay()
         var date = startDate
         while (date <= last) {
+            job?.ensureActive()
             days[date] = materialized[date] ?: empty
             date = date.plusDays(1)
         }
-        days.putAll(timing(entries, zone, window.copy(from = maxOf(from, rawFrom ?: Long.MIN_VALUE))))
+        days.putAll(timing(entries, zone, window.copy(from = maxOf(from, rawFrom ?: Long.MIN_VALUE)), job))
         val totals = mutableMapOf<String, Amount>()
         val hours = LongArray(24)
         val hourPlays = LongArray(24)
@@ -197,6 +205,7 @@ internal class StatsProjection(
         var sessions = 0L
         var global = 0L
         for ((day, value) in days) {
+            job?.ensureActive()
             global = Math.addExact(global, value.ms)
             for ((id, amount) in value.songs) {
                 val continued = day != startDate && id in value.continuing
@@ -224,6 +233,7 @@ internal class StatsProjection(
         val byGenre = mutableMapOf<String, Group>()
         val byYear = mutableMapOf<Int, Long>()
         val songs = totals.map { (id, total) ->
+            job?.ensureActive()
             val tag = tags.getValue(id)
             fun credit(groups: MutableMap<String, Group>, name: String, key: String = name.normal()) {
                 val group = groups.getOrPut(key) { Group(name, tag) }
@@ -242,7 +252,7 @@ internal class StatsProjection(
                 .ifEmpty { listOf("Unknown Genre") }.forEach { credit(byGenre, it) }
             if (tag.year > 0) byYear[tag.year] = (byYear[tag.year] ?: 0) + total.ms
             SongPlaybackSummary(id, tag.title.known() ?: "Unknown", tag.artist.known() ?: "Unknown Artist",
-                tag.artworkUri, total.ms, total.plays, id in available)
+                tag.artworkUri, total.ms, total.plays, id in available, id in deleted)
         }
         val sort = if (order == StatsOrder.PLAYS)
             compareByDescending<RankedCredit> { it.playCount }.thenByDescending { it.totalDurationMs }
@@ -273,7 +283,14 @@ internal class StatsProjection(
                 if (day == today || day == today.minusDays(1)) current = run
                 weekdays[day.dayOfWeek.ordinal] += value.ms
             } else run = 0
-            TimelineEntry(day.toString(), value.ms, value.plays)
+            val start = day.start(zone)
+            val end = day.plusDays(1).start(zone)
+            val status = when {
+                end <= coverage || start == end -> Coverage.MISSING
+                start < coverage || (incomplete && start < cutoff) || start < from || end > until -> Coverage.PARTIAL
+                else -> Coverage.COMPLETE
+            }
+            TimelineEntry(day.toString(), value.ms, value.plays, status)
         }
         val peak = weekdays.indices.maxBy { weekdays[it] }.takeIf { weekdays[it] > 0 }
         val span = (ChronoUnit.DAYS.between(first, last) + 1).coerceAtLeast(0)
