@@ -270,6 +270,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                         ProviderSettings.MOBILE to R.string.provider_mobile,
                         ProviderSettings.CHARGING to R.string.provider_charging,
                         ProviderSettings.ITUNES to R.string.provider_itunes,
+                        ProviderSettings.ACOUSTID to R.string.acoustid_permission,
                         ProviderSettings.NOTES to R.string.provider_notes
                     )) {
                         add(toMaterial3SettingsItem(context, hapticFeedback = hapticFeedback, item = SettingItem(
@@ -429,6 +430,9 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
 
             item { ProviderKey(appSettings.providers, ProviderSettings.YOUTUBE_KEY, R.string.provider_youtube_key) }
             item { ProviderKey(appSettings.providers, ProviderSettings.APPLE_KEY, R.string.provider_apple_key) }
+            item { Text(stringResource(R.string.acoustid_terms), style = MaterialTheme.typography.bodyMedium) }
+            item { ProviderKey(appSettings.providers, ProviderSettings.ACOUSTID_APP, R.string.acoustid_app_key) }
+            item { ProviderKey(appSettings.providers, ProviderSettings.ACOUSTID_USER, R.string.acoustid_user_key) }
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
 

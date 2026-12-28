@@ -20,6 +20,7 @@ internal enum class Purpose(val host: String, val bulk: Boolean = false) {
     TTML("lyrics-api.boidu.dev"),
     WORDS("lyrics.paxsenix.org"),
     TRACK_ID("itunes.apple.com"),
+    ACOUSTID("api.acoustid.org"),
     DEEZER_ART("api.deezer.com", true),
     YOUTUBE_ART("music.youtube.com", true),
     SPOTIFY_SEARCH("api.spotify.com"),
@@ -56,7 +57,7 @@ internal data class Connection(val online: Boolean, val wifi: Boolean, val unmet
 // Surface long cooldowns to callers instead of tying up a dispatcher or silently resending requests.
 internal class ProviderAccess(
     private val authorize: (Purpose) -> Block?,
-    private val credential: (Purpose) -> String = { "" },
+    private val credential: (String) -> String = { "" },
     private val elapsed: () -> Long = { System.nanoTime() / 1_000_000 }
 ) {
     private class Lane {
@@ -108,11 +109,21 @@ internal class ProviderAccess(
                 val builder = chain.request().newBuilder()
                     .removeHeader("Cookie").removeHeader("Proxy-Authorization").removeHeader("X-Goog-Api-Key")
                 if (purpose != Purpose.SPOTIFY_SEARCH) builder.removeHeader("Authorization")
-                if (purpose in listOf(Purpose.YOUTUBE_ART, Purpose.CANVAS, Purpose.NOTES)) {
-                    val key = credential(use)
-                    if (key.isBlank() || key.any { it.code !in 33..126 }) throw ProviderFailure(Block.CREDENTIAL)
-                    if (use == Purpose.YOUTUBE_ART) builder.header("X-Goog-Api-Key", key)
-                    else builder.header("Authorization", "Bearer $key")
+                fun key(name: String): String {
+                    val value = credential(name)
+                    if (value.isBlank() || value.any { it.code !in 33..126 }) throw ProviderFailure(Block.CREDENTIAL)
+                    return value
+                }
+                when (purpose) {
+                    Purpose.YOUTUBE_ART -> builder.header("X-Goog-Api-Key", key(ProviderSettings.YOUTUBE_KEY))
+                    Purpose.CANVAS, Purpose.NOTES -> builder.header("Authorization", "Bearer ${key(ProviderSettings.APPLE_KEY)}")
+                    Purpose.ACOUSTID -> {
+                        if (!chain.request().isFingerprintLookup()) throw ProviderFailure(Block.DESTINATION)
+                        builder.headers(okhttp3.Headers.Builder().build())
+                        builder.header("Acoustid-App-Key", key(ProviderSettings.ACOUSTID_APP))
+                        builder.header("Acoustid-User-Key", key(ProviderSettings.ACOUSTID_USER))
+                    }
+                    else -> Unit
                 }
                 val agent = "RhythmPersonal/${BuildConfig.VERSION_NAME} (https://github.com/n-shadloo/Rhythm)"
                 builder.header("User-Agent", agent)
@@ -125,6 +136,7 @@ internal class ProviderAccess(
                     val code = response.code
                     val reason = when (code) {
                         200 -> null
+                        400 -> if (use == Purpose.ACOUSTID) acoustIdError(response) else Block.REJECTED
                         401, 403 -> Block.CREDENTIAL
                         404 -> Block.NOT_FOUND
                         429 -> Block.QUOTA

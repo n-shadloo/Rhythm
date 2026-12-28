@@ -29,10 +29,12 @@ class ProviderAndroidTest {
         val settings = AppSettings.getInstance(compose.activity)
         val original = settings.integrationsEnabled.value
         val providers = settings.providers
+        val acoust = ProviderSettings.ACOUSTID in providers.choices.value
         val allowed = ProviderSettings.ITUNES in providers.choices.value
         try {
             settings.setIntegrationsEnabled(false)
             providers.set(ProviderSettings.ITUNES, false)
+            providers.set(ProviderSettings.ACOUSTID, false)
             compose.setContent { ApiManagementSettingsScreen {} }
             val local = compose.activity.getString(R.string.provider_local)
             val trackId = compose.activity.getString(R.string.provider_itunes)
@@ -46,7 +48,16 @@ class ProviderAndroidTest {
             }
             compose.onNodeWithText(trackId).performClick()
             compose.runOnIdle { assertEquals(false, ProviderSettings.ITUNES in providers.choices.value) }
+            val lookup = compose.activity.getString(R.string.acoustid_permission)
+            compose.onNodeWithText(lookup).performScrollTo().performClick()
+            compose.runOnIdle {
+                assertEquals(true, ProviderSettings.ACOUSTID in providers.choices.value)
+                assertEquals(false, ProviderSettings.ITUNES in providers.choices.value)
+            }
+            compose.onNodeWithText(lookup).performClick()
+            compose.runOnIdle { assertEquals(false, ProviderSettings.ACOUSTID in providers.choices.value) }
         } finally {
+            providers.set(ProviderSettings.ACOUSTID, acoust)
             providers.set(ProviderSettings.ITUNES, allowed)
             settings.setIntegrationsEnabled(original)
         }

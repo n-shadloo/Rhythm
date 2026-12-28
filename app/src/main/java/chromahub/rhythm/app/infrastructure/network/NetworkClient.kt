@@ -21,10 +21,8 @@ object NetworkClient {
     @Volatile private var appSettings: AppSettings? = null
     private val generation = AtomicLong()
     internal val revision get() = generation.get()
-    private val access = ProviderAccess(::authorize, { use ->
-        appSettings?.providers?.credential(if (use == Purpose.YOUTUBE_ART)
-            ProviderSettings.YOUTUBE_KEY else ProviderSettings.APPLE_KEY).orEmpty()
-    })
+    private val access = ProviderAccess(::authorize, { appSettings?.providers?.credential(it).orEmpty() })
+    internal val acoustId by lazy { AcoustIdLookup(client(Purpose.ACOUSTID)) }
 
     fun initialize(appSettings: AppSettings) {
         this.appSettings = appSettings
@@ -53,6 +51,7 @@ object NetworkClient {
             Purpose.SPOTIFY_SEARCH -> isSpotifyApiEnabled()
             Purpose.SUMMARY -> isWikipediaApiEnabled()
             Purpose.CANVAS -> settings.appleCanvasEnabled.value
+            Purpose.ACOUSTID -> ProviderSettings.ACOUSTID in options
             Purpose.NOTES -> ProviderSettings.NOTES in options
             Purpose.SETUP -> false
         }

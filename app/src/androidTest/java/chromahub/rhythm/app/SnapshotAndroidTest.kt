@@ -1078,6 +1078,13 @@ class SnapshotAndroidTest {
             assertFalse(source.lrclibApiEnabled.value)
             source.setLrcLibApiEnabled(true)
             source.providers.set(ProviderSettings.ITUNES, true)
+            val acoust = listOf(ProviderSettings.ACOUSTID_APP, ProviderSettings.ACOUSTID_USER)
+            assertFalse(ProviderSettings.ACOUSTID in source.providers.choices.value)
+            source.providers.set(ProviderSettings.ACOUSTID, true)
+            for (name in acoust) {
+                assertTrue(source.providers.saveCredential(name, "synthetic-$name"))
+                assertTrue(source.providers.prefs.getString(name, null)!!.startsWith("enc:v1:"))
+            }
             val key = ProviderSettings.YOUTUBE_KEY
             assertTrue(source.providers.saveCredential(key, "synthetic-key"))
             val encrypted = source.providers.prefs.getString(key, null)!!
@@ -1086,12 +1093,18 @@ class SnapshotAndroidTest {
             val reopened = AppSettings(context, setup = true)
             assertTrue(reopened.lrclibApiEnabled.value)
             assertTrue(ProviderSettings.ITUNES in reopened.providers.choices.value)
+            assertTrue(ProviderSettings.ACOUSTID in reopened.providers.choices.value)
+            for (name in acoust) assertEquals("synthetic-$name", reopened.providers.credential(name))
             assertEquals("synthetic-key", reopened.providers.credential(key))
             val copy = BackupRestoreManager(context, source, db)
                 .exportSnapshot(temp.newFolder("provider"), password, null) { null }
             val data = replay(copy.file)
             assertFalse(data.keys.any { it.contains("provider_access") })
             assertFalse(data.values.any { it.toString("UTF-8").contains(encrypted) })
+            for (name in acoust) {
+                val stored = source.providers.prefs.getString(name, null)!!
+                assertFalse(data.values.any { it.toString("UTF-8").contains(stored) || it.toString("UTF-8").contains("synthetic-$name") })
+            }
             blank("recipient") { target, previous ->
                 RestoreSession(target, previous).use { session ->
                     copy.file.inputStream().use { session.restore(it, password) }
@@ -1100,6 +1113,7 @@ class SnapshotAndroidTest {
                         assertFalse(recipient.lrclibApiEnabled.value)
                         assertTrue(recipient.providers.choices.value.isEmpty())
                         assertEquals("", recipient.providers.credential(key))
+                        for (name in acoust) assertEquals("", recipient.providers.credential(name))
                     }
                 }
             }
@@ -1107,6 +1121,10 @@ class SnapshotAndroidTest {
             assertTrue(source.providers.saveCredential(key, ""))
             assertFalse(AppSettings(context, setup = true).lrclibApiEnabled.value)
             assertEquals("", reopened.providers.credential(key))
+            for (name in acoust) {
+                assertTrue(source.providers.saveCredential(name, ""))
+                assertEquals("", reopened.providers.credential(name))
+            }
         }
     }
 

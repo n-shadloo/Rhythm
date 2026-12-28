@@ -113,4 +113,22 @@
     <string name="provider_forget">Forget key</string>
     <string name="provider_failed">Could not save securely. Check your key and try again.</string>
     <string name="provider_stored">Key saved</string>
+    <string name="acoustid_permission">AcoustID · allow sending a fingerprint and duration to find recordings</string>
+    <string name="acoustid_terms">A fingerprint can identify a song. Lookups are optional and for noncommercial use. Register an application and get your user key at acoustid.org. Both keys are sent only to AcoustID. No audio or tags are sent.\n\nChromaprint 1.6.2 · LGPL 2.1 · KissFFT · BSD-3-Clause. AcoustID contributors · CC BY-SA 3.0 · MusicBrainz mappings CC0. See acoustid.org/database and assets/licenses/chromaprint in the app package.</string>
+    <string name="acoustid_app_key">AcoustID application key</string>
+    <string name="acoustid_user_key">AcoustID user key</string>
+    <string name="fingerprint_local">Fingerprint on device</string>
+    <string name="fingerprint_ready">Chromaprint · %1$d s · computed on device</string>
+    <string name="fingerprint_unavailable">No reliable fingerprint. Check that the file is available, supported and has at least 10 seconds of audio.</string>
+    <string name="acoustid_lookup">Look up with AcoustID</string>
+    <string name="acoustid_disabled">To look up candidates, enable AcoustID in API settings.</string>
+    <string name="acoustid_credentials">Check both AcoustID keys in API settings.</string>
+    <string name="acoustid_quota">AcoustID is busy. Try again in %1$d s.</string>
+    <string name="acoustid_connection">Check your connection and network or charging preferences.</string>
+    <string name="acoustid_failed">Lookup failed. Try again later.</string>
+    <string name="acoustid_empty">AcoustID found no match.</string>
+    <string name="acoustid_candidates">Candidates from AcoustID contributors. A score cannot confirm a recording. Tags stay unchanged.</string>
+    <string name="acoustid_hit">AcoustID %1$s · score %2$s</string>
+    <string name="acoustid_recording">MusicBrainz %1$s</string>
+    <string name="acoustid_unmapped">No MusicBrainz mapping</string>
 </resources>
