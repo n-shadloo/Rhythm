@@ -235,10 +235,13 @@ class PlaybackStatsRepository internal constructor(private val store: StatsStore
     )
 
     suspend fun history(songId: String, now: Long = System.currentTimeMillis()) = withContext(Dispatchers.IO) {
-        store.read(Window(null, now), raw = true).entries.filter { it.songId == songId }
-            .groupBy { it.token }.map { (token, parts) ->
+        val entries = store.read(Window(null, now), raw = true).entries
+        val songEntries = entries.filter { it.songId == songId }
+            .ifEmpty { entries.filter { it.songId == "external/$songId" } }
+        songEntries.groupBy { it.token }
+            .map { (token, parts) ->
                 val intervals = parts.filter { it.start < it.end }
-                HistoryPlay(token, songId, parts.first().start, intervals.sumOf { minOf(it.end, now) - it.start },
+                HistoryPlay(token, parts.first().songId, parts.first().start, intervals.sumOf { minOf(it.end, now) - it.start },
                     parts.first().legacy, parts.firstNotNullOfOrNull { it.qualification }, intervals)
             }.sortedWith(compareByDescending<HistoryPlay> { it.start }.thenBy { it.token })
     }

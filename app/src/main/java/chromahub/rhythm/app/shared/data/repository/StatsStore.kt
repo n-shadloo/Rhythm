@@ -118,7 +118,9 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             val first = (window.from ?: coverage).dateIn(zone)
             // Repeat and recency scores need raw occurrence ends. Keep the edge day raw, too.
             val boundary = window.until.dateIn(zone).minusDays(if (recent) 91 else 0)
-            val cached = if (raw) null else through?.let { minOf(it, boundary) }?.takeIf { it > first }
+            // A materialized day cannot be clipped to a partial start.
+            val cached = if (raw || (window.from != null && window.from != first.start(zone))) null
+                else through?.let { minOf(it, boundary) }?.takeIf { it > first }
             val slice = if (cached == null) window else window.copy(from = cached.start(zone))
             val tags = mutableMapOf<String, Credits>()
             val available = mutableSetOf<String>()

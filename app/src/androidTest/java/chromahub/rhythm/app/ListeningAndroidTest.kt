@@ -2,6 +2,7 @@ package chromahub.rhythm.app
 
 import android.os.SystemClock
 import android.util.Log
+import androidx.media3.common.FlagSet
 import androidx.media3.common.Player
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -164,6 +165,10 @@ class ListeningAndroidTest {
                 }
                 player.addListener(trace)
                 recorder.attach(player)
+                val retired = ListeningRecorder::class.java.getDeclaredField("listener").run {
+                    isAccessible = true
+                    get(recorder) as Player.Listener
+                }
                 try {
                     withTimeout(20000) {
                         player.setMediaItems(queue)
@@ -181,7 +186,11 @@ class ListeningAndroidTest {
                         delay(500)
                         engine.performTransition(TransitionSettings(durationMs = 800, isManualSkip = true))
                         val first = swap.await()
-                        delay(5300)
+                        delay(2600)
+                        retired.onMediaItemTransition(queue[0], Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT)
+                        val events = Player.Events(FlagSet.Builder().add(Player.EVENT_MEDIA_ITEM_TRANSITION).build())
+                        retired.onEvents(player, events)
+                        delay(2700)
                         val incoming = engine.masterPlayer
                         check(incoming.isPlaying)
                         val checkpoint = checkNotNull(db.listeningDao().latest())

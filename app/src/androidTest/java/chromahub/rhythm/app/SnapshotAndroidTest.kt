@@ -19,6 +19,7 @@ import chromahub.rhythm.app.shared.data.repository.DURATION_QUERY
 import chromahub.rhythm.app.shared.data.repository.PLAY_QUERY
 import chromahub.rhythm.app.shared.data.repository.StatsStore
 import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
+import chromahub.rhythm.app.shared.data.repository.Window
 import androidx.core.content.FileProvider
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -304,6 +305,190 @@ class SnapshotAndroidTest {
         }
     }
 
+    @Test fun warmDailyIndexClipsTheFirstPartialDay() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("UTC")
+            val day = 1735689600000L
+            val next = day + 86400000L
+            context.filesDir.resolve("playback_history.json").writeText(
+                """[{"songId":"past","startTimestamp":${day + 1000},"timestamp":${day + 5000},"durationMs":4000},
+                    {"songId":"crosses","startTimestamp":${day + 8000},"timestamp":${day + 12000},"durationMs":4000},
+                    {"songId":"next","startTimestamp":${next + 1000},"timestamp":${next + 5000},"durationMs":4000}]"""
+            )
+            val store = StatsStore(context, db, zone)
+            val now = next + 86400000L
+            val window = Window(day + 10000, now)
+            suspend fun assertWindow() {
+                val summary = store.read(window).reduce(window, now)
+                assertEquals(HistoryTotal(2, 6000), HistoryTotal(summary.totalPlayCount, summary.totalDurationMs))
+                assertEquals(mapOf("crosses" to 2000L, "next" to 4000L),
+                    summary.topSongs.associate { it.songId to it.totalDurationMs })
+            }
+            assertWindow()
+            val lifetime = Window(null, now)
+            val all = store.read(lifetime).reduce(lifetime, now)
+            assertEquals(HistoryTotal(3, 12000), HistoryTotal(all.totalPlayCount, all.totalDurationMs))
+            assertWindow()
+        }
+    }
+
+    @Test fun songHistoryAndDetailsResolveTheSameExternalKey() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("UTC")
+            val meter = ListeningMeter("fixture", zone)
+            val item = ListeningItem("slot", "external", "clip")
+            val start = 1735689600000L
+            val changes = meter.sample(1, item, true, 0, start) +
+                meter.sample(1, null, false, 5000, start + 5000)
+            db.listeningDao().commit(changes)
+            val repo = PlaybackStatsRepository(StatsStore(context, db, zone))
+            val now = start + 6000
+            val detail = checkNotNull(repo.getSongPlaybackStats("clip", nowMillis = now))
+            assertEquals("external/clip", detail.songId)
+            assertEquals(5000L, detail.totalDurationMs)
+            val play = repo.history("clip", now).single()
+            assertEquals(detail.songId, play.songId)
+            assertEquals(changes.first().listen.token, play.token)
+            assertEquals(5000L, play.durationMs)
+            assertEquals(start + 5000, play.qualification)
+            assertEquals(listOf(play), repo.history(detail.songId, now))
+        }
+    }
+
+    @Test fun exactAttributionRejectsEqualTotalSwapAndSurvivesRestore() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("UTC")
+            val day = java.time.LocalDate.of(2025, 1, 1)
+            val midnight = 1735689600000L
+            val tomorrow = midnight + 86400000L
+            val now = tomorrow + 20000L
+            val a = "local_a"
+            val b = "local_b"
+            val sql = db.openHelper.writableDatabase
+            for ((id, artist) in listOf(a to "One", b to "Two")) {
+                sql.execSQL("""INSERT INTO songs (id,title,artist,album,albumId,duration,uri,trackNumber,year,
+                    dateAdded,dateModified,discNumber) VALUES (?,?,?,'Same',?,4000,?,1,2020,1,2,1)""",
+                    arrayOf(id, id, artist, id, "content://fixture/$id"))
+            }
+            val lineage = snapshotSourceId(context)
+            for (song in db.songDao().storedSongs()) {
+                db.recordingDao().insert(listOf(Recording(song, 1, 1, "test", "active", 1, 1)))
+                val evidence = AssetEvidence(lineage, "media", "primary", "v", song.id,
+                    song.uri, null, 1, 1, 1024, 1, 1, song.id, "a".repeat(64))
+                db.recordingDao().bind(listOf(AssetBinding(song.id, 1, evidence, midnight - 10000, null, true)))
+            }
+            val duplicate = """{"songId":"$a","timestamp":${midnight + 2000},"durationMs":4000,"artistName":"One"}"""
+            val json = """[$duplicate,$duplicate,
+                {"songId":"$b","timestamp":${midnight + 5000},"durationMs":4000,"artistName":"Two"},
+                {"songId":"gone","timestamp":${tomorrow + 10000},"durationMs":4000,"artistName":"Deleted"},
+                {"songId":"gone","timestamp":null,"durationMs":750}]"""
+            context.filesDir.resolve("playback_history.json").writeText(json)
+            sql.execSQL("""INSERT INTO listening_spans VALUES
+                (17,?,NULL,'One',NULL,NULL,?,?,4000,0),
+                (18,'gone',NULL,'Other',NULL,NULL,?,?,900,0)""",
+                arrayOf<Any>(a, midnight - 2000, midnight + 2000, tomorrow + 20000, tomorrow + 20900))
+            sql.execSQL("INSERT INTO song_engagements VALUES ('gone',1000,9007199254740993,1,0)")
+            context.getSharedPreferences("rhythm_preferences", 0).edit()
+                .putString("song_play_counts", """{"$a":1000}""").commit()
+            checkHistory(context, db, now, zone.id)
+
+            sql.execSQL("""CREATE TRIGGER swap_origins AFTER INSERT ON personal_occurrences
+                WHEN new.batch='cutover' AND new.recordingId IN ('local_a','local_b')
+                BEGIN UPDATE personal_occurrences SET recordingId=CASE new.recordingId
+                    WHEN 'local_a' THEN 'local_b' ELSE 'local_a' END
+                    WHERE batch=new.batch AND token=new.token; END""")
+            fun reader() = PlaybackStatsRepository(StatsStore(context, db, zone))
+            assertTrue(runCatching { reader().activate() }.isFailure)
+            assertEquals(listOf("library"), db.historyDao().batches().map { it.batch })
+            sql.execSQL("DROP TRIGGER swap_origins")
+            val repo = reader()
+            repo.activate()
+
+            fun credits(summary: PlaybackStatsRepository.PlaybackStatsSummary) =
+                summary.topArtists.associate { it.artist to HistoryTotal(it.playCount, it.totalDurationMs) }
+            suspend fun checkVectors(reader: PlaybackStatsRepository, first: String, second: String) {
+                val all = reader.loadSummary(StatsTimeRange.ALL_TIME, now)
+                assertEquals(HistoryTotal(3, 11000), HistoryTotal(all.totalPlayCount, all.totalDurationMs))
+                assertEquals(mapOf(a to HistoryTotal(1, 4000), b to HistoryTotal(1, 4000), "gone" to HistoryTotal(1, 4000)),
+                    all.topSongs.associate { it.songId to HistoryTotal(it.playCount, it.totalDurationMs) })
+                assertFalse(all.topSongs.single { it.songId == "gone" }.available)
+                assertEquals(listOf(HistoryTotal(1, 2000), HistoryTotal(2, 5000), HistoryTotal(1, 4000)),
+                    all.daily.map { HistoryTotal(it.playCount, it.totalDurationMs) })
+                assertEquals(mapOf(first to HistoryTotal(1, 2000)),
+                    credits(reader.calendar(day.minusDays(1), day, now)))
+                assertEquals(mapOf(first to HistoryTotal(1, 2000), second to HistoryTotal(1, 4000)),
+                    credits(reader.calendar(day, day.plusDays(1), now)))
+                assertEquals(mapOf("Deleted" to HistoryTotal(1, 4000)),
+                    credits(reader.calendar(day.plusDays(1), day.plusDays(2), now)))
+                assertEquals(998L, all.balances.single { it.subject == a }.undatedPlays)
+                val gap = all.balances.single { it.subject == "gone" }
+                assertEquals(999L, gap.undatedPlays)
+                assertEquals(9007199254740093L, gap.undatedMs)
+                assertTrue(all.incomplete)
+            }
+            suspend fun checkSources(room: RhythmDatabase) {
+                val report = HistoryIndex(room).reports().single { it.batch.batch == "cutover" }
+                assertEquals(lineage, report.batch.lineage)
+                assertEquals(listOf(Triple(0L, 0L, a), Triple(1L, null, a), Triple(2L, null, b),
+                    Triple(3L, null, null), Triple(4L, null, null)),
+                    report.occurrences.filter { it.jsonOrdinal != null }.map { Triple(it.jsonOrdinal, it.spanOrdinal, it.recordingId) })
+                assertEquals(1, report.roomOnly)
+                assertEquals(5L, report.json.count)
+                assertEquals(16750L, report.json.ms)
+                assertEquals(2L, report.spans.count)
+                assertEquals(4900L, report.spans.ms)
+                assertEquals(report.rows.first { it.store == "json" && it.ordinal == 0L }.digest,
+                    report.rows.first { it.store == "json" && it.ordinal == 1L }.digest)
+                assertEquals(null, report.occurrences.single { it.jsonOrdinal == 4L }.timestamp)
+                room.openHelper.readableDatabase.query("SELECT * FROM pending_scrobbles").use {
+                    assertEquals(0, it.count)
+                }
+            }
+            checkVectors(repo, "One", "Two")
+            checkSources(db)
+            val before = repo.loadSummary(StatsTimeRange.ALL_TIME, now)
+            val original = db.recordingDao().recording(a)!!
+            assertTrue(db.reviseCredits(settings, a, 1, Credits(original.song).copy(artist = "Two")))
+            val other = db.recordingDao().recording(b)!!
+            assertTrue(db.reviseCredits(settings, b, 1, Credits(other.song).copy(artist = "One")))
+            val swapped = repo.loadSummary(StatsTimeRange.ALL_TIME, now)
+            assertEquals(credits(before), credits(swapped))
+            assertEquals(before.totalDurationMs, swapped.totalDurationMs)
+            assertEquals(before.totalPlayCount, swapped.totalPlayCount)
+            assertEquals(before.daily, swapped.daily)
+            assertTrue(runCatching { checkVectors(repo, "One", "Two") }.exceptionOrNull() is AssertionError)
+            checkVectors(repo, "Two", "One")
+            checkSources(db)
+
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("attribution"), password, repo) { null }
+            blank("attribution-replay") { target, previous ->
+                var active: String? = null
+                repeat(2) {
+                    RestoreSession(target, previous).use { session ->
+                        copy.file.inputStream().use { session.restore(it, password) }
+                        if (it == 0) active = checkNotNull(session.state().active)
+                        assertEquals(active, session.state().active)
+                        session.selected { scope, restored ->
+                            val restoredRepo = PlaybackStatsRepository(StatsStore(scope, restored, zone))
+                            checkVectors(restoredRepo, "Two", "One")
+                            checkSources(restored)
+                            assertEquals(json, scope.filesDir.resolve("playback_history.json").readText())
+                        }
+                    }
+                }
+                RestoreSession(target, previous).use { session ->
+                    session.rollback()
+                    assertEquals(null, session.state().active)
+                }
+                assertTrue(previous.historyDao().batches().isEmpty())
+            }
+            assertTrue(db.undoCredits(settings, a, 2))
+            assertTrue(db.undoCredits(settings, b, 2))
+            checkVectors(repo, "One", "Two")
+        }
+    }
+
     @Test fun concurrentLiveCommitsRebuildWithoutRewritingDamagedEvidence() = runBlocking {
         fixture { db ->
             val zone = java.time.ZoneId.of("UTC")
@@ -377,10 +562,24 @@ class SnapshotAndroidTest {
             assertEquals(5001, result.occurrences.size)
             assertEquals(5001, result.unresolved)
             assertEquals(HistoryTotal(5001, 20004000), result.baseline)
-            assertTrue(result.daily().size > 90)
-            assertEquals(result.baseline.ms, result.daily("deleted").values.sumOf { it.ms })
+            val start = java.time.LocalDate.of(2021, 1, 1)
+            val daily = (0L..208L).associate { day ->
+                val count = if (day == 208L) 9L else 24L
+                start.plusDays(day) to HistoryTotal(count, count * 4000)
+            }
+            assertEquals(daily, result.daily())
+            assertEquals(daily, result.daily("deleted"))
             assertEquals(0, db.listeningStatsDao().getSpanCount())
             assertEquals("[]", historyFile.readText())
+            historyFile.writeText(original)
+            val repo = PlaybackStatsRepository(StatsStore(context, db, java.time.ZoneId.of("UTC")))
+            val now = 1700000000000L
+            repeat(2) {
+                val summary = repo.loadSummary(StatsTimeRange.ALL_TIME, now)
+                assertEquals(HistoryTotal(5001, 20004000), HistoryTotal(summary.totalPlayCount, summary.totalDurationMs))
+                assertEquals(daily, summary.daily.filter { it.playCount != 0L }
+                    .associate { java.time.LocalDate.parse(it.label) to HistoryTotal(it.playCount, it.totalDurationMs) })
+            }
             sql.execSQL("UPDATE personal_intervals SET declaredMs=10 WHERE token='json/5000'")
             assertTrue(runCatching { index.reports() }.isFailure)
             val rebuilt = chromahub.rhythm.app.shared.data.repository.compareHistory(
