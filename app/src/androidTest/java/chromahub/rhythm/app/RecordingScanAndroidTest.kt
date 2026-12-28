@@ -27,6 +27,8 @@ import chromahub.rhythm.app.infrastructure.service.player.Release
 import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
 import chromahub.rhythm.app.util.StoragePathUtils
+import chromahub.rhythm.app.core.domain.scan.AudioFingerprint
+import chromahub.rhythm.app.core.domain.scan.LocalFingerprints
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.database.Cursor
 import android.database.MatrixCursor
@@ -1008,6 +1010,29 @@ class RecordingScanAndroidTest {
         assertEquals(42000L, first.dateAdded)
         assertEquals(42000L, first.toEntity().dateAdded)
         assertEquals(42L, db.recordingDao().recordings().single().originalRaw)
+    }
+
+    @Test fun fingerprintCacheRechecksBytesBeforeReuseAndAfterDecode() = fixture { db, _, engine ->
+        val original = engine.performScan().single()
+        val current = CurrentAsset(context, db, provider)
+        val binding = db.recordingDao().binding(original.id)!!
+        val fingerprint = AudioFingerprint("synthetic", 12000)
+        suspend fun read() = LocalFingerprints.read(original, binding, current) { error("unexpected decode") }
+        assertEquals(fingerprint, LocalFingerprints.read(original, binding, current) { fingerprint })
+        assertEquals(fingerprint, read())
+        provider.rows = listOf(Row(digest = "b"))
+        assertEquals(null, read())
+        val replacement = engine.performScan().single()
+        assertEquals(original.uri, replacement.uri)
+        val latest = db.recordingDao().binding(replacement.id)!!
+        assertEquals(null, LocalFingerprints.read(replacement, latest, current) {
+            provider.rows = listOf(Row(digest = "c"))
+            fingerprint
+        })
+        provider.rows = listOf(Row(digest = "b"))
+        val updated = AudioFingerprint("replacement", 13000)
+        assertEquals(updated, LocalFingerprints.read(replacement, latest, current) { updated })
+        assertEquals(null, read())
     }
 
     @Test fun unchangedProviderDateOnReplacedBytesIsOnlyRawEvidence() = fixture { db, _, engine ->
