@@ -9,6 +9,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
+import android.util.AtomicFile
+import chromahub.rhythm.app.features.streaming.data.provider.KeystoreSecretBox
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
 import chromahub.rhythm.app.shared.data.model.Song
@@ -30,11 +32,45 @@ internal class AudioFingerprint(val encoded: String, val durationMs: Long) {
 internal object LocalFingerprints {
     private val lock = Mutex()
     private val cache = LruCache<String, AudioFingerprint>(128)
+    private val box = KeystoreSecretBox("rhythm_local_fingerprints_v1")
 
     suspend fun read(context: Context, song: Song): AudioFingerprint? = withContext(Dispatchers.IO) {
         val db = RhythmDatabase.getInstance(context)
         val binding = db.recordingDao().binding(song.id) ?: return@withContext null
-        read(song, binding, CurrentAsset(context, db)) { decodeFingerprint(context, song.uri) }
+        val result = read(song, binding, CurrentAsset(context, db)) {
+            cached(context.noBackupFilesDir, binding.asset.sha256) ?: decodeFingerprint(context, song.uri)
+        }
+        // Publish only after the second asset check. Keep it out of portable snapshots.
+        if (result != null) store(context.noBackupFilesDir, binding.asset.sha256, result)
+        result
+    }
+
+    private fun file(root: java.io.File, hash: String): AtomicFile {
+        check(hash.matches(Regex("[a-f0-9]{64}")))
+        return AtomicFile(root.resolve("fingerprints").resolve(NativeFingerprint.ALGORITHM + "-" + hash))
+    }
+
+    internal fun cached(root: java.io.File, hash: String): AudioFingerprint? {
+        val file = file(root, hash)
+        if (!file.baseFile.isFile) return null
+        val stored = box.decrypt(file.readFully().decodeToString()).split(':', limit = 3)
+        if (stored.size != 3 || stored[0] != file.baseFile.name) return null
+        return AudioFingerprint(stored[2], stored[1].toLong())
+    }
+
+    internal suspend fun store(root: java.io.File, hash: String, decoded: AudioFingerprint) = lock.withLock {
+        val file = file(root, hash)
+        if (file.baseFile.isFile) return@withLock
+        val encrypted = box.encrypt(listOf(file.baseFile.name, decoded.durationMs, decoded.encoded).joinToString(":"))
+        check(box.isEncrypted(encrypted))
+        val stream = file.startWrite()
+        try {
+            stream.write(encrypted.toByteArray())
+            file.finishWrite(stream)
+        } catch (e: Exception) {
+            file.failWrite(stream)
+            throw e
+        }
     }
 
     suspend fun read(

@@ -131,7 +131,6 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     }
 
     private fun initializePlayer() {
-        chromahub.rhythm.app.core.domain.scan.RecordingWorker.schedule(this)
         registerActivityForegroundTracker()
         
         Log.d(TAG, "═══════════════════════════════════════════════════")
@@ -165,6 +164,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
         chromahub.rhythm.app.network.NetworkClient.initialize(
             AppSettings.getInstance(applicationContext)
         )
+        chromahub.rhythm.app.core.domain.scan.RecordingWorker.schedule(this, startup = true)
         Log.d(TAG, "✓ NetworkClient initialized")
         
         val previousSession = previousLaunchSession

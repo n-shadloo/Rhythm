@@ -1,6 +1,16 @@
 package chromahub.rhythm.app.core.domain.scan
 
 import android.content.Context
+import androidx.work.workDataOf
+import androidx.work.WorkInfo
+import chromahub.rhythm.app.core.domain.backup.InitialSetup
+import chromahub.rhythm.app.core.domain.backup.RestoreSession
+import chromahub.rhythm.app.core.domain.backup.SearchBlocked
+import chromahub.rhythm.app.core.domain.backup.SetupContinuation
+import chromahub.rhythm.app.core.domain.backup.SetupProgress
+import chromahub.rhythm.app.shared.data.model.AppSettings
+import kotlinx.coroutines.flow.first
+import java.util.concurrent.TimeUnit
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -16,27 +26,98 @@ import kotlinx.coroutines.withContext
 
 class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        if (inputData.getBoolean("wake", false)) {
+            schedule(applicationContext)
+            return@withContext Result.success()
+        }
+        if (inputData.getBoolean("setup", false)) return@withContext setup()
         if (RhythmApplication.recovering || !RhythmApplication.installed) return@withContext Result.success()
         try {
             val db = RhythmDatabase.getInstance(applicationContext)
             OrphanedLyricsCleaner.recover(applicationContext.filesDir.resolve("lyrics"), db,
                 snapshotSourceId(applicationContext))
-            drain(applicationContext, db, MediaInventory(applicationContext))
+            drain(applicationContext, db, MediaInventory(applicationContext), limit = 128)
+            val source = snapshotSourceId(applicationContext)
+            if (db.workDao().pending(source).isEmpty()) {
+                LibraryLookups(applicationContext, db, AppSettings.getInstance(applicationContext)).drain()
+                db.lookups().next()?.let { schedule(applicationContext, it) }
+            } else schedule(applicationContext)
             Result.success()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            Result.retry()
+            if (runAttemptCount < 2) Result.retry() else Result.failure()
+        }
+    }
+
+    private suspend fun setup(): Result {
+        if (RhythmApplication.installed) return Result.success()
+        val app = applicationContext
+        val original = RhythmDatabase.openLibrary(app)
+        return try {
+            RestoreSession(app, original).use { session ->
+                InitialSetup(app, original, session, progress = {
+                    setProgressAsync(workDataOf("phase" to it.job.substringBefore('/'), "done" to it.done, "total" to it.total))
+                }).start(false, inputData.getString("keep"), budget = 256)
+            }
+            Result.success()
+        } catch (_: SetupContinuation) {
+            enqueue(app, inputData)
+            Result.success()
+        } catch (_: SearchBlocked) {
+            Result.success()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            Result.success(workDataOf("blocked" to true))
+        } finally {
+            original.close()
         }
     }
 
     companion object {
-        internal fun schedule(context: Context) {
-            WorkManager.getInstance(context).enqueueUniqueWork("recording-inventory",
-                ExistingWorkPolicy.APPEND_OR_REPLACE, OneTimeWorkRequestBuilder<RecordingWorker>().build())
+        private const val QUEUE = "recording-inventory"
+
+        // Append before exit so a concurrent publication cannot lose its wake-up to KEEP.
+        private fun enqueue(context: Context, data: androidx.work.Data, after: Long = 0, startup: Boolean = false) {
+            // A delayed retry must never hold a new scan behind a provider's backoff.
+            val delay = (after - System.currentTimeMillis()).coerceAtLeast(0)
+            val request = OneTimeWorkRequestBuilder<RecordingWorker>()
+                .setInputData(if (delay > 0) workDataOf("wake" to true) else data)
+                .setInitialDelay(delay, TimeUnit.MILLISECONDS).build()
+            val policy = when {
+                delay > 0 -> ExistingWorkPolicy.REPLACE
+                startup -> ExistingWorkPolicy.KEEP
+                else -> ExistingWorkPolicy.APPEND_OR_REPLACE
+            }
+            WorkManager.getInstance(context).enqueueUniqueWork(if (delay > 0) "$QUEUE-wake" else QUEUE, policy, request)
+                .also { if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) it.result.get() }
         }
 
-        internal suspend fun drain(context: Context, db: RhythmDatabase, inventory: MediaInventory) {
+        internal fun schedule(context: Context, after: Long = 0, startup: Boolean = false) =
+            enqueue(context, androidx.work.Data.EMPTY, after, startup)
+
+        internal suspend fun awaitSetup(context: Context, start: Boolean, keep: String?,
+                                        progress: (SetupProgress) -> Unit) {
+            val manager = WorkManager.getInstance(context)
+            val prior = manager.getWorkInfosForUniqueWorkFlow(QUEUE).first().filter { it.state.isFinished }.map { it.id }.toSet()
+            if (start) enqueue(context, workDataOf("setup" to true, "keep" to keep))
+            val finished = manager.getWorkInfosForUniqueWorkFlow(QUEUE).first { infos ->
+                val active = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
+                active?.progress?.let { data ->
+                    data.getString("phase")?.let { phase ->
+                        progress(SetupProgress(phase, data.getInt("done", 0), data.getInt("total", 0)))
+                    }
+                }
+                infos.none { !it.state.isFinished }
+            }
+            if (start) check(finished.none { it.id !in prior &&
+                (it.outputData.getBoolean("blocked", false) || it.state != WorkInfo.State.SUCCEEDED) })
+        }
+
+        internal suspend fun drain(context: Context, db: RhythmDatabase, inventory: MediaInventory,
+                                   limit: Int = Int.MAX_VALUE) {
+            var remaining = limit
             val installation = snapshotSourceId(context)
             val journal = RecordingJournal(db, installation)
             val assets = CurrentAsset(context, db, inventory)
@@ -44,6 +125,7 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 val batch = db.workDao().pending(installation)
                 if (batch.isEmpty()) return
                 for (work in batch) {
+                    if (remaining-- <= 0) return
                     val subject = db.workDao().subjects(work.id).single()
                     val verified = journal.execute(work.id, observe = {
                         if (assets.resolve(subject.subject, subject.binding) == null) "unavailable"

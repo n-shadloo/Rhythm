@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.test.platform.app.InstrumentationRegistry
 import chromahub.rhythm.app.core.domain.backup.hex
 import chromahub.rhythm.app.core.domain.scan.decodeFingerprint
+import chromahub.rhythm.app.core.domain.scan.LocalFingerprints
 import chromahub.rhythm.nativeaudio.NativeAudioBridge
 import chromahub.rhythm.nativeaudio.NativeFingerprint
 import kotlinx.coroutines.CancellationException
@@ -51,6 +52,17 @@ class FingerprintAndroidTest {
             assertEquals(12000L, result.durationMs)
             assertEquals("WAV $rate", if (channels == 1) mono else stereo, result.encoded.digest())
         }
+    }
+
+    @Test fun verifiedDecodeCanBeReusedAfterMemoryEviction() = runBlocking {
+        val decoded = checkNotNull(decodeFingerprint(app, wav(11025, 1)))
+        LocalFingerprints.store(temp.root, mono, decoded)
+        val file = temp.root.resolve("fingerprints").listFiles()!!.single()
+        assertFalse(file.readText().contains(decoded.encoded))
+        val restored = checkNotNull(LocalFingerprints.cached(temp.root, mono))
+        assertEquals(decoded.durationMs, restored.durationMs)
+        assertEquals(decoded.encoded, restored.encoded)
+        assertNull(LocalFingerprints.cached(temp.root, stereo))
     }
 
     @Test fun compressedSourcesMatchReferenceWithGaplessTrimming() = runBlocking {

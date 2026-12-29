@@ -63,7 +63,7 @@ internal abstract class SetupDao {
     abstract fun reset()
 
     @Query("""UPDATE setup_job SET outcome=:result, attempts=attempts+1
-        WHERE name=:name AND runId=:id AND revision=:revision AND (outcome IS NULL OR outcome IN ('offline','review'))
+        WHERE name=:name AND runId=:id AND revision=:revision AND (outcome IS NULL OR outcome IN ('offline','review','rights'))
         AND EXISTS(SELECT 1 FROM setup_run WHERE id=:id AND published IS NULL)""")
     abstract fun settle(name: String, id: String, revision: String, result: String?): Int
 

@@ -43,6 +43,7 @@ internal suspend fun RhythmDatabase.publishInventory(
     generation: String
 ): CatalogResult = withTransaction {
     check(report.complete)
+    check(generation != "import" || !settings.manualLibraryScanOnly.value)
     val dao = recordingDao()
     check(songDao().storedSongs().associateBy { it.id } == previous) { "Catalog changed during inventory" }
     val records = dao.recordings().associateBy { it.song.id }
@@ -155,6 +156,12 @@ internal suspend fun RhythmDatabase.publishInventory(
         RecordingJournal(this, source).enqueue(RecordingWork(id, "inventory", source, generation),
             listOf(WorkSubject(id, key, record.revision, record.metadataRevision, binding.version)),
             listOf(WorkEffect(id, "audio", binding.asset.sha256)))
+    }
+    if (!setup) {
+        val active = latest + bindings.associateBy { it.recordingId }
+        lookups().prune()
+        enrollLookups(settings, visible, active, visible.associate { it.id to settings.sidecars(it) },
+            refresh = generation == "refresh")
     }
     val diff = LocalLibraryChangeTracker.computeIncrementalDiff(local, visible)
     songDao().deleteByIds(diff.removedIds)

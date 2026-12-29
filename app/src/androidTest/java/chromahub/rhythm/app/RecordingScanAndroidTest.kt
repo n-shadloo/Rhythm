@@ -9,6 +9,11 @@ import android.content.ContextWrapper
 import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
 import chromahub.rhythm.app.core.domain.scan.RecordingJournal
 import chromahub.rhythm.app.core.domain.scan.RecordingWorker
+import chromahub.rhythm.app.core.domain.scan.LibraryLookups
+import chromahub.rhythm.app.core.domain.scan.LookupResult
+import chromahub.rhythm.app.core.domain.scan.enrollLookups
+import chromahub.rhythm.app.features.local.data.database.LibraryLookup
+import androidx.room.withTransaction
 import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
 import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
 import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
@@ -137,6 +142,124 @@ class RecordingScanAndroidTest {
             db.close()
             prefs.forEach(app::deleteSharedPreferences)
         }
+    }
+
+    @Test fun manualModeRejectsImportUntilExplicitRefresh() = fixture { db, settings, engine ->
+        settings.setManualLibraryScanOnly(true)
+        settings.requestFullMediaRescanOnNextLaunch()
+        assertTrue(MusicRepository(context, db, settings).loadSongs().isEmpty())
+        assertTrue(settings.consumePendingFullMediaRescanRequest())
+        var reads = 0
+        provider.onRead = { reads++ }
+        assertTrue(runCatching { engine.performScan(generation = "import") }.isFailure)
+        assertEquals(0, reads)
+        assertTrue(db.lookups().pending(Long.MAX_VALUE).isEmpty())
+        val id = engine.performScan().single().id
+        assertEquals(4, db.lookups().rows(id).size)
+        settings.setManualLibraryScanOnly(false)
+        provider.rows += Row(8, "/Music/BB.wav", "b", "dev:13")
+        engine.performScan(generation = "import")
+        assertEquals(8, db.lookups().pending(Long.MAX_VALUE).size)
+    }
+
+    @Test fun completeScanCapturesDependentLookupsOnce() = fixture { db, _, engine ->
+        repeat(2) { engine.performScan() }
+        db.openHelper.readableDatabase.query("SELECT kind FROM personal_lookups ORDER BY kind").use { rows ->
+            assertEquals(listOf("cover", "identify", "lyrics", "review"),
+                buildList<String> { while (rows.moveToNext()) add(rows.getString(0)) })
+        }
+    }
+
+    @Test fun receiptsSurviveWorkerExitReopenAndTenThousandRacingEntries() = fixture { db, settings, engine ->
+        val original = engine.performScan().single()
+        val record = checkNotNull(db.recordingDao().recording(original.id))
+        val binding = checkNotNull(db.recordingDao().binding(original.id))
+        val records = (1..10_000).map { record.copy(song = record.song.copy(id = "batch-$it")) }
+        val songs = records.map { it.song }
+        val assets = songs.associate { it.id to binding.copy(recordingId = it.id) }
+        val calls = java.util.concurrent.ConcurrentHashMap.newKeySet<Pair<String, String>>()
+        suspend fun work(job: LibraryLookup): LookupResult {
+            assertTrue(calls.add(job.recordingId to job.kind))
+            return LookupResult("local")
+        }
+        db.recordingDao().insert(records)
+        suspend fun publish(count: Int) = db.withTransaction {
+            db.enrollLookups(settings, songs.take(count), assets, emptyMap(), true)
+        }
+        publish(9999)
+        val worker = LibraryLookups(context, db, settings)
+        // A stop after a committed batch must lose neither the tail nor its receipts.
+        worker.drain(128, ::work)
+        assertEquals(128, calls.size)
+        db.close()
+        withDatabase(context) { reopened ->
+            val next = LibraryLookups(context, reopened, settings)
+            suspend fun finish() {
+                while (reopened.lookups().next() != null) next.drain(128, ::work)
+            }
+            coroutineScope {
+                val draining = async(Dispatchers.IO) { finish() }
+                val duplicate = async(Dispatchers.IO) {
+                    reopened.withTransaction { reopened.enrollLookups(settings, songs, assets, emptyMap(), true) }
+                    finish()
+                }
+                draining.await()
+                duplicate.await()
+            }
+            assertEquals(40004, calls.size)
+            assertEquals(null, reopened.lookups().next())
+            reopened.withTransaction { reopened.enrollLookups(settings, songs, assets, emptyMap(), true) }
+            assertEquals(null, reopened.lookups().next())
+            val changed = songs.last().copy(title = "Retagged")
+            reopened.enrollLookups(settings, listOf(changed), assets, emptyMap(), true)
+            assertEquals(setOf("lyrics", "review"), reopened.lookups().pending(Long.MAX_VALUE).map { it.kind }.toSet())
+            next.drain { LookupResult("local") }
+            reopened.enrollLookups(settings, listOf(changed), assets, mapOf(changed.id to "new file"), true)
+            assertEquals("lyrics", reopened.lookups().pending(Long.MAX_VALUE).single().kind)
+        }
+    }
+
+    @Test fun lateReceiptAndTransientFailureNeverBecomeAMiss() = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val worker = LibraryLookups(context, db, settings)
+        worker.drain(4) { job ->
+            if (job.kind == "lyrics") db.lookups().put(listOf(job.copy(input = "new")))
+            LookupResult("retry")
+        }
+        val rows = db.lookups().rows(song.id)
+        assertEquals(0, rows.single { it.kind == "lyrics" }.attempts)
+        assertTrue(rows.all { it.state == "queued" })
+        assertTrue(rows.filter { it.kind != "lyrics" }.all { it.afterMs > System.currentTimeMillis() })
+    }
+
+    @Test fun publicationAsLastWorkerExitsCannotLoseAChild() = fixture { db, settings, engine ->
+        val id = engine.performScan().single().id
+        val worker = LibraryLookups(context, db, settings)
+        worker.drain(3) { LookupResult("local") }
+        val last = db.lookups().pending(Long.MAX_VALUE).single()
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+        coroutineScope {
+            val exiting = async {
+                worker.drain(1) {
+                    entered.complete(Unit)
+                    resume.await()
+                    LookupResult("miss")
+                }
+            }
+            entered.await()
+            MusicRepository(context, db, settings).saveLyrics(id, "آزمون", LyricsData("آزمون", null), 40)
+            engine.performScan()
+            val next = async { worker.drain { LookupResult("kept") } }
+            resume.complete(Unit)
+            exiting.await()
+            next.await()
+        }
+        val lyrics = db.lookups().rows(id).single { it.kind == "lyrics" }
+        assertNotEquals(last.input, lyrics.input)
+        assertEquals("kept", lyrics.state)
+        assertEquals(1, lyrics.attempts)
+        assertEquals(null, db.lookups().next())
     }
 
     @Test fun reviewIsAtomicAcrossReadersScanReopenAndUndo() = fixture { db, settings, engine ->
@@ -702,6 +825,11 @@ class RecordingScanAndroidTest {
                 repeat(2) { archive.file.inputStream().use { session.restore(it, "fixture") } }
                 session.selected { scope, restored ->
                     verify(scope, restored)
+                    for (id in ids) {
+                        val expected = db.lookups().rows(id).map { it.copy(state = "held") }
+                        assertEquals(4, expected.size)
+                        assertEquals(expected.toSet(), restored.lookups().rows(id).toSet())
+                    }
                     assertEquals(filtered, SavedQueue.decode(checkNotNull(restored.savedStateDao().checkpoint()?.payload)))
                     val held = checkNotNull(restored.workDao().work(work.id))
                     assertEquals("held", held.state)

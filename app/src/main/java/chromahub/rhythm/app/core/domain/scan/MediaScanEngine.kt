@@ -69,6 +69,7 @@ class MediaScanEngine internal constructor(
         allowedFormats: Set<String>?, minimumDuration: Long, setup: Boolean = false, generation: String = "refresh"
     ): Pair<List<Song>, ScanReport> = withContext(Dispatchers.IO) {
         scanLock.withLock {
+            check(generation != "import" || !appSettings.manualLibraryScanOnly.value)
             val start = System.currentTimeMillis()
             val filter = scope(allowedFormats, minimumDuration)
             val initialFormats = appSettings.allowedFormats.value
@@ -102,7 +103,8 @@ class MediaScanEngine internal constructor(
                 val complete = ScanReport(filter, volumes, rows, true)
                 val result = database.publishInventory(appSettings, previous, complete, candidates, setup, generation)
                 if (!setup && context.applicationContext is RhythmApplication) {
-                    if (database.workDao().pending(source).isNotEmpty()) RecordingWorker.schedule(context)
+                    if (database.workDao().pending(source).isNotEmpty() || database.lookups().next() != null)
+                        RecordingWorker.schedule(context)
                 } else {
                     RecordingWorker.drain(context, database, inventory)
                     if (setup) check(database.workDao().unfinished(generation) == 0)

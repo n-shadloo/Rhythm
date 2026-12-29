@@ -36,7 +36,6 @@
     <string name="setup_import">Use verified library</string>
     <string name="setup_reset">Return to source selection</string>
     <string name="setup_resume">Resume verification</string>
-    <string name="setup_search">Check lyric availability with LRCLIB. Send titles and artists over unmetered Wi-Fi for this run only. Keep local lyrics unchanged.</string>
     <string name="setup_count">Completed · %1$d  /  Remaining · %2$d</string>
     <string name="setup_source">Preparing a separate library</string>
     <string name="setup_scan">Checking local audio and storage</string>

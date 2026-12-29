@@ -1,7 +1,12 @@
 package chromahub.rhythm.app.core.domain.backup
 
 import android.content.Context
+import androidx.room.withTransaction
+import chromahub.rhythm.app.core.domain.scan.enrollLookups
+import chromahub.rhythm.app.core.domain.scan.sidecars
 import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
+import chromahub.rhythm.app.core.domain.scan.reviewTarget
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.shared.data.model.AppSettings
@@ -13,7 +18,8 @@ import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 internal data class SetupProgress(val job: String, val done: Int, val total: Int, val title: String? = null)
-internal class SearchBlocked(val candidate: Boolean) : Exception()
+internal class SearchBlocked(val candidate: Boolean, val rights: Boolean = false) : Exception()
+internal class SetupContinuation : Exception()
 
 // The caller owns the cold original database. No operation launches detached
 // work. Recurring jobs and playback observers belong to the admitted process.
@@ -27,7 +33,7 @@ internal class InitialSetup(
 ) {
     private val dao = session.catalog.setup()
 
-    suspend fun start(search: Boolean, keep: String? = null): SetupRun = lock.withLock {
+    suspend fun start(search: Boolean, keep: String? = null, budget: Int = Int.MAX_VALUE): SetupRun = lock.withLock {
         val state = session.state()
         check(state.pending == null && state.checkpoint in setOf("active", "original"))
         val before = dao.run()
@@ -54,17 +60,21 @@ internal class InitialSetup(
         }
         val jobs = dao.jobs().associateBy { it.name }.toMutableMap()
         var done = jobs.values.count { it.finished }
+        var remaining = budget
+        val deadline = android.os.SystemClock.elapsedRealtime() + 240_000
         suspend fun work(name: String, title: String? = null, action: suspend () -> String) {
             currentCoroutineContext().ensureActive()
             val job = jobs.getValue(name)
             if (job.finished) return
+            if (remaining-- <= 0 || budget != Int.MAX_VALUE && android.os.SystemClock.elapsedRealtime() >= deadline)
+                throw SetupContinuation()
             if (name != "verify") progress(SetupProgress(name, done, jobs.size, title))
             val result = try {
                 action()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val reason = if (e !is SearchBlocked) null else if (e.candidate) "review" else "offline"
+                val reason = if (e !is SearchBlocked) null else if (e.rights) "rights" else if (e.candidate) "review" else "offline"
                 dao.settle(name, run.id, input, reason)
                 throw e
             }
@@ -94,8 +104,11 @@ internal class InitialSetup(
                 "verified"
             }
             val songs = db.songDao().getAllSongs().sortedBy { it.id }
+            val repository = chromahub.rhythm.app.features.local.data.repository.MusicRepository(scope, db, settings)
+            val stages = if (run.enrollment != null && jobs.keys.none { it.startsWith("review/") })
+                listOf("audio", "art", "lyrics") else listOf("audio", "art", "review", "lyrics")
             val children = songs.flatMap { song ->
-                listOf("audio", "art", "lyrics").map { SetupJob("$it/${song.id}", run.id, input, "scan") }
+                stages.map { SetupJob("$it/${song.id}", run.id, input, "scan") }
             }
             if (run.enrollment == null) {
                 run = dao.closeEnrollment(run, children)
@@ -111,11 +124,19 @@ internal class InitialSetup(
                     inspectArtwork(scope, song)
                     "verified"
                 }
+                if ("review" in stages) work("review/${song.id}", song.title) {
+                    val target = checkNotNull(db.reviewTarget(scope, song.id))
+                    check(target.binding != null && target.record.status == "active")
+                    // No metadata or cover provider consent transfers through setup.
+                    "verified"
+                }
                 val name = "lyrics/${song.id}"
                 work(name, song.title) {
                     when {
+                        lookup == null && repository.fetchLyrics(song.artist, song.title, song.id, song.toSong().uri,
+                            settings.lyricsSourcePreference.value, localOnly = true)?.hasLyrics() == true -> "verified"
                         !run.search -> "excluded"
-                        keep == name && before?.revision == input && jobs.getValue(name).outcome in setOf("review", "offline") -> {
+                        keep == name && before?.revision == input && jobs.getValue(name).outcome in setOf("review", "offline", "rights") -> {
                             check(db.songDao().getSongById(song.id)?.uri == song.uri)
                             "kept"
                         }
@@ -124,6 +145,8 @@ internal class InitialSetup(
                                 lookup?.invoke(song) ?: hasCandidate(context, run, song)
                             } catch (e: CancellationException) {
                                 throw e
+                            } catch (e: chromahub.rhythm.app.network.ProviderFailure) {
+                                throw SearchBlocked(false, e.reason == chromahub.rhythm.app.network.Block.RIGHTS)
                             } catch (_: Exception) {
                                 throw SearchBlocked(false)
                             }
@@ -175,7 +198,17 @@ internal class InitialSetup(
             check(identity.readText() == token)
             val current = revision()
             check(current == input)
-            work("verify") { "verified" }
+            work("verify") {
+                // Carry fresh local inspection forward. Imported evidence stays held for revalidation.
+                if (target == null && !run.search && !settings.integrationsEnabled.value) {
+                    val sidecars = songs.associate { it.id to settings.sidecars(it) }
+                    db.withTransaction {
+                        val bindings = db.recordingDao().latest().associateBy { it.recordingId }
+                        db.enrollLookups(settings, songs, bindings, sidecars, refresh = false, verifiedSetup = true)
+                    }
+                }
+                "verified"
+            }
             currentCoroutineContext().ensureActive()
             check(db.workDao().unfinished(generation) == 0)
             dao.publish(run, current, session.state().active)
@@ -236,7 +269,7 @@ private suspend fun verifyPreservation(
         check(before == after || (before.active == true && after.active == null &&
             before.copy(active = null, validUntil = after.validUntil) == after))
     }
-    for ((table, order) in SnapshotStores.tables(19)) {
+    for ((table, order) in SnapshotStores.tables(20)) {
         val appendOnly = table !in SnapshotStores.tables(14) || table in setOf("personal_operations", "personal_subjects", "personal_effects")
         if (table in setOf("personal_recordings", "personal_bindings", "personal_inventory")) continue
         if (table in setOf("sqlite_sequence", "playlists", "songs", "songs_fts", "artists", "song_artists")) continue

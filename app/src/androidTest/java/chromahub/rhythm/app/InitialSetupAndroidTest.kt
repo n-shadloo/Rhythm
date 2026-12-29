@@ -228,6 +228,49 @@ class InitialSetupAndroidTest {
         assertEquals("gone", db.historyDao().occurrences("library").single().originalId)
     }
 
+    @Test fun tenThousandSetupChildrenCannotPublishAheadOfTheLastReceipt() = fixture { _, session ->
+        val dao = session.catalog.setup()
+        val start = SetupRun(installation = "fixture", source = null, cutoff = 1, revision = "same", search = true)
+        dao.begin(start)
+        val run = dao.closeEnrollment(start, (1..10_000).map {
+            SetupJob("lyrics/$it", start.id, start.revision, "scan")
+        })
+        session.catalog.runInTransaction {
+            for (job in dao.jobs()) {
+                val result = if (job.name == "lyrics/9999") "offline" else "verified"
+                check(dao.settle(job.name, run.id, run.revision, result) == 1)
+            }
+        }
+        assertThrows(IllegalStateException::class.java) { dao.publish(run, run.revision, null) }
+        assertNull(dao.admitted("fixture", null))
+        assertEquals(1, dao.settle("lyrics/9999", run.id, run.revision, "no-match"))
+        dao.publish(run, run.revision, null)
+        assertEquals(run.id, dao.admitted("fixture", null)?.id)
+    }
+
+    @Test fun boundedSetupResumesAtEachChildAndPublishesOnlyAfterVerification() = withAudio { db, session, _ ->
+        var resumes = 0
+        while (true) {
+            val result = runCatching {
+                InitialSetup(context, db, session, revision = { "stable" }).start(false, budget = 2)
+            }
+            if (result.isSuccess) break
+            assertTrue(result.exceptionOrNull().toString(),
+                result.exceptionOrNull() is chromahub.rhythm.app.core.domain.backup.SetupContinuation)
+            assertNull(installedRun(context))
+            check(++resumes < 40)
+        }
+        assertTrue(resumes >= 5)
+        assertTrue(session.catalog.setup().jobs().all { it.attempts == 1 })
+        assertTrue(installedRun(context) != null)
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        repeat(2) {
+            engine.performScan()
+            assertNull(db.lookups().next())
+        }
+    }
+
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->
         InitialSetup(context, db, session, revision = { "local" }, lookup = { false }).start(true)
         val key = db.songDao().getAllSongs().single { it.uri.endsWith("/$id") }.id

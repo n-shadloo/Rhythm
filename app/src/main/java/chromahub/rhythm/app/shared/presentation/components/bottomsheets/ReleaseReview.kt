@@ -79,7 +79,7 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
                 checkNotNull(pending.coverSource))
         }
         target = current
-        candidates = null
+        candidates = if (pending == null) db.suggestions(settings, current.song) else null
         review = pending
     }
 
