@@ -232,7 +232,11 @@ android {
     }
 
     sourceSets {
+        getByName("test") {
+            kotlin.directories.add("src/sharedTest/kotlin")
+        }
         getByName("androidTest") {
+            kotlin.directories.add("src/sharedTest/kotlin")
             assets.directories.add("$projectDir/schemas")
         }
     }

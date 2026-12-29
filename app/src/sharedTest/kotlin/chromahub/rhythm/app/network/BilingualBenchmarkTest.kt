@@ -2,6 +2,7 @@ package chromahub.rhythm.app.network
 
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.util.MetadataHeuristics
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -130,16 +131,18 @@ class BilingualBenchmarkTest {
 
     // A labeled review, never a simulated automatic match. Count ambiguous masters as abstentions
     // and blocked lookups as unavailable even though the original catalog remains usable.
-    @Test fun pairedFieldReview() {
+    @Test fun pairedFieldReview() = fieldReview("projection", 90_000)
+
+    internal fun fieldReview(codec: String, durationMs: Long) {
         for (f in families) {
             val credit = Credit("artist", f.artist, "", emptyList())
             val edition = Edition("recording", "release", null, "track", f.title, emptyList(), listOf(credit),
-                f.album, listOf(credit), null, null, "2020-04", "2017", 2, 3, "03", 90000,
+                f.album, listOf(credit), null, null, "2020-04", "2017", 2, 3, "03", durationMs,
                 listOf("Test"), listOf("Track tag"), 1)
             val expected = listOf(f.title, f.artist, f.album, f.artist, "2020-04", "Test", "2", "3", "front")
             val totals = Field.entries.associateWith { IntArray(4) }
             for (case in listOf("clean", "missing", "wrong", "alias", "competing", "offline")) {
-                val song = SongEntity("key", f.title, f.artist, f.album, "one", 90000, "file:///fixture", null,
+                val song = SongEntity("key", f.title, f.artist, f.album, "one", durationMs, "file:///fixture", null,
                     3, 2020, "Test", 0, 0, f.artist, null, null, null, null, 2)
                 val input = when (case) {
                     "missing" -> song.copy(title = "", artist = "", album = "", albumArtist = null, genre = null,
@@ -164,11 +167,94 @@ class BilingualBenchmarkTest {
                         else -> 1
                     }
                     totals.getValue(field)[outcome]++
+                    val original = input.fields()[field]
+                    val originalExpected = if (field == Field.DATE) "2020" else expected[field.ordinal]
+                    val baseline = when {
+                        original.isNullOrBlank() -> 2
+                        original == originalExpected -> 0
+                        else -> 1
+                    }
+                    println("field-case $codec ${f.split} ${f.script} $case $field $baseline $outcome")
                 }
             }
             for ((field, counts) in totals) {
                 println("review ${f.split} ${f.script} $field correct/wrong/abstain/unavailable=${counts.joinToString("/")}")
                 assertEquals(listOf(4, 0, 1, 1), counts.toList())
+            }
+        }
+    }
+
+    @Test fun pairedCoverAndLyricRecovery() = runBlocking { recover("projection", 90_000) }
+
+    internal suspend fun recover(codec: String, durationMs: Long) {
+        for (f in families) {
+            val english = f.script == "en"
+            val language = if (english) "en" else "fa"
+            val localAlbum = f.album + if (english) " 2" else " ۲"
+            val releaseAlbum = f.album + if (english) " 2" else " ٢"
+            val artist = DeezerAlbumArtist(1, f.artist)
+            val front = DeezerAlbum(1, releaseAlbum, cover = "front", artist = artist)
+            val wrongFront = DeezerAlbum(2, localAlbum, cover = "single", artist = DeezerAlbumArtist(2, "Other"))
+            val plain = if (english) "Fixture wording" else "متن آزمایشی"
+            val timed = "[00:02.00]$plain"
+            val hit = LrcLibLyrics(1, trackName = f.title, artistName = f.artist, albumName = f.album,
+                duration = durationMs / 1000.0, plainLyrics = plain, syncedLyrics = timed)
+            val differentEdition = hit.copy(id = 2, trackName = f.title + " (Live)",
+                plainLyrics = "Wrong edition", syncedLyrics = "[00:02.00]Wrong edition")
+            val albumConflict = hit.copy(id = 3, albumName = f.album + " (Single)",
+                plainLyrics = "Wrong release", syncedLyrics = "[00:02.00]Wrong release")
+            val ambiguousFront = front.copy(id = 4, cover = "remaster")
+            val alias = "Fixture ${families.indexOf(f)}"
+            for (case in listOf("clean", "spelling", "live", "single", "remaster", "offline")) {
+                val covers = when (case) {
+                    "clean" -> listOf(front.copy(title = localAlbum))
+                    "spelling" -> listOf(wrongFront, front)
+                    "live", "single" -> listOf(wrongFront)
+                    "remaster" -> listOf(front, ambiguousFront)
+                    else -> emptyList()
+                }
+                val first = when (case) {
+                    "clean" -> listOf(hit)
+                    "spelling", "live" -> listOf(differentEdition)
+                    "single" -> listOf(albumConflict)
+                    "remaster" -> listOf(differentEdition, albumConflict)
+                    else -> emptyList()
+                }
+                val baseCover = findBestAlbumMatch(covers, localAlbum, f.artist)?.cover
+                val currentCover = RecordingComparison.album(covers, localAlbum, f.artist)?.cover
+                val baseLyrics = legacyLyrics(f.artist, f.title, first)
+                val key = LyricSearch.Key(listOf(f.title, case), f.artist, f.title, language,
+                    album = f.album, durationMs = durationMs, titles = listOf(alias))
+                val currentLyrics = try {
+                    LyricSearch().lookup(key, false) { _, query ->
+                        if (case == "offline") throw ProviderFailure(Block.OFFLINE)
+                        if (case == "spelling" && query == alias) listOf(hit.copy(trackName = alias)) else first
+                    }
+                } catch (failure: ProviderFailure) {
+                    assertEquals(if (case == "offline") Block.OFFLINE else Block.REJECTED, failure.reason)
+                    null
+                }
+                fun outcome(actual: String?, expected: String) = when {
+                    case == "offline" -> 3
+                    actual == null -> 2
+                    actual == expected -> 0
+                    else -> 1
+                }
+                val baseline = listOf(outcome(baseCover, "front"), outcome(baseLyrics?.plainLyrics, plain),
+                    outcome(baseLyrics?.syncedLyrics, timed))
+                val current = listOf(outcome(currentCover, "front"), outcome(currentLyrics?.plainLyrics, plain),
+                    outcome(currentLyrics?.syncedLyrics, timed))
+                val expected = when (case) {
+                    "clean", "spelling" -> 0
+                    "offline" -> 3
+                    else -> 2
+                }
+                assertEquals(f.script + " " + case, List(3) { expected }, current)
+                if (case == "clean") assertEquals(current, baseline)
+                if (case == "spelling" && !english) assertEquals(listOf(1, 1, 1), baseline)
+                for ((index, field) in listOf("cover", "plain", "timed").withIndex()) {
+                    println("recovery-case $codec ${f.split} ${f.script} $language $case $field ${baseline[index]} ${current[index]}")
+                }
             }
         }
     }
@@ -241,6 +327,8 @@ class BilingualBenchmarkTest {
                             else -> 1
                         }
                         totals.getValue(field)[outcome]++
+                        val mode = if (baseline) "base" else "current"
+                        println("paired-case ${f.split} ${f.script} $case $mode $field $outcome")
                     }
                 }
                 for ((field, counts) in totals) {

@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import chromahub.rhythm.app.core.domain.backup.hex
 import chromahub.rhythm.app.core.domain.scan.decodeFingerprint
 import chromahub.rhythm.app.core.domain.scan.LocalFingerprints
+import chromahub.rhythm.app.network.BilingualBenchmarkTest
 import chromahub.rhythm.nativeaudio.NativeAudioBridge
 import chromahub.rhythm.nativeaudio.NativeFingerprint
 import kotlinx.coroutines.CancellationException
@@ -74,6 +75,24 @@ class FingerprintAndroidTest {
             val result = checkNotNull(decodeFingerprint(app, Uri.fromFile(file))) { extension }
             assertEquals(extension, 12000L, result.durationMs)
             assertEquals(extension, reference, result.encoded.digest())
+        }
+    }
+
+    @Test fun pairedMatchingUsesDecodedDurationAcrossCodecs() = runBlocking {
+        val benchmark = BilingualBenchmarkTest()
+        val pcm = checkNotNull(decodeFingerprint(app, wav(44100, 2)))
+        benchmark.fieldReview("pcm", pcm.durationMs)
+        benchmark.recover("pcm", pcm.durationMs)
+
+        for ((extension, codec) in listOf("flac" to "flac", "m4a" to "aac")) {
+            val file = temp.newFile("44100.$extension")
+            InstrumentationRegistry.getInstrumentation().context.assets.open("sweeps/${file.name}").use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val decoded = checkNotNull(decodeFingerprint(app, Uri.fromFile(file)))
+            assertEquals(codec, pcm.durationMs, decoded.durationMs)
+            benchmark.fieldReview(codec, decoded.durationMs)
+            benchmark.recover(codec, decoded.durationMs)
         }
     }
 
