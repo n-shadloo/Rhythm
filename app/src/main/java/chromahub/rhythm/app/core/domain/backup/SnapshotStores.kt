@@ -15,7 +15,9 @@ internal object SnapshotStores {
         15 to "26fd669a8b518f10c50e7b25e1e8b9b3",
         16 to "7d395765a09e0903046897ec37d11599",
         17 to "98b9f83ecf8cd47cd728458531512c6f",
-        18 to "bea9c7fd2cd3c18bc881cfc4ce0c803f"
+        18 to "bea9c7fd2cd3c18bc881cfc4ce0c803f",
+        19 to "e993c6654210cfb4c8cb290d6ca6c701",
+        20 to "131848a7f594fd3bf7095afd5ffcea31"
     )
     val base = mapOf(
         "songs" to "id", "artists" to "id", "song_artists" to "songId,artistName,groupByAlbumArtist",
@@ -59,6 +61,8 @@ internal object SnapshotStores {
             "personal_listens" to "token",
             "personal_listen_deltas" to "token,sequence"
         )
+        20 -> tables(19) + ("personal_lookups" to "recordingId,kind")
+        19 -> tables(18) + mapOf("personal_metadata" to "recordingId,revision", "personal_fronts" to "digest")
         18 -> tables(17) + mapOf(
             "personal_playlist_versions" to "id", "personal_deletions" to "operation",
             "personal_missing" to "songId", "personal_documents" to "uri"
@@ -84,7 +88,7 @@ internal object SnapshotStores {
     fun validate(manifest: JsonObject, names: Set<String>) {
         require(manifest["version"].toString() == "1")
         val version = manifest["roomVersion"].toString().toInt()
-        require(version in 10..18 && manifest["schema"].asString == schemas[version])
+        require(version in 10..20 && manifest["schema"].asString == schemas[version])
         if (version >= 17) require(manifest["listeningPolicy"].asInt ==
             chromahub.rhythm.app.features.local.data.database.LIVE_POLICY)
         UUID.fromString(manifest["sourceId"].asString)

@@ -16,6 +16,7 @@ import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.shared.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -38,6 +39,19 @@ object GlanceWidgetUpdater {
     
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     
+    internal fun refreshMetadata(context: Context, songs: Map<String, Song>) {
+        val prefs = context.getSharedPreferences("widget_prefs", Context.MODE_PRIVATE)
+        val song = songs[prefs.getString(RhythmMusicWidget.KEY_SONG_ID, null)] ?: return forceUpdateAll(context)
+        updateWidget(context, song, prefs.getBoolean(RhythmMusicWidget.KEY_IS_PLAYING, false),
+            prefs.getBoolean(RhythmMusicWidget.KEY_HAS_PREVIOUS, false),
+            prefs.getBoolean(RhythmMusicWidget.KEY_HAS_NEXT, false),
+            prefs.getBoolean(RhythmMusicWidget.KEY_IS_FAVORITE, false),
+            prefs.getBoolean("is_shuffle", false), prefs.getInt("repeat_mode", 0),
+            RhythmMusicWidget.parseUpNext(prefs.getString(RhythmMusicWidget.KEY_UP_NEXT_QUEUE, null)))
+    }
+
+    private var latest: Job? = null
+
     /**
      * Update widget with current playback state
      */
@@ -85,8 +99,9 @@ object GlanceWidgetUpdater {
             putString(RhythmMusicWidget.KEY_UP_NEXT_QUEUE, RhythmMusicWidget.serializeUpNext(upNextItems))
         }
         
-        // Update Glance widget state directly using Glance state system
-        scope.launch {
+        // Do not let an older artwork decode overwrite a more recent revision.
+        latest?.cancel()
+        latest = scope.launch {
             try {
                 // Preload bitmap in background if artworkUri exists
                 val artworkUri = song?.artworkUri?.toString()
@@ -120,7 +135,7 @@ object GlanceWidgetUpdater {
                         mutablePrefs[stringPreferencesKey(RhythmMusicWidget.KEY_ALBUM_NAME)] = song.album
                         song.artworkUri?.let {
                             mutablePrefs[stringPreferencesKey(RhythmMusicWidget.KEY_ARTWORK_URI)] = it.toString()
-                        }
+                        } ?: mutablePrefs.remove(stringPreferencesKey(RhythmMusicWidget.KEY_ARTWORK_URI))
                     } else {
                         mutablePrefs.remove(stringPreferencesKey(RhythmMusicWidget.KEY_SONG_ID))
                         mutablePrefs[stringPreferencesKey(RhythmMusicWidget.KEY_SONG_TITLE)] = "Rhythm"

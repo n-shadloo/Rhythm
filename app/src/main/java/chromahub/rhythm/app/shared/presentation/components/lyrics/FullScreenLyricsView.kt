@@ -675,17 +675,18 @@ fun FullScreenLyricsView(
                                     )
                                     Spacer(modifier = Modifier.height(20.dp))
                                     Text(
-                                        text = stringResource(R.string.fullscreenlyricsview_lyrics_arent_available_for),
+                                        text = lyrics?.outcome?.message() ?: stringResource(R.string.fullscreenlyricsview_lyrics_arent_available_for),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = textPrimaryColor,
                                         textAlign = TextAlign.Center
                                     )
                                     Spacer(modifier = Modifier.height(16.dp))
                                     Button(
-                                        onClick = onRetryLyrics,
+                                        onClick = if (lyrics?.outcome.canRetry) onRetryLyrics else onShowLyricsEditor,
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                                     ) {
-                                        Text(stringResource(R.string.fullscreenlyricsview_retry_fetching))
+                                        Text(stringResource(if (lyrics?.outcome.canRetry) R.string.fullscreenlyricsview_retry_fetching
+                                            else R.string.lyrics_editor_short))
                                     }
                                 }
                             }
@@ -982,7 +983,7 @@ fun FullScreenLyricsView(
                                     )
                                     Spacer(modifier = Modifier.height(20.dp))
                                     Text(
-                                        text = stringResource(R.string.fullscreenlyricsview_lyrics_arent_available_for),
+                                        text = lyrics?.outcome?.message() ?: stringResource(R.string.fullscreenlyricsview_lyrics_arent_available_for),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = textPrimaryColor,
                                         textAlign = TextAlign.Center
@@ -991,7 +992,7 @@ fun FullScreenLyricsView(
                                     RhythmGroupedButton(
                                         size = RhythmButtonSize.Small
                                     ) {
-                                        RhythmButtonWeighted(
+                                        if (lyrics?.outcome.canRetry) RhythmButtonWeighted(
                                             onClick = {
                                                 HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
                                                 onRetryLyrics()
@@ -1008,7 +1009,7 @@ fun FullScreenLyricsView(
                                                 onShowLyricsEditor()
                                             },
                                             weight = 1f,
-                                            isFirst = false,
+                                            isFirst = !lyrics?.outcome.canRetry,
                                             isLast = false,
                                             icon = RhythmIcons.Player.Lyrics,
                                             text = stringResource(R.string.lyrics_editor_short)

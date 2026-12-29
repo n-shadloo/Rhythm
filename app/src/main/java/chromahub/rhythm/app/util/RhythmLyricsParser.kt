@@ -169,7 +169,7 @@ object RhythmLyricsParser {
             mergeSupplementalLines(sortedInitial)
                 .sortedWith(compareBy<WordByWordLyricLine> { it.lineTimestamp }.thenBy { it.lineEndtime })
         } catch (e: Exception) {
-            Log.e(TAG, "Error parsing Rhythm word-by-word lyrics", e)
+            Log.e(TAG, "Invalid word timing")
             emptyList()
         }
     }
@@ -758,7 +758,7 @@ object RhythmLyricsParser {
         val parsed = try {
             parseTtml(audioMimeType = null, lyricText = ttmlContent)
         } catch (e: Exception) {
-            Log.w(TAG, "SemanticLyrics.parseTtml threw exception: ${e.message}")
+            Log.w(TAG, "Invalid TTML")
             null
         }
 
@@ -965,7 +965,7 @@ object RhythmLyricsParser {
 
             return lines
         } catch (e: Exception) {
-            Log.e(TAG, "Error in parseTtmlFallback: ${e.message}", e)
+            Log.e(TAG, "Invalid fallback TTML")
             return emptyList()
         }
     }

@@ -9,16 +9,13 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
@@ -30,13 +27,11 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -46,10 +41,9 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import chromahub.rhythm.app.R
-import chromahub.rhythm.app.core.domain.backup.InitialSetup
+import chromahub.rhythm.app.core.domain.scan.RecordingWorker
 import chromahub.rhythm.app.core.domain.backup.RestoreGeneration
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
-import chromahub.rhythm.app.core.domain.backup.SearchBlocked
 import chromahub.rhythm.app.core.domain.backup.SetupProgress
 import chromahub.rhythm.app.core.domain.backup.SetupRun
 import chromahub.rhythm.app.core.domain.backup.audioPermission
@@ -85,29 +79,29 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
     init { operate() }
 
     fun operate(uri: Uri? = null, password: String = "", start: Boolean = false,
-                search: Boolean = false, keep: String? = null, reset: Boolean = false) {
+                keep: String? = null, reset: Boolean = false) {
         ui.value = SetupUi()
         viewModelScope.launch(Dispatchers.IO) {
             operations.withLock {
                 try {
                     RestoreSession.directory(app).mkdirs()
+                    RecordingWorker.awaitSetup(app, start, keep) {
+                        ui.value = SetupUi(progress = it, running = true)
+                    }
                     val original = RhythmDatabase.openLibrary(app)
                     try {
                         RestoreSession(app, original).use { session ->
                             val dao = session.catalog.setup()
                             if (reset) session.rollback()
                             if (uri != null) session.restore(uri, password)
-                            val run = if (start) {
-                                InitialSetup(app, original, session, progress = {
-                                    ui.value = SetupUi(progress = it, running = true)
-                                }).start(search, keep)
-                            } else dao.run()
+                            val run = dao.run()
                             if (run?.published != null) check(installedRun(app) == run)
                             val state = session.state()
                             val jobs = dao.jobs()
-                            val held = jobs.firstOrNull { it.outcome in setOf("review", "offline") }
+                            val held = jobs.firstOrNull { it.outcome in setOf("review", "offline", "rights") }
                             val done = jobs.count { it.finished }
                             val message = when {
+                                held?.outcome == "rights" -> app.getString(R.string.lookup_rights)
                                 held != null -> app.getString(if (held.outcome == "review") R.string.setup_review else R.string.setup_offline)
                                 run?.published != null -> app.getString(R.string.setup_complete,
                                     jobs.count { it.outcome == "no-match" }, jobs.count { it.outcome == "kept" })
@@ -129,13 +123,12 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
                     throw e
                 } catch (e: Exception) {
                     val message = when {
-                        e is SearchBlocked -> if (e.candidate) R.string.setup_review else R.string.setup_offline
                         e is ClassCastException -> R.string.setup_types
                         uri != null -> R.string.snapshot_error
                         else -> R.string.setup_problem
                     }
                     ui.value = ui.value.copy(busy = false, blocked = true, running = start,
-                        review = e is SearchBlocked, message = app.getString(message))
+                        message = app.getString(message))
                 }
             }
         }
@@ -147,6 +140,7 @@ private fun phase(job: String) = when (job.substringBefore('/')) {
     "scan" -> R.string.setup_scan
     "audio" -> R.string.setup_audio_job
     "art" -> R.string.setup_art
+    "review" -> R.string.release_review
     "lyrics" -> R.string.setup_lyrics
     "artists" -> R.string.setup_artists
     "history" -> R.string.setup_history
@@ -163,7 +157,6 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
     val model = viewModel<SetupModel>()
     val ui by model.ui.collectAsState()
     val password = remember { TextFieldState() }
-    var search by rememberSaveable { mutableStateOf(false) }
     var access by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         access = context.checkSelfPermission(audioPermission) == PackageManager.PERMISSION_GRANTED
@@ -202,13 +195,10 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
                     }
                     if (!ui.running) {
                         Text(stringResource(R.string.setup_local))
-                        Row(Modifier.toggleable(search, role = Role.Checkbox, onValueChange = { search = it })) {
-                            Checkbox(search, onCheckedChange = null)
-                            Text(stringResource(R.string.setup_search), Modifier.padding(start = 12.dp))
-                        }
+                        Text(stringResource(R.string.lookup_rights))
                     }
                     if (!ui.blocked || ui.running) {
-                        Button(enabled = access, onClick = { model.operate(start = true, search = search) }) {
+                        Button(enabled = access, onClick = { model.operate(start = true) }) {
                             Text(stringResource(when {
                                 ui.running -> R.string.setup_resume
                                 ui.imported -> R.string.setup_import

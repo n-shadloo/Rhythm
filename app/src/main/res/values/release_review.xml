@@ -1,0 +1,51 @@
+<resources>
+    <string name="musicbrainz_permission">MusicBrainz · send IDs or title, artist and duration for review (noncommercial)</string>
+    <string name="archive_permission">Cover Art Archive · look up release-group leads on unmetered Wi-Fi</string>
+    <string name="release_review">Review release metadata</string>
+    <string name="release_lookup">Look up releases</string>
+    <string name="release_text">Search by text instead</string>
+    <string name="release_alias_title">Alternative title (optional)</string>
+    <string name="release_alias_artist">Alternative artist (optional)</string>
+    <string name="release_off">Enable MusicBrainz in API settings to search.</string>
+    <string name="release_cover_rights">Cover previews require verified image rights.</string>
+    <string name="release_scope">Library only. Accepted fields change past and future credits for this song. Files, listen totals and recording identities stay unchanged.</string>
+    <plurals name="release_history">
+        <item quantity="one">%1$d known play · %2$d ms</item>
+        <item quantity="other">%1$d known plays · %2$d ms</item>
+    </plurals>
+    <string name="release_credit">MusicBrainz contributors · core CC0, supplementary CC BY-NC-SA 3.0. Cover Art Archive images retain their copyright.</string>
+    <string name="release_other">Check group for another edition</string>
+    <string name="release_group">Group lead only · %1$s. Verify this edition separately.</string>
+    <string name="release_none">No matching track found. Try another spelling.</string>
+    <string name="release_error">Could not complete review. Check permissions and connection, then try again.</string>
+    <string name="release_stale">The recording changed or is unavailable. Reopen the review.</string>
+    <string name="release_blocked">Lookup unavailable · %1$s</string>
+    <plurals name="release_retry">
+        <item quantity="one">Try again in %1$d second.</item>
+        <item quantity="other">Try again in %1$d seconds.</item>
+    </plurals>
+    <string name="release_protected">Protected fields · %1$s</string>
+    <string name="release_undo">Undo last review</string>
+    <string name="release_saved">Review saved</string>
+    <string name="release_undone">Review undone</string>
+    <string name="release_compare">Compare this track</string>
+    <string name="release_back">Other releases</string>
+    <string name="release_apply">Save field choices</string>
+    <string name="release_current">Current</string>
+    <string name="release_new">Proposed</string>
+    <string name="release_original">First release · %1$s</string>
+    <string name="release_layout">Disc %1$d · Track %2$d</string>
+    <string name="release_alternatives">Alternatives · %1$s</string>
+    <string name="release_conflict">Conflicts · %1$s</string>
+    <string name="release_script">The current spelling matches. Keep its script.</string>
+    <string name="release_points">Evidence balance %1$d · %2$s</string>
+    <string name="release_help">Choose fields individually. Keep locks the current value. Reject dismisses this proposal. Defer saves it for later.</string>
+    <string name="release_close">Close</string>
+    <string-array name="release_fields">
+        <item>Title</item><item>Performers</item><item>Album</item><item>Album artists</item>
+        <item>Release date</item><item>Genres</item><item>Disc</item><item>Track</item><item>Front artwork</item>
+    </string-array>
+    <string-array name="release_actions">
+        <item>Accept</item><item>Keep</item><item>Defer</item><item>Reject</item>
+    </string-array>
+</resources>

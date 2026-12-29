@@ -15,6 +15,7 @@ import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
 import chromahub.rhythm.app.features.local.data.database.entity.Recording
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.features.local.data.database.entity.VolumeInventory
+import chromahub.rhythm.app.network.Field
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import chromahub.rhythm.app.util.StoragePathUtils
@@ -42,6 +43,7 @@ internal suspend fun RhythmDatabase.publishInventory(
     generation: String
 ): CatalogResult = withTransaction {
     check(report.complete)
+    check(generation != "import" || !settings.manualLibraryScanOnly.value)
     val dao = recordingDao()
     check(songDao().storedSongs().associateBy { it.id } == previous) { "Catalog changed during inventory" }
     val records = dao.recordings().associateBy { it.song.id }
@@ -96,9 +98,13 @@ internal suspend fun RhythmDatabase.publishInventory(
             ).toString() else uri
         }
         val song = last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
-            dateAdded = old?.originalMs ?: 0L, albumId = fresh.albumId,
-            artworkUri = last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") }
-                ?: art)
+            dateAdded = old?.originalMs ?: 0L,
+            albumId = last.albumId.takeIf { it.startsWith("mb_") } ?: fresh.albumId,
+            artworkUri = when {
+                last.artworkUri?.contains(".albumart/front/") == true -> last.artworkUri
+                last.artworkUri == null && Field.FRONT in lockedFields(id) -> null
+                else -> last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") } ?: art
+            })
             ?: fresh.copy(id = id, artworkUri = art, dateAdded = if (reusedDate) 0L else fresh.dateAdded)
         visible.add(song)
         if (old == null) {
@@ -151,6 +157,12 @@ internal suspend fun RhythmDatabase.publishInventory(
             listOf(WorkSubject(id, key, record.revision, record.metadataRevision, binding.version)),
             listOf(WorkEffect(id, "audio", binding.asset.sha256)))
     }
+    if (!setup) {
+        val active = latest + bindings.associateBy { it.recordingId }
+        lookups().prune()
+        enrollLookups(settings, visible, active, visible.associate { it.id to settings.sidecars(it) },
+            refresh = generation == "refresh")
+    }
     val diff = LocalLibraryChangeTracker.computeIncrementalDiff(local, visible)
     songDao().deleteByIds(diff.removedIds)
     songDao().upsertAll(diff.toUpsert)
@@ -185,11 +197,14 @@ internal suspend fun RhythmDatabase.publishInventory(
         catalogRevision = dao.revision()))
 }
 
+internal enum class CatalogEdit { BACKGROUND, MANUAL, REVIEW }
+
 /** Only a scan can insert, remove or rebind a song. Other writers must edit the version they read. */
 internal suspend fun RhythmDatabase.editCatalog(
     settings: AppSettings,
     expectedRevision: Long,
-    changes: List<SongEntity>
+    changes: List<SongEntity>,
+    source: CatalogEdit = CatalogEdit.BACKGROUND
 ): Boolean = withTransaction {
     val dao = recordingDao()
     if (changes.any { workDao().owner(it.id) != null }) return@withTransaction false
@@ -201,8 +216,13 @@ internal suspend fun RhythmDatabase.editCatalog(
             old.song.dateModified != next.dateModified || old.song.dateAdded != next.dateAdded) {
             return@withTransaction false
         }
+        if (source == CatalogEdit.BACKGROUND) {
+            val changed = old.song.changedFields(next)
+            if (changed.isNotEmpty() && lockedFields(next.id).any { it in changed }) return@withTransaction false
+        }
         old.copy(song = next, revision = old.revision + 1, metadataRevision = old.metadataRevision + 1)
     }
+    if (source == CatalogEdit.MANUAL) updated.forEach { lockManual(current.getValue(it.song.id), it.song) }
     dao.recordCredits(updated.mapNotNull { CreditRevision.between(current.getValue(it.song.id), it) })
     dao.update(updated)
     songDao().upsertAll(changes)

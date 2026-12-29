@@ -672,6 +672,7 @@ fun SongInfoBottomSheet(
                                                 useHoursFormat = useHoursFormat,
                                                 isLoading = isLoadingMetadata
                                             )
+                                            if (!isStreamingMode) FingerprintActions(currentSong ?: song, appSettings) { currentSong = it }
                                         }
                                         item {
                                             RhythmStatsCard(
@@ -920,6 +921,7 @@ fun SongInfoBottomSheet(
                     useHoursFormat = useHoursFormat,
                     isLoading = isLoadingMetadata
                 )
+                if (!isStreamingMode) FingerprintActions(displaySong, appSettings) { currentSong = it }
             }
 
             item {
@@ -1488,7 +1490,7 @@ private fun EditSongSheet(
                                     imageUrl = best?.coverXl ?: best?.coverBig ?: best?.coverMedium ?: best?.cover
                                 }
                             } catch (e: Exception) {
-                                Log.w("SongInfoBottomSheet", "Deezer album search failed: ${e.message}")
+                                Log.w("SongInfoBottomSheet", "Deezer album search failed")
                             }
                         }
                     }
@@ -1510,7 +1512,7 @@ private fun EditSongSheet(
                                     Log.w("SongInfoBottomSheet", "YTMusic search unsuccessful: ${response.code()}")
                                 }
                             } catch (e: Exception) {
-                                Log.w("SongInfoBottomSheet", "YTMusic album search failed: ${e.message}")
+                                Log.w("SongInfoBottomSheet", "YTMusic album search failed")
                             }
                         }
                     }

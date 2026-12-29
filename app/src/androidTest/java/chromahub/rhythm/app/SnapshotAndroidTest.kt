@@ -5,6 +5,12 @@ import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
 import chromahub.rhythm.app.core.domain.scan.retireDeletedAsset
 import chromahub.rhythm.app.core.domain.scan.reviseCredits
 import chromahub.rhythm.app.core.domain.scan.undoCredits
+import chromahub.rhythm.app.core.domain.scan.decide
+import chromahub.rhythm.app.core.domain.scan.reviewTarget
+import chromahub.rhythm.app.core.domain.scan.undoReview
+import chromahub.rhythm.app.core.domain.scan.Decision
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
+import chromahub.rhythm.app.network.Field
 import chromahub.rhythm.app.features.local.data.database.Credits
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
 import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
@@ -41,6 +47,7 @@ import chromahub.rhythm.app.core.domain.backup.checkHistory
 import chromahub.rhythm.app.shared.presentation.screens.settings.inspectDocument
 import com.google.gson.JsonObject
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.network.ProviderSettings
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -120,6 +127,81 @@ class SnapshotAndroidTest {
             block(target, db)
         } finally {
             db.close()
+        }
+    }
+
+    @Test fun acceptedReleaseAndPrivateFrontReplayWithExactHistoryAndUndo() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("Asia/Tehran")
+            val start = java.time.LocalDate.of(2025, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val now = start + 4 * 3600000L
+            val id = "local_review"
+            val song = SongEntity(id, "Original", "Artist", "Old", "one", 180000, "content://fixture/1",
+                null, 1004, 0, null, 1, 2, null, null, null, null, null)
+            db.songDao().upsertAll(listOf(song))
+            val dao = db.recordingDao()
+            dao.insert(listOf(Recording(song, 1, 1, "test", "active", 1, 1)))
+            val asset = AssetEvidence(snapshotSourceId(context), "media", "primary", "v", "1",
+                song.uri, null, 1, 1, 1024, 1, 1, "key", "a".repeat(64))
+            dao.bind(listOf(AssetBinding(id, 1, asset, start, null, true)))
+            val file = context.filesDir.resolve("playback_history.json")
+            file.writeText((1..40).joinToString(",", "[", "]") { i ->
+                """{"songId":"$id","timestamp":${start + i * 200000L},"durationMs":180000,"songTitle":"Raw"}"""
+            })
+            checkHistory(context, db, now, zone.id)
+            val repo = PlaybackStatsRepository(StatsStore(context, db, zone))
+            val before = repo.year(2025, now)
+            val events = repo.history(id, now)
+            val rows = db.historyDao().rows("cutover")
+            assertEquals("Unknown Genre", before.topGenres.single().genre)
+            assertEquals(40, events.size)
+            val target = checkNotNull(db.reviewTarget(context, id))
+            val front = fixtureFront()
+            val review = target.review(fixtureEdition, listOf(fixtureEdition), front)
+            assertTrue(db.decide(context, settings, target, review, Field.entries.associateWith { Decision.ACCEPT }, front))
+            val changed = checkNotNull(db.reviewTarget(context, id))
+            val digest = checkNotNull(changed.song.artworkUri).substringAfterLast('/')
+            suspend fun verify(reader: PlaybackStatsRepository, library: RhythmDatabase) {
+                val summary = reader.year(2025, now)
+                assertEquals(events, reader.history(id, now))
+                assertEquals(rows, library.historyDao().rows("cutover"))
+                assertEquals(before.totalDurationMs, summary.totalDurationMs)
+                assertEquals(before.totalPlayCount, summary.totalPlayCount)
+                assertEquals(7200000L, summary.topGenres.single().totalDurationMs)
+                assertEquals(40L, summary.topGenres.single().playCount)
+                assertEquals("Hip-Hop", summary.topGenres.single().genre)
+                assertEquals(setOf("A", "ب"), summary.topArtists.map { it.artist }.toSet())
+                assertEquals("Various Artists", summary.topAlbumArtists.single().artist)
+                assertEquals("Collection", summary.topAlbums.single().album)
+                assertEquals(changed.song.artworkUri, summary.topSongs.single().albumArtUri)
+                assertEquals(mapOf(2018 to 7200000L), summary.releaseYears)
+                assertEquals("پیوند", reader.getSongPlaybackStats(id, nowMillis = now)?.title)
+                assertEquals(40L, reader.loadReRhythm(2025, now)?.totalPlays)
+                assertEquals(dao.metadata(id), library.recordingDao().metadata(id))
+                assertTrue(front.bytes.contentEquals(library.recordingDao().front(digest)!!.bytes()))
+            }
+            verify(repo, db)
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("review"), password, repo) { null }
+            blank("replayed") { targetContext, empty ->
+                repeat(2) {
+                    RestoreSession(targetContext, empty).use { session ->
+                        copy.file.inputStream().use { session.restore(it, password) }
+                        session.selected { scope, restored ->
+                            verify(PlaybackStatsRepository(StatsStore(scope, restored, zone)), restored)
+                            assertEquals(changed.state, restored.reviewTarget(scope, id)?.state)
+                        }
+                    }
+                }
+            }
+            assertTrue(db.retireDeletedAsset(settings, id, song.uri, 1))
+            verify(repo, db)
+            assertTrue(db.undoReview(context, settings, checkNotNull(db.reviewTarget(context, id))))
+            assertEquals(null, db.songDao().getSongById(id))
+            assertEquals(song, dao.recording(id)?.song)
+            assertEquals(before.topGenres, repo.year(2025, now).topGenres)
+            assertEquals(events, repo.history(id, now))
+            assertEquals(rows, db.historyDao().rows("cutover"))
         }
     }
 
@@ -952,7 +1034,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(18, sql.version)
+                        assertEquals(20, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -1066,6 +1148,64 @@ class SnapshotAndroidTest {
             val partial = JSONObject(manager.createBackupPayload(library))
             assertTrue(partial.has("playlists_data"))
             assertFalse(partial.has("listening_spans_data"))
+        }
+    }
+
+    @Test fun providerConsentAndKeystoreSecretsAreInstallationLocal() = runBlocking {
+        fixture { db ->
+            val legacy = context.getSharedPreferences("rhythm_preferences", 0)
+            check(legacy.edit().putBoolean("lrclib_api_enabled", true).commit())
+            val source = AppSettings(context, setup = true)
+            assertFalse(source.lrclibApiEnabled.value)
+            source.setLrcLibApiEnabled(true)
+            source.providers.set(ProviderSettings.ITUNES, true)
+            val acoust = listOf(ProviderSettings.ACOUSTID_APP, ProviderSettings.ACOUSTID_USER)
+            assertFalse(ProviderSettings.ACOUSTID in source.providers.choices.value)
+            source.providers.set(ProviderSettings.ACOUSTID, true)
+            for (name in acoust) {
+                assertTrue(source.providers.saveCredential(name, "synthetic-$name"))
+                assertTrue(source.providers.prefs.getString(name, null)!!.startsWith("enc:v1:"))
+            }
+            val key = ProviderSettings.YOUTUBE_KEY
+            assertTrue(source.providers.saveCredential(key, "synthetic-key"))
+            val encrypted = source.providers.prefs.getString(key, null)!!
+            assertTrue(encrypted.startsWith("enc:v1:"))
+            assertFalse(encrypted.contains("synthetic-key"))
+            val reopened = AppSettings(context, setup = true)
+            assertTrue(reopened.lrclibApiEnabled.value)
+            assertTrue(ProviderSettings.ITUNES in reopened.providers.choices.value)
+            assertTrue(ProviderSettings.ACOUSTID in reopened.providers.choices.value)
+            for (name in acoust) assertEquals("synthetic-$name", reopened.providers.credential(name))
+            assertEquals("synthetic-key", reopened.providers.credential(key))
+            val copy = BackupRestoreManager(context, source, db)
+                .exportSnapshot(temp.newFolder("provider"), password, null) { null }
+            val data = replay(copy.file)
+            assertFalse(data.keys.any { it.contains("provider_access") })
+            assertFalse(data.values.any { it.toString("UTF-8").contains(encrypted) })
+            for (name in acoust) {
+                val stored = source.providers.prefs.getString(name, null)!!
+                assertFalse(data.values.any { it.toString("UTF-8").contains(stored) || it.toString("UTF-8").contains("synthetic-$name") })
+            }
+            blank("recipient") { target, previous ->
+                RestoreSession(target, previous).use { session ->
+                    copy.file.inputStream().use { session.restore(it, password) }
+                    session.selected { scope, _ ->
+                        val recipient = AppSettings(scope, setup = true)
+                        assertFalse(recipient.lrclibApiEnabled.value)
+                        assertTrue(recipient.providers.choices.value.isEmpty())
+                        assertEquals("", recipient.providers.credential(key))
+                        for (name in acoust) assertEquals("", recipient.providers.credential(name))
+                    }
+                }
+            }
+            source.setLrcLibApiEnabled(false)
+            assertTrue(source.providers.saveCredential(key, ""))
+            assertFalse(AppSettings(context, setup = true).lrclibApiEnabled.value)
+            assertEquals("", reopened.providers.credential(key))
+            for (name in acoust) {
+                assertTrue(source.providers.saveCredential(name, ""))
+                assertEquals("", reopened.providers.credential(name))
+            }
         }
     }
 
@@ -1342,7 +1482,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(18, before.version)
+            assertEquals(20, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

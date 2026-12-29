@@ -27,10 +27,14 @@ internal class LyricsRepositoryDelegate(
 
     // Only successful provider results are disposable. Never cache misses,
     // embedded text or sidecars, which can change independently of tags.
-    private val cache = android.util.LruCache<List<Any?>, LyricsData>(150)
+    private data class Cached(val data: LyricsData, val expires: Long)
+    private val cache = android.util.LruCache<List<Any?>, Cached>(150)
     val size get() = cache.size()
     fun getCached(key: List<Any?>): LyricsData? = cache.get(key)
-    fun putCached(key: List<Any?>, data: LyricsData) { cache.put(key, data) }
+        ?.takeIf { it.expires > android.os.SystemClock.elapsedRealtime() }?.data
+    fun putCached(key: List<Any?>, data: LyricsData) {
+        cache.put(key, Cached(data, android.os.SystemClock.elapsedRealtime() + 900_000))
+    }
     fun clearAll() = cache.evictAll()
     fun clearSong(id: String) {
         cache.snapshot().keys.filter { it.first() == id }.forEach { cache.remove(it) }

@@ -131,7 +131,6 @@ class RhythmApplication : Application(), ImageLoaderFactory {
     }
 
     private fun initializePlayer() {
-        chromahub.rhythm.app.core.domain.scan.RecordingWorker.schedule(this)
         registerActivityForegroundTracker()
         
         Log.d(TAG, "═══════════════════════════════════════════════════")
@@ -165,6 +164,7 @@ class RhythmApplication : Application(), ImageLoaderFactory {
         chromahub.rhythm.app.network.NetworkClient.initialize(
             AppSettings.getInstance(applicationContext)
         )
+        chromahub.rhythm.app.core.domain.scan.RecordingWorker.schedule(this, startup = true)
         Log.d(TAG, "✓ NetworkClient initialized")
         
         val previousSession = previousLaunchSession
@@ -229,7 +229,11 @@ class RhythmApplication : Application(), ImageLoaderFactory {
             .build()
 
         return ImageLoader.Builder(this)
-            .okHttpClient(imageOkHttpClient)
+            .callFactory(okhttp3.Call.Factory { request ->
+                if (chromahub.rhythm.app.network.Purpose.artwork(request.url.host) != null)
+                    chromahub.rhythm.app.network.NetworkClient.genericHttpClient.newCall(request)
+                else imageOkHttpClient.newCall(request)
+            })
             .components {
                 add(chromahub.rhythm.app.util.coil.AudioArtworkKeyer())
                 add(chromahub.rhythm.app.util.coil.StreamingArtworkKeyer())

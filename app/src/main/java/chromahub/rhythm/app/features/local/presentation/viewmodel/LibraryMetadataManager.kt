@@ -109,7 +109,7 @@ class LibraryMetadataManager(
                                 }
                             }
                         } catch (e: Exception) {
-                            Log.e(TAG, "Failed to download online artwork for single edit", e)
+                            Log.w(TAG, "Online artwork unavailable")
                             artworkUri
                         }
                     } else if (artworkUri.scheme == "content") {
@@ -872,11 +872,10 @@ class LibraryMetadataManager(
                 artworkFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
-                Log.d(TAG, "Artwork saved to persistent storage: ${artworkFile.absolutePath}")
                 artworkFile.toUri()
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to save artwork to cache", e)
+            Log.w(TAG, "Failed to cache artwork")
             null
         }
     }

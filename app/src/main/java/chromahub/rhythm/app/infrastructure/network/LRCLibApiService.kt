@@ -15,6 +15,14 @@ import retrofit2.http.Query
  * LRCLib API Documentation: https://lrclib.net/docs
  */
 interface LRCLibApiService {
+    @GET("api/get")
+    suspend fun precise(
+        @Query("track_name") title: String,
+        @Query("artist_name") artist: String,
+        @Query("album_name") album: String?,
+        @Query("duration") seconds: Int
+    ): LrcLibLyrics
+
     /**
      * Search lyrics records by query or track/artist details.
      * This endpoint returns a JSON array of matching records.
@@ -73,4 +81,12 @@ data class LrcLibLyrics(
      * Get plain lyrics or null if not available
      */
     fun getPlainLyricsOrNull(): String? = if (plainLyrics.isNullOrBlank()) null else plainLyrics
+}
+
+internal fun List<LrcLibLyrics>.validated(): List<LrcLibLyrics> {
+    val rows: List<LrcLibLyrics?> = this
+    if (rows.any { row -> row == null || row.id <= 0 || row.trackName.isNullOrBlank() || row.artistName.isNullOrBlank() }) {
+        throw ProviderFailure(Block.MALFORMED)
+    }
+    return this
 }

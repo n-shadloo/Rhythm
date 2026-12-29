@@ -697,6 +697,15 @@ fun LyricsEditorBottomSheet(
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    lyricsData?.let { data ->
+                        Text(listOfNotNull(data.source, data.outcome.message()).joinToString(" · "))
+                    }
+                    androidx.compose.material3.TextButton(onClick = {
+                        scope.launch {
+                            if (appSettings.setSongLyricsPreference(songId, "keep")) onRefresh()
+                            else Toast.makeText(context, R.string.lyrics_edit_failed, Toast.LENGTH_SHORT).show()
+                        }
+                    }, enabled = currentPref != "keep") { Text(stringResource(R.string.lookup_keep)) }
                     Spacer(modifier = Modifier.height(12.dp))
                     RhythmToggleButtonGroup(
                         options = listOf(
@@ -705,7 +714,7 @@ fun LyricsEditorBottomSheet(
                             RhythmToggleOption(text = "Embedded"),
                             RhythmToggleOption(text = "LRC")
                         ),
-                        selectedIndices = setOf(
+                        selectedIndices = if (currentPref == "keep") emptySet() else setOf(
                             when (currentPref) {
                                 "online" -> 1
                                 "embedded" -> 2

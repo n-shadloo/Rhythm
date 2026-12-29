@@ -1,0 +1,28 @@
+Rhythm Personal uses Chromaprint 1.6.2 by Lukas Lalinsky (MIT, see LICENSE.md).
+The library as a whole is LGPL 2.1, including the FFmpeg resampler
+Copyright (c) 2001 Fabrice Bellard and (c) 2004 Michael Niedermayer
+(LGPL 2.1 or later, see LGPL-2.1.txt). No warranty.
+KissFFT by Mark Borgerding is bundled under BSD-3-Clause
+(see KissFFT-COPYING.txt and BSD-3-Clause.txt).
+
+Source https://github.com/acoustid/chromaprint/releases/tag/v1.6.2
+Commit 3b38c100022bdfb49be7797c4828a476f1621d55
+chromaprint-1.6.2.tar.gz SHA-256
+d54ada62c16b2db396d3251ec54fc7a58909c163131a1cfcf7fa6407dbc14360
+
+Corresponding sources, JNI wrapper and build instructions are in
+https://github.com/n-shadloo/Rhythm at the revision of this build.
+The files under native-audio/src/main/cpp/chromaprint except CMakeLists.txt
+are taken from the archive's src directory, including bundled KissFFT.
+On 28 December 2026 Rhythm normalized whitespace (including indentation
+in audio_processor.cpp) and reformatted the heading in LICENSE.md.
+No functional changes to the library.
+To modify and relink, replace those sources and run
+./gradlew :app:assembleFdroidDebug or :app:assembleGithubDebug.
+The separate librhythm_fingerprint.so has no playback dependencies.
+
+Optional noncommercial lookup https://acoustid.org/webservice
+AcoustID contributors, https://acoustid.org/database
+Database CC BY-SA 3.0 https://creativecommons.org/licenses/by-sa/3.0/
+MusicBrainz–AcoustID mapping CC0 https://creativecommons.org/publicdomain/zero/1.0/
+Rhythm displays returned track IDs, scores and recording IDs as candidates.

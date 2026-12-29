@@ -1217,6 +1217,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
 
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                updateWidgetFromMediaItem(player.currentMediaItem)
                 val snapshot = QueueTimelinePolicy.captureQueueStructure(player)
                 val structureChanged = if (::preloadController.isInitialized) {
                     val changed = QueueTimelinePolicy.hasQueueStructureChanged(
@@ -3645,6 +3646,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 }
                 val snapshotKey = buildString {
                     append(song.id)
+                    append(listOf(song.title, song.artist, song.album, song.artworkUri))
                     append('|')
                     append(player.isPlaying)
                     append('|')

@@ -26,6 +26,17 @@ interface ArtistDao {
     @Query("UPDATE artists SET artworkUri = :artworkUri WHERE name = :name")
     suspend fun updateArtworkForArtist(name: String, artworkUri: String?)
 
+    @Query("""SELECT a.* FROM artists a JOIN song_artists s
+        ON a.name=s.artistName AND a.groupByAlbumArtist=s.groupByAlbumArtist
+        WHERE s.songId=:id AND a.artworkUri IS NOT NULL AND NOT EXISTS
+        (SELECT 1 FROM song_artists other WHERE other.artistName=a.name
+            AND other.groupByAlbumArtist=a.groupByAlbumArtist AND other.songId!=:id)""")
+    suspend fun lastArtwork(id: String): List<ArtistEntity>
+
+    @Query("""UPDATE artists SET artworkUri=:uri WHERE name=:name
+        AND groupByAlbumArtist=:album AND artworkUri IS NULL""")
+    suspend fun restoreArtwork(name: String, album: Boolean, uri: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAll(artists: List<ArtistEntity>)
 

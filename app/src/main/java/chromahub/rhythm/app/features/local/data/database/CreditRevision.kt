@@ -11,6 +11,7 @@ import chromahub.rhythm.app.shared.data.repository.historyHash
 import com.google.gson.Gson
 
 /** Only attribution fields are reversible. Never restore a retired URI, binding or file date. */
+@androidx.annotation.Keep
 data class Credits(
     val title: String, val artist: String, val album: String, val albumId: String, val albumArtist: String?,
     val genre: String?, val year: Int, val artworkUri: String?

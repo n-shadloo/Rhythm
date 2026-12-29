@@ -12,7 +12,16 @@ import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
 import chromahub.rhythm.app.infrastructure.service.player.shuffleIndices
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.common.Player
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
+import chromahub.rhythm.app.features.local.data.database.entity.toEntity
+import chromahub.rhythm.app.infrastructure.service.player.Release
+import chromahub.rhythm.app.core.domain.scan.decide
+import chromahub.rhythm.app.core.domain.scan.reviewTarget
+import chromahub.rhythm.app.core.domain.scan.undoReview
+import chromahub.rhythm.app.core.domain.scan.Decision
+import chromahub.rhythm.app.network.Field
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
+import chromahub.rhythm.app.core.domain.scan.editCatalog
 import chromahub.rhythm.app.features.local.data.repository.SavedLibrary
 import chromahub.rhythm.app.infrastructure.service.player.OCCURRENCE
 import chromahub.rhythm.app.infrastructure.service.player.PreloadController
@@ -217,6 +226,49 @@ class InitialSetupAndroidTest {
         repeat(2) { setup.start(false) }
         assertEquals(0, db.listeningStatsDao().getSpanCount())
         assertEquals("gone", db.historyDao().occurrences("library").single().originalId)
+    }
+
+    @Test fun tenThousandSetupChildrenCannotPublishAheadOfTheLastReceipt() = fixture { _, session ->
+        val dao = session.catalog.setup()
+        val start = SetupRun(installation = "fixture", source = null, cutoff = 1, revision = "same", search = true)
+        dao.begin(start)
+        val run = dao.closeEnrollment(start, (1..10_000).map {
+            SetupJob("lyrics/$it", start.id, start.revision, "scan")
+        })
+        session.catalog.runInTransaction {
+            for (job in dao.jobs()) {
+                val result = if (job.name == "lyrics/9999") "offline" else "verified"
+                check(dao.settle(job.name, run.id, run.revision, result) == 1)
+            }
+        }
+        assertThrows(IllegalStateException::class.java) { dao.publish(run, run.revision, null) }
+        assertNull(dao.admitted("fixture", null))
+        assertEquals(1, dao.settle("lyrics/9999", run.id, run.revision, "no-match"))
+        dao.publish(run, run.revision, null)
+        assertEquals(run.id, dao.admitted("fixture", null)?.id)
+    }
+
+    @Test fun boundedSetupResumesAtEachChildAndPublishesOnlyAfterVerification() = withAudio { db, session, _ ->
+        var resumes = 0
+        while (true) {
+            val result = runCatching {
+                InitialSetup(context, db, session, revision = { "stable" }).start(false, budget = 2)
+            }
+            if (result.isSuccess) break
+            assertTrue(result.exceptionOrNull().toString(),
+                result.exceptionOrNull() is chromahub.rhythm.app.core.domain.backup.SetupContinuation)
+            assertNull(installedRun(context))
+            check(++resumes < 40)
+        }
+        assertTrue(resumes >= 5)
+        assertTrue(session.catalog.setup().jobs().all { it.attempts == 1 })
+        assertTrue(installedRun(context) != null)
+        val settings = AppSettings(context, setup = true)
+        val engine = MediaScanEngine(context, db, settings)
+        repeat(2) {
+            engine.performScan()
+            assertNull(db.lookups().next())
+        }
     }
 
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->
@@ -471,6 +523,72 @@ class InitialSetupAndroidTest {
         assertEquals(count, db.recordingDao().inventory().single { it.volume == volume }.rawCount)
         android.util.Log.i("RecordingTest", "Primary raw count=$count, complete=${report.complete}")
         if (count == 0) assertTrue(report.observations.none { it.volume == volume })
+    }
+
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    @Test fun correctionsAndUndoOnlyPruneActiveAlbumAndGenreFilters() = withAudio { db, _, row ->
+        withClip("companion") { other ->
+            val settings = AppSettings(context, setup = true)
+            val songs = MediaScanEngine(context, db, settings).performScan()
+            val pair = listOf(row, other).mapIndexed { i, key ->
+                songs.single { it.uri.lastPathSegment == key }.copy(album = "Studio", albumArtist = "Band",
+                    albumId = "one", genre = "Blues", trackNumber = i + 1, year = 2017)
+            }
+            check(db.editCatalog(settings, db.recordingDao().revision(), pair.map { it.toEntity() }))
+            val ids = pair.map { it.id }
+            withContext(Dispatchers.Main) {
+                val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+                val player = ExoPlayer.Builder(app).setMediaSourceFactory(
+                    RhythmMediaDataSourceFactory.createMediaSourceFactory(app, CurrentAsset(context, db))).build()
+                val recorder = ListeningRecorder(db, scope, "test", java.time.ZoneId.of("UTC")) { error("writer") }
+                recorder.attach(player)
+                val service = ServiceQueue(context, scope, { player }, db, settings, recorder) {}
+                fun current() = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+                suspend fun target() = checkNotNull(db.reviewTarget(context, ids.last()))
+                suspend fun change(field: Field) {
+                    val input = target()
+                    val review = input.review(fixtureEdition, listOf(fixtureEdition))
+                    assertTrue(db.decide(context, settings, input, review, mapOf(field to Decision.ACCEPT)))
+                }
+                suspend fun undo() = assertTrue(db.undoReview(context, settings, target()))
+                suspend fun pruned() {
+                    withTimeout(5000) { while (current() != ids.take(1)) delay(20) }
+                }
+                try {
+                    service.observe()
+                    for (field in listOf(Field.ALBUM, Field.GENRE)) {
+                        val original = if (field == Field.ALBUM) QueueFilters(albums = listOf(Release.of(pair.first())))
+                            else QueueFilters(genres = setOf("blues"))
+                        assertTrue(service.generate(TemporaryQueue.Request(original, ids, false)))
+                        player.pause()
+                        assertEquals(ids, current())
+                        change(field)
+                        pruned()
+                        undo()
+                        delay(300)
+                        assertEquals(ids.take(1), current())
+                        assertTrue(service.generate(TemporaryQueue.Request(original, ids, null)))
+                        assertEquals(ids, current())
+                        change(field)
+                        pruned()
+                        val revised = if (field == Field.ALBUM)
+                            QueueFilters(albums = listOf(Release.of(target().song.toSong())))
+                            else QueueFilters(genres = setOf("hip-hop"))
+                        assertTrue(service.generate(TemporaryQueue.Request(revised, ids, null)))
+                        assertEquals(ids.takeLast(1), current())
+                        undo()
+                        withTimeout(5000) { while (current().isNotEmpty()) delay(20) }
+                        assertNull(TemporaryQueue.active.value)
+                    }
+                } finally {
+                    recorder.release()
+                    ListeningRecorder.withCutoff(db) {}
+                    scope.cancel()
+                    player.release()
+                    TemporaryQueue.active.value = null
+                }
+            }
+        }
     }
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
