@@ -330,6 +330,10 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         read { room ->
             room.runInTransaction {
                 val db = room.openHelper.writableDatabase
+                db.query("""SELECT 1 FROM personal_lookups WHERE kind NOT IN ('identify','cover','review','lyrics')
+                    OR length(input)!=64 OR attempts NOT BETWEEN 0 AND 3 OR afterMs<0 OR length(evidence)>524288
+                    LIMIT 1""").use { check(!it.moveToFirst()) }
+                db.execSQL("UPDATE personal_lookups SET state='held' WHERE state='queued' OR evidence IS NOT NULL")
                 db.execSQL("UPDATE personal_deletions SET stage='held' WHERE stage IN ('intent','consent','provider')")
                 db.execSQL("UPDATE personal_documents SET state='held'")
                 db.execSQL("UPDATE personal_subjects SET reserved=NULL WHERE reserved IS NOT NULL")

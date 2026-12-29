@@ -121,9 +121,9 @@ class RhythmDatabaseMigrationAndroidTest {
                 .map { it + MIGRATION_12_13 + MIGRATION_13_14 } + listOf(listOf(MIGRATION_13_14), emptyList()))
                 .map { it + MIGRATION_14_15 + MIGRATION_15_16 + MIGRATION_16_17 } +
                 listOf(listOf(MIGRATION_15_16, MIGRATION_16_17), listOf(MIGRATION_16_17), emptyList())).map { it + MIGRATION_17_18 + MIGRATION_18_19 } +
-                listOf(listOf(MIGRATION_18_19))
+                listOf(listOf(MIGRATION_18_19), emptyList())
         }
-        for ((index, route) in routes.withIndex()) {
+        for ((index, route) in routes.map { it + RhythmDatabase.MIGRATION_19_20 }.withIndex()) {
             val start = route.first().startVersion
             val name = "recording-$index"
             helper.createDatabase(name, start).use { db ->
@@ -135,7 +135,7 @@ class RhythmDatabaseMigrationAndroidTest {
                 if (start == 9) db.execSQL("INSERT INTO playlist_songs VALUES ('orphan','8',1)")
                 else db.execSQL("INSERT INTO song_engagements VALUES ('7',4,5,6,7)")
             }
-            helper.runMigrationsAndValidate(name, 19, true, *route.toTypedArray()).use { db ->
+            helper.runMigrationsAndValidate(name, 20, true, *route.toTypedArray()).use { db ->
                 RhythmDatabase.seedLegacyRecordings(db)
                 db.query("SELECT * FROM personal_recordings").use {
                     assertEquals(1, it.count)
@@ -154,7 +154,7 @@ class RhythmDatabaseMigrationAndroidTest {
                 assertEquals(0L, counts["personal_checkpoint"])
                 for (table in listOf("operations", "subjects", "effects", "lyrics", "history",
                     "history_rows", "occurrences", "intervals", "balances", "history_reviews", "listens", "listen_deltas", "credit_revisions",
-                    "playlist_versions", "deletions", "missing", "documents", "metadata", "fronts")) {
+                    "playlist_versions", "deletions", "missing", "documents", "metadata", "fronts", "lookups")) {
                     assertEquals(0L, counts["personal_$table"])
                 }
                 assertEquals(1L, counts[if (start == 9) "personal_evidence" else "song_engagements"])

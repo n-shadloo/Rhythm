@@ -141,7 +141,7 @@ internal class RestoreSession(
 
     private fun overlaps(previous: RestoreGeneration, incoming: ForkArchive.Report): Boolean {
         val stores = SnapshotStores
-        val substantive = stores.tables(19).keys - setOf("sqlite_sequence", "songs_fts")
+        val substantive = stores.tables(20).keys - setOf("sqlite_sequence", "songs_fts")
         for (table in substantive) {
             val file = previous.root.resolve("room/$table")
             if (file.length() == 0L || file.sha256() == incoming.entries["room/$table"]?.sha256) continue
@@ -185,7 +185,7 @@ internal class RestoreSession(
         val ref = checkNotNull(current.active)
         val scope = verified(ref)
         scope.read { db ->
-            check(db.openHelper.readableDatabase.version == 19)
+            check(db.openHelper.readableDatabase.version == 20)
             block(scope, db)
         }.also { verified(ref) }
     }
