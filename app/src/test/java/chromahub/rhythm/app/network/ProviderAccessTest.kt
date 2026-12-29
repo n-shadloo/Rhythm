@@ -67,6 +67,20 @@ class ProviderAccessTest {
         }
     }
 
+    @Test fun legacyReleaseArtworkCannotBypassTheRightsGate() {
+        MockWebServer().use { server ->
+            server.start()
+            for ((purpose, path) in listOf(Purpose.DEEZER_ART to "/search/album",
+                Purpose.YOUTUBE_ART to "/youtubei/v1/search")) {
+                val client = NetworkClient.client(purpose).newBuilder().addInterceptor { chain ->
+                    chain.proceed(chain.request().newBuilder().url(server.url("/fixture")).build())
+                }.build()
+                blocked(Block.RIGHTS) { client.request("https://${purpose.host}$path") }
+            }
+            assertEquals(0, server.requestCount)
+        }
+    }
+
     @Test fun validatedUnmeteredWifiForBulkAndIndependentChargingChoice() {
         val wifi = Connection(true, true, true, true)
         assertNull(wifi.block(true, true, true))

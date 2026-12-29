@@ -24,6 +24,7 @@ internal enum class Purpose(val host: String, val bulk: Boolean = false) {
     COVER("coverartarchive.org", true),
     ACOUSTID("api.acoustid.org"),
     DEEZER_ART("api.deezer.com", true),
+    DEEZER_RELEASE_ART("api.deezer.com", true),
     YOUTUBE_ART("music.youtube.com", true),
     SPOTIFY_SEARCH("api.spotify.com"),
     SUMMARY("en.wikipedia.org"),
@@ -87,7 +88,10 @@ internal class ProviderAccess(
 
     private fun interceptor(purpose: Purpose?, bulkAccess: (() -> Block?)?) = Interceptor { chain ->
         val url = chain.request().url
-        val use = purpose ?: Purpose.artwork(url.host) ?: throw ProviderFailure(Block.DESTINATION)
+        val use = when {
+            purpose == Purpose.DEEZER_ART && url.encodedPath != "/search/artist" -> Purpose.DEEZER_RELEASE_ART
+            else -> purpose ?: Purpose.artwork(url.host) ?: throw ProviderFailure(Block.DESTINATION)
+        }
         if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
             (purpose != null && url.host != use.host && !(use == Purpose.COVER && url.archiveHost()))) throw ProviderFailure(Block.DESTINATION)
         val call = chain.call()

@@ -83,7 +83,7 @@ class ReleaseReviewAndroidTest {
                 .body("".toResponseBody()).build()
             else response.code(200).body(body.toResponseBody("image/png".toMediaType())).build()
         }.build()
-        val covers = CoverArchive(client)
+        val covers = CoverArchive(client, frontRightsVerified = true)
         fun get() = runBlocking { covers.front(fixtureEdition) }
         assertArrayEquals(body, get().bytes)
         assertEquals(listOf("https://coverartarchive.org/release/$release/front-500", valid.source), seen)

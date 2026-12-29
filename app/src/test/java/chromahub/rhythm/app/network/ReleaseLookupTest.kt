@@ -133,6 +133,22 @@ class ReleaseLookupTest {
         }
     }
 
+    @Test fun releaseSelectionDoesNotAuthorizeArtworkBytes() {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse.Builder().code(404).build())
+            val credit = Credit(track, "Abi", "", emptyList())
+            val edition = Edition(recording, release, null, track, "می‌روم", emptyList(), listOf(credit),
+                "Mix", listOf(credit), null, null, null, null, 1, 1, "01", 180000,
+                emptyList(), listOf("Track tag"), 1)
+            val covers = CoverArchive(server.client(Purpose.COVER))
+            assertEquals(Block.RIGHTS, assertThrows(ProviderFailure::class.java) {
+                runBlocking { covers.front(edition) }
+            }.reason)
+            assertEquals(0, server.requestCount)
+        }
+    }
+
     @Test fun disabledAndWrongReleaseRedirectCannotFetchAnImage() {
         MockWebServer().use { server ->
             server.start()
@@ -146,7 +162,7 @@ class ReleaseLookupTest {
             val edition = runBlocking {
                 ReleaseLookup(server.client(Purpose.MUSICBRAINZ)).lookup(song, TagIds(release = release, track = track)).single()
             }
-            val covers = CoverArchive(server.client(Purpose.COVER))
+            val covers = CoverArchive(server.client(Purpose.COVER), frontRightsVerified = true)
             server.enqueue(MockResponse.Builder().code(307).addHeader("Location",
                 "https://archive.org/download/mbid-$other/mbid-$other-42-500.jpg").build())
             assertEquals(Block.DESTINATION, assertThrows(ProviderFailure::class.java) {

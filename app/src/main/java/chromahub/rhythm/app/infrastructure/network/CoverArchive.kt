@@ -40,11 +40,13 @@ internal fun validateFront(bytes: ByteArray) {
 }
 
 /** A group entry is just a pointer to another edition. It can never supply bytes for this recording. */
-internal class CoverArchive(client: OkHttpClient) {
+internal class CoverArchive(client: OkHttpClient, private val frontRightsVerified: Boolean = false) {
     private val api = Retrofit.Builder().baseUrl("https://coverartarchive.org/").client(client)
         .build().create(ArchiveApi::class.java)
 
     suspend fun front(confirmed: Edition): Front {
+        // A confirmed release and network consent do not grant rights to its image.
+        if (!frontRightsVerified) throw ProviderFailure(Block.RIGHTS)
         val (source, body) = fetch(confirmed.release, group = false)
         val bytes = body.use {
             if (it.contentType()?.toString()?.substringBefore(';') !in setOf("image/jpeg", "image/png"))

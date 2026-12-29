@@ -172,27 +172,15 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
                                 val edition = comparison.edition
                                 EditionLabel(edition)
                                 if (candidates != null && Field.FRONT !in locked) {
-                                    if (!artwork) Text(stringResource(R.string.release_cover_off))
-                                    else if (front == null) {
+                                    Text(stringResource(R.string.release_cover_rights))
+                                    if (artwork) edition.group?.let { group ->
                                         TextButton(enabled = work == null, onClick = {
                                             run {
-                                                if (!valid(input)) return@run
-                                                val image = withContext(Dispatchers.IO) { NetworkClient.covers.front(edition) }
-                                                if (valid(input)) {
-                                                    front = image
-                                                    review = input.review(edition, candidates.orEmpty(), image)
-                                                }
+                                                val lead = NetworkClient.covers.groupLead(group)
+                                                message = if (lead != null) context.getString(R.string.release_group, lead)
+                                                    else context.getString(R.string.release_none)
                                             }
-                                        }) { Text(stringResource(R.string.release_front)) }
-                                        edition.group?.let { group ->
-                                            TextButton(enabled = work == null, onClick = {
-                                                run {
-                                                    val lead = NetworkClient.covers.groupLead(group)
-                                                    message = if (lead != null) context.getString(R.string.release_group, lead)
-                                                        else context.getString(R.string.release_none)
-                                                }
-                                            }) { Text(stringResource(R.string.release_other)) }
-                                        }
+                                        }) { Text(stringResource(R.string.release_other)) }
                                     }
                                 }
                                 FieldComparison(comparison, front, work == null) { choices ->

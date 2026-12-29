@@ -55,9 +55,9 @@ object NetworkClient {
     }
 
     private fun authorize(use: Purpose): Block? {
-        // API access alone grants no rights to retrieve or display lyric bodies.
-        if (use in setOf(Purpose.LYRICS, Purpose.SETUP, Purpose.TTML, Purpose.WORDS, Purpose.TRACK_ID))
-            return Block.RIGHTS
+        // Provider consent does not establish rights to lyric bodies or release artwork.
+        if (use in setOf(Purpose.LYRICS, Purpose.SETUP, Purpose.TTML, Purpose.WORDS, Purpose.TRACK_ID,
+                Purpose.DEEZER_RELEASE_ART, Purpose.YOUTUBE_ART)) return Block.RIGHTS
         val settings = appSettings ?: return Block.DISABLED
         if (!settings.integrationsEnabled.value) return Block.DISABLED
         val options = settings.providers.choices.value
@@ -67,7 +67,7 @@ object NetworkClient {
             Purpose.WORDS -> isLyricallyApiEnabled()
             Purpose.TRACK_ID -> isLyricallyApiEnabled() && ProviderSettings.ITUNES in options
             Purpose.DEEZER_ART -> isDeezerApiEnabled()
-            Purpose.YOUTUBE_ART -> isYTMusicApiEnabled()
+            Purpose.DEEZER_RELEASE_ART, Purpose.YOUTUBE_ART -> false
             Purpose.SPOTIFY_SEARCH -> isSpotifyApiEnabled()
             Purpose.SUMMARY -> isWikipediaApiEnabled()
             Purpose.CANVAS -> settings.appleCanvasEnabled.value

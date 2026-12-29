@@ -1,20 +1,19 @@
 <resources>
     <string name="musicbrainz_permission">MusicBrainz · send IDs or title, artist and duration for review (noncommercial)</string>
-    <string name="archive_permission">Cover Art Archive · request permitted fronts on unmetered Wi-Fi</string>
+    <string name="archive_permission">Cover Art Archive · look up release-group leads on unmetered Wi-Fi</string>
     <string name="release_review">Review release metadata</string>
     <string name="release_lookup">Look up releases</string>
     <string name="release_text">Search by text instead</string>
     <string name="release_alias_title">Alternative title (optional)</string>
     <string name="release_alias_artist">Alternative artist (optional)</string>
     <string name="release_off">Enable MusicBrainz in API settings to search.</string>
-    <string name="release_cover_off">Enable Cover Art Archive separately in API settings for front previews.</string>
+    <string name="release_cover_rights">Cover previews require verified image rights.</string>
     <string name="release_scope">Library only. Accepted fields change past and future credits for this song. Files, listen totals and recording identities stay unchanged.</string>
     <plurals name="release_history">
         <item quantity="one">%1$d known play · %2$d ms</item>
         <item quantity="other">%1$d known plays · %2$d ms</item>
     </plurals>
-    <string name="release_credit">MusicBrainz contributors · core CC0, supplementary CC BY-NC-SA 3.0. Cover Art Archive images retain their copyright. Only request artwork you may use.</string>
-    <string name="release_front">Confirm this release and preview its front</string>
+    <string name="release_credit">MusicBrainz contributors · core CC0, supplementary CC BY-NC-SA 3.0. Cover Art Archive images retain their copyright.</string>
     <string name="release_other">Check group for another edition</string>
     <string name="release_group">Group lead only · %1$s. Verify this edition separately.</string>
     <string name="release_none">No matching track found. Try another spelling.</string>
