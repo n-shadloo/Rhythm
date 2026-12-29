@@ -15,7 +15,7 @@ import java.io.IOException
 @androidx.annotation.OptIn(UnstableApi::class)
 internal object AudioLeases {
     private val loaded = mutableMapOf<Any, (String, String) -> Boolean>()
-    private var writing: Uri? = null
+    private var writing = emptyList<Uri>()
     private val readers = mutableMapOf<DataSource, Uri>()
 
     fun register(owner: Any, check: (String, String) -> Boolean) { loaded[owner] = check }
@@ -32,21 +32,25 @@ internal object AudioLeases {
     fun matches(item: MediaItem, id: String, locator: String): Boolean =
         item.mediaId == id || item.localConfiguration?.uri?.let { overlaps(it, locator.toUri()) } == true
 
-    suspend fun <T> exclusive(id: String, locator: String, block: suspend () -> T): T {
-        val target = locator.toUri()
+    suspend fun <T> exclusive(id: String, locator: String, block: suspend () -> T): T =
+        exclusive(mapOf(id to locator), block)
+
+    suspend fun <T> exclusive(locators: Map<String, String>, block: suspend () -> T): T {
+        require(locators.isNotEmpty())
+        val targets = locators.values.map { it.toUri() }
         var acquired = false
         try {
             withContext(Dispatchers.Main.immediate) {
-                check(loaded.values.none { it(id, locator) }) { "Remove the loaded song from playback first" }
+                check(loaded.values.none { loaded -> locators.any { loaded(it.key, it.value) } }) { "Remove the loaded song from playback first" }
                 synchronized(this@AudioLeases) {
-                    check(writing == null && readers.values.none { overlaps(it, target) }) { "Local playback is still using audio" }
-                    writing = target
+                    check(writing.isEmpty() && readers.values.none { uri -> targets.any { overlaps(uri, it) } }) { "Local playback is still using audio" }
+                    writing = targets
                     acquired = true
                 }
             }
             return block()
         } finally {
-            if (acquired) synchronized(this) { writing = null }
+            if (acquired) synchronized(this) { writing = emptyList() }
         }
     }
 
@@ -55,7 +59,7 @@ internal object AudioLeases {
         object : DataSource by source {
             override fun open(dataSpec: DataSpec): Long {
                 if (dataSpec.uri.scheme in listOf("content", "file", null)) synchronized(this@AudioLeases) {
-                    if (writing?.let { overlaps(dataSpec.uri, it) } == true) throw IOException("Audio publication in progress")
+                    if (writing.any { overlaps(dataSpec.uri, it) }) throw IOException("Audio publication in progress")
                     readers[this] = dataSpec.uri
                 }
                 return source.open(dataSpec)

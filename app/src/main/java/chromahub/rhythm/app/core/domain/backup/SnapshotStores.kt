@@ -2,6 +2,8 @@ package chromahub.rhythm.app.core.domain.backup
 
 import androidx.sqlite.db.SupportSQLiteDatabase
 import chromahub.rhythm.app.util.TagReceipt
+import chromahub.rhythm.app.core.domain.scan.MergeReceipt
+import chromahub.rhythm.app.shared.data.repository.historyHash
 import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.util.UUID
@@ -87,6 +89,59 @@ internal object SnapshotStores {
     const val EVIDENCE = "files/history_evidence"
     val history = listOf(HISTORY, "$HISTORY.tmp", "$HISTORY.writing")
     val optional = history + BOUNDARY + EVIDENCE + attachments
+
+    fun verifyMerges(db: SupportSQLiteDatabase) {
+        if (db.version < 20) return
+        val active = mutableSetOf<String>()
+        val donors = mutableSetOf<String>()
+        db.query("""SELECT id,generation,consent,state FROM personal_operations
+            WHERE kind='merge-v1'""").use { rows ->
+            while (rows.moveToNext()) {
+                val op = rows.getString(0)
+                val args = arrayOf<Any>(op)
+                val json = db.query("SELECT ordinal,original FROM personal_links WHERE source=? ORDER BY ordinal",
+                    args).use { parts ->
+                    buildString {
+                        while (parts.moveToNext()) {
+                            check(parts.getInt(0) == parts.position)
+                            append(parts.getString(1))
+                        }
+                    }
+                }
+                val hash = json.historyHash()
+                check(hash == rows.getString(2))
+                val receipt = Gson().fromJson(json, MergeReceipt::class.java)
+                check(receipt.incumbent == rows.getString(1))
+                db.query("SELECT expected,observed FROM personal_effects WHERE operation=? AND name='receipt'",
+                    args).use { check(it.moveToFirst() && it.getString(0) == hash && it.getString(1) == hash) }
+                val keys = db.query("""SELECT s.subject,b.recordingId FROM personal_subjects s
+                    LEFT JOIN personal_bindings b ON s.subject=b.recordingId AND s.binding=b.version
+                    WHERE s.operation=?""", args).use { subjects ->
+                    buildSet {
+                        while (subjects.moveToNext()) {
+                            check(!subjects.isNull(1))
+                            add(subjects.getString(0))
+                        }
+                    }
+                }
+                check(keys.size > 1 && receipt.incumbent in keys && receipt.preferred in keys &&
+                    keys == receipt.plays.keys && keys == receipt.durations.keys)
+                check(receipt.slots.keys == receipt.playlists.filterValues { list ->
+                    list.members.count { it in keys } > 1
+                }.keys)
+                for ((id, choice) in receipt.slots) check(choice in keys && choice in receipt.playlists.getValue(id).members)
+                check(rows.getString(3) in setOf("verified", "restored"))
+                if (rows.getString(3) == "verified") {
+                    check(keys.all { active.add(it) })
+                    donors.addAll(keys - receipt.incumbent)
+                }
+            }
+        }
+        db.query("SELECT id FROM personal_recordings WHERE status='merged'").use { rows ->
+            while (rows.moveToNext()) check(donors.remove(rows.getString(0)))
+        }
+        check(donors.isEmpty())
+    }
 
     fun verifyTagRescues(db: SupportSQLiteDatabase, digest: (String) -> String?) {
         if (db.version < 14) return

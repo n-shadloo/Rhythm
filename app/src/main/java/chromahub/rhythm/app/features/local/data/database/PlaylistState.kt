@@ -54,6 +54,9 @@ interface PlaylistState {
     @Query("SELECT id FROM personal_recordings WHERE status='deleted'")
     suspend fun deleted(): List<String>
 
+    @Query("SELECT id FROM personal_recordings WHERE status IN ('deleted','merged')")
+    suspend fun retired(): List<String>
+
     @Query("SELECT DISTINCT songId FROM playlist_songs WHERE songId NOT IN (SELECT id FROM songs)")
     suspend fun unavailable(): List<String>
 

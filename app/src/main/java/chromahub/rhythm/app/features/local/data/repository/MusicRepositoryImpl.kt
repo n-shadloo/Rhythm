@@ -689,6 +689,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         return normalized
     }
 
+    // Merge and undo change bindings without editing the protected metadata.
+    internal val catalogChanges get() = roomDb.invalidationTracker.createFlow("personal_metadata", "personal_bindings")
+        .map { tables -> tables to roomDb.workDao().merges() }
+
     suspend fun loadSongs(
         forceRefresh: Boolean = false,
         allowedFormats: Set<String>? = null,

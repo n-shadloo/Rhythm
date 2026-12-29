@@ -81,7 +81,7 @@ internal data class Session(val start: Long, var end: Long, var ms: Long)
 
 internal class StatsDay {
     val songs = mutableMapOf<String, Amount>()
-    val continuing = mutableSetOf<String>()
+    val continuing = mutableMapOf<String, Long>()
     val hours = LongArray(24)
     val hourPlays = LongArray(24)
     val sessions = mutableListOf<Session>()
@@ -131,7 +131,7 @@ internal fun timing(entries: List<ListeningEntry>, zone: ZoneId, window: Window,
             day.plays += count
             if (entry.legacy) {
                 day.hourPlays[local.hour]++
-                if (start > entry.start) day.continuing.add(entry.songId)
+                if (start > entry.start) day.continuing.merge(entry.songId, 1L, Long::plus)
             }
             // Live measurements are elapsed lengths even if a wall clock moves back.
             var cursor = if (entry.legacy) maxOf(start, day.legacyEdge) else start
@@ -208,8 +208,8 @@ internal class StatsProjection(
             job?.ensureActive()
             global = Math.addExact(global, value.ms)
             for ((id, amount) in value.songs) {
-                val continued = day != startDate && id in value.continuing
-                totals.getOrPut(id, ::Amount).add(amount.ms, amount.plays - if (continued) 1 else 0)
+                val continued = if (day == startDate) 0L else value.continuing[id] ?: 0L
+                totals.getOrPut(id, ::Amount).add(amount.ms, amount.plays - continued)
             }
             for (hour in hours.indices) {
                 hours[hour] += value.hours[hour]

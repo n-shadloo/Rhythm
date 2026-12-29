@@ -187,7 +187,8 @@ internal class ServiceQueue(
             }
         }
         val retired = db.playlistState().deleted().toSet()
-        if (retired.isNotEmpty()) {
+        // A history merge or reversal can remap saved slots without deleting a file.
+        if (retired.isNotEmpty() || db.savedStateDao().checkpoint() != checkpoint) {
             lock.withLock {
                 val row = library.load()
                 if (row != checkpoint) {

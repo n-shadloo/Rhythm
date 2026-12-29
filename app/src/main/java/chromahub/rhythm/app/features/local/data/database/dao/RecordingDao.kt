@@ -79,6 +79,11 @@ interface RecordingDao {
     @Query("SELECT * FROM personal_recordings WHERE id IN (:ids)")
     suspend fun forStats(ids: List<String>): List<Recording>
 
+    data class Origin(val recordingId: String, val firstSeen: Long)
+
+    @Query("SELECT recordingId,validFrom AS firstSeen FROM personal_bindings WHERE version=1")
+    suspend fun origins(): List<Origin>
+
     @Query("SELECT * FROM personal_bindings ORDER BY recordingId,version")
     suspend fun history(): List<AssetBinding>
 

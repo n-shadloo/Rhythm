@@ -82,6 +82,8 @@ internal suspend fun RhythmDatabase.publishInventory(
             continue
         }
         val old = binding?.let { records.getValue(it.recordingId) }
+        // An approved donor stays recoverable under its own key, even after repeated scans.
+        if (old?.status == "merged") continue
         val id = old?.song?.id ?: "local_${UUID.randomUUID()}"
         if (id in filter.excludedSongs || (filter.mode == MediaScanMode.WHITELIST &&
                 id !in filter.includedSongs && !StoragePathUtils.isPathInFolders(asset.path, filter.includedFolders))) {
@@ -124,7 +126,7 @@ internal suspend fun RhythmDatabase.publishInventory(
     }
 
     for ((id, old) in records) {
-        if (id in seen || old.status == "deleted") continue
+        if (id in seen || old.status in setOf("deleted", "merged")) continue
         val binding = latest[id]
         val state = when {
             binding == null || id in conflicts -> "unresolved"

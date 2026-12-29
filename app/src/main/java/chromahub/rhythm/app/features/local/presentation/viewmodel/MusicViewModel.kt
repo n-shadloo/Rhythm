@@ -138,6 +138,7 @@ import chromahub.rhythm.app.util.ServiceStartUtils
 import chromahub.rhythm.app.utils.StatusBroadcaster
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.data.repository.DynamicStats
+import chromahub.rhythm.app.features.local.data.database.dao.WorkDao
 import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
 
 internal fun Song.lyricKey(settings: AppSettings) = listOf(
@@ -1177,7 +1178,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
         
         viewModelScope.launch {
-            libraryDb.invalidationTracker.createFlow("personal_metadata", emitInitialState = false).collect {
+            var previous: List<WorkDao.Merge>? = null
+            repository.catalogChanges.collect { (tables, merges) ->
+                if (previous == null) {
+                    previous = merges
+                    return@collect
+                }
+                val membershipChanged = previous != merges
+                if (!membershipChanged && "personal_metadata" !in tables) return@collect
                 val revision = libraryDb.recordingDao().revision()
                 val fresh = repository.loadSongs()
                 val albums = repository.loadAlbums()
@@ -1185,7 +1193,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val byId = fresh.associateBy { it.id }
                 val folders = repository.buildFolderTree(fresh)
                 if (libraryDb.recordingDao().revision() != revision) return@collect
-                _songs.value = _songs.value.map { byId[it.id] ?: it }
+                previous = merges
+                if (membershipChanged) {
+                    _songs.value = sortSongsByOrder(fresh, _sortOrder.value)
+                    refreshFavoriteSongs()
+                } else _songs.value = _songs.value.map { byId[it.id] ?: it }
                 _albums.value = albums
                 _artists.value = artists
                 _folderTree.value = folders

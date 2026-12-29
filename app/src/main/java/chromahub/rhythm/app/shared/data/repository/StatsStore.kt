@@ -79,6 +79,7 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
     private val original = mutableMapOf<String, Credits>()
     private var through: LocalDate? = null
     private var highWater = 0L
+    private var attribution = emptyMap<String, String>()
     private var bindings = 0L
     private var earliest = Long.MAX_VALUE
 
@@ -98,7 +99,9 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             }
             val last = lastRow("personal_listen_deltas")
             val bound = lastRow("personal_bindings")
-            if (bound != bindings) {
+            val merged = db.workDao().merges().associate { it.subject to it.incumbent }
+            if (bound != bindings || merged != attribution) {
+                attribution = merged
                 completed.clear()
                 through = null
                 bindings = bound
@@ -132,16 +135,21 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             val deleted = mutableSetOf<String>()
             val entries = old.entries.filterTo(mutableListOf()) {
                 job.ensureActive()
-                (songId == null || it.songId == songId) && slice.overlaps(it.start, it.end)
+                (songId == null || (merged[it.songId] ?: it.songId) == songId) && slice.overlaps(it.start, it.end)
             }
-            for (entry in entries) tags[entry.songId] = old.tags.getValue(entry.songId)
+            // Map only after freezing the original segments. Never re-segment touching donor plays.
+            for ((index, entry) in entries.withIndex()) {
+                val key = merged[entry.songId] ?: entry.songId
+                tags[key] = old.tags.getValue(entry.songId)
+                if (key != entry.songId) entries[index] = entry.copy(songId = key)
+            }
             // Restoring into another setup zone can move a date by more than one local day.
             val args = arrayOf<Any>(slice.from?.dateIn(zone)?.minusDays(2)?.toString() ?: "",
                 slice.until.dateIn(zone).plusDays(2).toString(), LIVE_POLICY)
             fun android.database.Cursor.identity(offset: Int): String? {
                 val id = getString(offset)
                 val key = when (getString(offset + 1)) {
-                    "local" -> if (isNull(offset + 5)) "unbound/$id" else id
+                    "local" -> if (isNull(offset + 5)) "unbound/$id" else merged[id] ?: id
                     "streaming" -> if (id.startsWith("local_")) "streaming/$id" else id
                     else -> "external/$id"
                 }
@@ -198,7 +206,9 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
                 }
             }
             val revision = "${old.digest}/$LIVE_POLICY/$last/$bound/${catalog.revision()}/$zone/$separators"
-            val balances = if (songId == null) old.balances else old.balances.filter { it.subject == songId }
+            val balances = if (songId == null) old.balances else old.balances.filter {
+                (merged[it.subject] ?: it.subject) == songId
+            }
             StatsProjection(zone, revision, coverage, entries, tags, available, balances,
                 old.unresolved, old.incomplete, separators, old.cutoff, days, edge, deleted)
         }

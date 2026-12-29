@@ -3002,15 +3002,6 @@
     <string name="share_lyrics_randomize">Randomize card style</string>
     <string name="share_lyrics_unavailable">No lyrics found for this track</string>
     <string name="duplicate_tracks_title">Duplicate Tracks</string>
-    <string name="duplicate_tracks_no_duplicates">No duplicates found</string>
-    <plurals name="duplicate_tracks_no_duplicates_desc">
-        <item quantity="one">The %1$d track in your library is a unique copy.</item>
-        <item quantity="other">All %1$d tracks in your library are unique copies.</item>
-    </plurals>
-    <string name="duplicate_tracks_delete_title">Delete duplicate copy?</string>
-    <string name="duplicate_tracks_delete_message">Remove \"%1$s\" (%2$s) from your device?</string>
-    <string name="duplicate_tracks_cd_delete">Delete duplicate</string>
-    <string name="duplicate_tracks_cd_best_copy">Highest quality copy</string>
     <string name="audio_bookmarks_title">Bookmarks</string>
     <string name="audio_bookmarks_cd_delete">Delete bookmark</string>
     <string name="signal_path_title">Signal path</string>
@@ -3105,7 +3096,7 @@
     <string name="cd_share">Share</string>
     <string name="cd_close">Close</string>
     <string name="stats_find_duplicates">Find Duplicate Tracks</string>
-    <string name="stats_find_duplicates_desc">Compare codecs and clean up lower-quality duplicates</string>
+    <string name="stats_find_duplicates_desc">Compare local audio and review listening histories</string>
     <string name="playlist_action_export">Export playlist</string>
     <string name="playlist_action_import">Import playlist</string>
     <string name="playlist_action_customize_image">Customize image</string>

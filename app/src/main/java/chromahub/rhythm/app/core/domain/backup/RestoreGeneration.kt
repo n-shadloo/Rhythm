@@ -309,6 +309,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         }
         if (version >= 15) read { room ->
             val reports = HistoryIndex(room).reports()
+            SnapshotStores.verifyMerges(room.openHelper.readableDatabase)
             if (version >= 16) verifyListening(room.openHelper.readableDatabase)
             if (version >= 17) reports.singleOrNull { it.batch.batch == "cutover" }
                 ?.let { chromahub.rhythm.app.shared.data.repository.FrozenStats.verify(it) }

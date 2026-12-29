@@ -17,6 +17,13 @@ interface WorkDao {
     @Update suspend fun update(work: RecordingWork)
     @Update suspend fun update(child: WorkEffect)
 
+    data class Merge(val operation: String, val subject: String, val incumbent: String)
+
+    @Query("""SELECT s.operation,s.subject,o.generation AS incumbent FROM personal_operations o
+        JOIN personal_subjects s ON o.id=s.operation WHERE o.kind='merge-v1' AND o.state='verified'
+        ORDER BY o.rowid DESC,s.subject""")
+    suspend fun merges(): List<Merge>
+
     @Query("SELECT * FROM personal_operations WHERE id=:id")
     suspend fun work(id: String): RecordingWork?
 

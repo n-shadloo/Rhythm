@@ -158,6 +158,7 @@ internal class SnapshotCapture(
                 }
                 absent.remove(stores.BOUNDARY)
             }
+            stores.verifyMerges(database.openHelper.readableDatabase)
             stores.verifyTagRescues(database.openHelper.readableDatabase) { hashes[it] }
             val inventory = RoomEvidence.export(database.openHelper.readableDatabase, writer)
             manifest.addProperty("roomVersion", inventory.version)
