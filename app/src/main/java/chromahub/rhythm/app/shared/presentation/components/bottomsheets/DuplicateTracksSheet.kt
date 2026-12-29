@@ -7,7 +7,12 @@
 
 package chromahub.rhythm.app.shared.presentation.components.bottomsheets
 
+import android.app.Activity
+import android.content.Intent
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,7 +25,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.R
+import chromahub.rhythm.app.core.domain.scan.AudioChoice
+import chromahub.rhythm.app.core.domain.scan.AudioUpgrades
+import chromahub.rhythm.app.core.domain.scan.Retirement
 import chromahub.rhythm.app.core.domain.scan.DuplicateReview
+import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
+import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
 import chromahub.rhythm.app.core.domain.scan.DuplicateScan
 import chromahub.rhythm.app.core.domain.scan.MergePreview
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
@@ -41,7 +51,13 @@ fun DuplicateTracksSheet(songs: List<Song>, onPlaySong: (Song) -> Unit, onDismis
     val scan = remember { DuplicateScan(context, db) }
     val review = remember { DuplicateReview(context, db, AppSettings.getInstance(context),
         PlaybackStatsRepository.getInstance(context).zone) }
+    val upgrades = remember { AudioUpgrades(context, db, AppSettings.getInstance(context)) }
     val scope = rememberCoroutineScope()
+    var operations by remember { mutableStateOf<List<RecordingWork>>(emptyList()) }
+    var targets by remember { mutableStateOf<Map<String, List<Pair<WorkEffect, String>>>>(emptyMap()) }
+    var choice by remember { mutableStateOf<AudioChoice?>(null) }
+    var request by remember { mutableStateOf<Retirement?>(null) }
+    var dispose by remember { mutableStateOf<String?>(null) }
     val sheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden,
         enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     var groups by remember { mutableStateOf<List<DuplicateFinder.DuplicateGroup>>(emptyList()) }
@@ -75,11 +91,60 @@ fun DuplicateTracksSheet(songs: List<Song>, onPlaySong: (Song) -> Unit, onDismis
         }
     }
 
+    fun changeAudio(action: suspend () -> Unit) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                action()
+                result = "Audio status updated."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                result = "Audio change paused. Check folder access, both copies, listening history and synced playlists, then Refresh."
+            } finally {
+                busy = false
+                refresh++
+            }
+        }
+    }
+
+    val folder = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        val selected = choice
+        choice = null
+        if (uri != null && selected != null) changeAudio {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            upgrades.activate(selected, uri)
+        }
+    }
+    val consent = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { answer ->
+        val sent = request
+        request = null
+        if (sent != null) changeAudio {
+            upgrades.result(sent.operation, sent.subject, sent.attempt, answer.resultCode == Activity.RESULT_OK)
+        }
+    }
+    dispose?.let { op ->
+        AlertDialog(onDismissRequest = { dispose = null }, title = { Text("Discard recovery copies?") },
+            text = { Text("This permanently removes the private backup of the restored audio and its sidecars.") },
+            confirmButton = {
+                TextButton(onClick = { dispose = null; changeAudio { upgrades.dispose(op) } }) { Text("Discard copies") }
+            }, dismissButton = { TextButton(onClick = { dispose = null }) { Text("Cancel") } })
+    }
     LaunchedEffect(Unit) { sheetState.expand() }
     LaunchedEffect(songs, refresh) {
         groups = emptyList()
         try {
             applied = review.applied()
+            operations = upgrades.pending()
+            targets = operations.associate { op ->
+                val subjects = db.workDao().subjects(op.id).associateBy { it.subject }
+                op.id to db.workDao().children(op.id).filter { it.name.startsWith("retire/") }.map { effect ->
+                    val key = effect.name.removePrefix("retire/")
+                    val asset = db.recordingDao().historicalBinding(key, subjects.getValue(key).binding)?.asset
+                    effect to (asset?.path ?: "Unknown original")
+                }
+            }
             val ids = songs.mapTo(hashSetOf()) { it.id }
             groups = scan.scan(ids) { progress = "Checking audio · $it of ${ids.size}" }
             progress = if (groups.isEmpty()) "No candidate groups found" else "${groups.size} candidate groups"
@@ -129,7 +194,53 @@ fun DuplicateTracksSheet(songs: List<Song>, onPlaySong: (Song) -> Unit, onDismis
                         }
                     }
                 } else {
+                    items(operations, key = { it.id }) { op ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(when (op.state) {
+                                    "active" -> "Preferred audio active · originals backed up"
+                                    "restored" -> "Original audio restored"
+                                    "interrupted" -> "Audio unchanged · backup kept. Check the original folder before discarding."
+                                    else -> "Audio change pending · Refresh to check"
+                                })
+                                for ((effect, path) in targets[op.id].orEmpty()) {
+                                    Text(path, style = MaterialTheme.typography.bodySmall)
+                                    if (op.state == "active") when (effect.state) {
+                                        "intent" -> Text("Waiting for Android. Refresh to check the result.")
+                                        "retired" -> Text("Original removed · recovery copy kept")
+                                        else -> {
+                                            if (effect.state == "declined") Text("Removal declined · file kept")
+                                            TextButton(enabled = !busy && request == null, onClick = {
+                                                changeAudio {
+                                                    val sent = upgrades.request(op.id, effect.name.removePrefix("retire/"))
+                                                    request = sent
+                                                    consent.launch(IntentSenderRequest.Builder(sent.sender).build())
+                                                }
+                                            }) { Text("Ask Android to delete this file") }
+                                        }
+                                    }
+                                }
+                                if (op.state == "active") TextButton(enabled = !busy && request == null, onClick = {
+                                    changeAudio { upgrades.undo(op.id) }
+                                }) { Text("Restore original audio") }
+                                if (op.state in setOf("restored", "interrupted")) TextButton(enabled = !busy, onClick = {
+                                    dispose = op.id
+                                }) { Text("Discard recovery copies…") }
+                            }
+                        }
+                    }
                     items(applied.entries.toList(), key = { it.key }) { (operation, title) ->
+                        val incumbent by produceState<String?>(null, operation) {
+                            value = db.workDao().work(operation)?.generation
+                        }
+                        if (incumbent == null || operations.any { it.generation == incumbent && it.state != "restored" }) return@items
+                        Text("Choose the original folder to back up the files. Removal requires a separate decision.")
+                        TextButton(enabled = !busy, onClick = {
+                            changeAudio {
+                                choice = upgrades.preferred(operation)
+                                folder.launch(null)
+                            }
+                        }) { Text("Use preferred audio · $title") }
                         TextButton(enabled = !busy, onClick = {
                             runReview {
                                 review.undo(operation)
@@ -153,6 +264,14 @@ fun DuplicateTracksSheet(songs: List<Song>, onPlaySong: (Song) -> Unit, onDismis
                                             " · Possible limited bandwidth or padded bits" else "")
                                     if (group.recommendedKeepId == copy.id) Text("Verified improvement")
                                     TextButton(enabled = !busy, onClick = { onPlaySong(copy.song) }) { Text("Listen") }
+                                }
+                                val arrival = runCatching { AudioChoice.arrival(group) }.getOrNull()
+                                if (arrival != null) {
+                                    Text("For a new copy without history, choose the original folder to back it up and switch audio. Both files stay on the device.")
+                                    TextButton(enabled = !busy, onClick = {
+                                        choice = arrival
+                                        folder.launch(null)
+                                    }) { Text("Use verified upgrade") }
                                 }
                                 if (group.comparison.equivalent) TextButton(enabled = !busy,
                                     onClick = { runReview { review.preview(group) } }) { Text("Review histories") }

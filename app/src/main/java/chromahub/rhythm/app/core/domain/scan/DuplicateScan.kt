@@ -4,6 +4,8 @@ import android.content.Context
 import android.util.LruCache
 import androidx.room.withTransaction
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
+import chromahub.rhythm.app.features.local.data.database.entity.Recording
 import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.features.local.domain.library.DuplicateFinder
 import chromahub.rhythm.app.network.TagIds
@@ -33,14 +35,20 @@ internal class DuplicateScan(private val context: Context, private val db: Rhyth
                     current.resolve(song.id, binding.version) != null
                 }?.also { cache.put(key, it) }
             }
-            val edition = db.confirmedEdition(record, binding.version)
-            val embedded = binding.tagIds()
-            val tags = if (edition == null) embedded else TagIds(edition.recording, edition.release, edition.track)
-            val conflict = embedded.recording?.let { tags.recording != it } == true ||
-                embedded.release?.let { tags.release != it } == true || embedded.track?.let { tags.track != it } == true
-            DuplicateFinder.Copy(song, record.revision, binding, tags, audio.takeUnless { conflict },
-                edition != null, origins[song.id] ?: binding.validFrom)
+            db.measuredCopy(record, binding, audio, origins[song.id] ?: binding.validFrom)
         }
         DuplicateFinder.index(copies)
     }
+}
+
+internal suspend fun RhythmDatabase.measuredCopy(
+    record: Recording, binding: AssetBinding, audio: DecodedAudio?, firstSeen: Long
+): DuplicateFinder.Copy {
+    val edition = confirmedEdition(record, binding.version)
+    val embedded = binding.tagIds()
+    val tags = if (edition == null) embedded else TagIds(edition.recording, edition.release, edition.track)
+    val conflict = embedded.recording?.let { tags.recording != it } == true ||
+        embedded.release?.let { tags.release != it } == true || embedded.track?.let { tags.track != it } == true
+    return DuplicateFinder.Copy(record.song.toSong(), record.revision, binding, tags, audio.takeUnless { conflict },
+        edition != null, firstSeen)
 }

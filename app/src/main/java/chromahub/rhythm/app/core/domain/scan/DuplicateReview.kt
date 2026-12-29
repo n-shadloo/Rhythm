@@ -277,9 +277,23 @@ internal class DuplicateReview(
         val receipt = gson.fromJson(json, MergeReceipt::class.java)
         val subjects = work.subjects(op)
         val donors = subjects.filter { it.subject != receipt.incumbent }
-        val bindings = subjects.map { checkNotNull(catalog.historicalBinding(it.subject, it.binding)) }
+        val bindings = subjects.map { subject ->
+            val original = checkNotNull(catalog.historicalBinding(subject.subject, subject.binding))
+            val latest = checkNotNull(catalog.lastBinding(subject.subject))
+            if (latest.asset != original.asset) {
+                check(latest.asset.sha256 == original.asset.sha256 && latest.asset.path == original.asset.path)
+                check(work.upgrades(operation.installation).any { row ->
+                    row.generation == receipt.incumbent && row.state in setOf("restored", "disposed") &&
+                        work.children(row.id).any { it.name == "restore/${subject.subject}" && it.state == "closed" &&
+                            it.observed == latest.asset.locator && it.expected == latest.asset.sha256 }
+                })
+            }
+            latest
+        }
         guarded(bindings) {
-            check(work.work(op) == operation)
+            check(work.work(op) == operation && bindings.all { catalog.lastBinding(it.recordingId) == it })
+            check(work.upgrades(operation.installation).none { it.generation == receipt.incumbent &&
+                it.state !in setOf("stale", "disposed", "restored") })
             val now = System.currentTimeMillis()
             val rows = subjects.map { subject ->
                 val id = subject.subject
@@ -287,8 +301,15 @@ internal class DuplicateReview(
                 check(work.owner(id) == null && work.deleting(id) == 0)
                 if (id != receipt.incumbent) {
                     check(record.status == "merged" && record.revision == subject.revision + 1)
-                } else check(record.status == "active" && catalog.binding(id)?.version == subject.binding)
-                record.copy(revision = record.revision + 1, status = "active")
+                } else {
+                    val prior = bindings.single { it.recordingId == id }
+                    check(record.status == "active" && catalog.binding(id)?.asset == prior.asset)
+                }
+                val asset = bindings.single { it.recordingId == id }.asset
+                val song = if (record.song.uri == asset.locator) record.song
+                    else record.song.rebindAudio(asset, settings.isLosslessArtworkActive.value)
+                record.copy(song = song,
+                    revision = record.revision + 1, status = "active")
             }
             work.update(operation.copy(state = "restored"))
             catalog.update(rows)

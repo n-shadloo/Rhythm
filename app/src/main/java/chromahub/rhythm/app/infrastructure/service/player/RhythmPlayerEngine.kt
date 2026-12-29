@@ -431,6 +431,8 @@ class RhythmPlayerEngine(
 
         AudioLeases.register(this) { id, locator ->
             listOf(playerA, playerB).any { player ->
+                if (player === AudioLeases.stoppedMaster && player.playbackState == Player.STATE_IDLE &&
+                    !player.playWhenReady) return@any false
                 (0 until player.mediaItemCount).any { AudioLeases.matches(player.getMediaItemAt(it), id, locator) }
             }
         }

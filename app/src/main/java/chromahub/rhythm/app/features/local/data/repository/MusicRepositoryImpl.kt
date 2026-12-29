@@ -4289,7 +4289,11 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             return result.takeIf { cacheKey == providerKey() }
         }
 
-        val fetchFromLocal: suspend () -> LyricsData? = { findLrcFileForSong(songId, songUri) }
+        val fetchFromLocal: suspend () -> LyricsData? = {
+            val original = binding?.let { lyricsDelegate.original(it.recordingId, it.asset.sha256, customFile, false) }
+            original?.let { (file, ext) -> parseLocalLyricsFile(file.readText(), ext) }
+                ?: findLrcFileForSong(songId, songUri)
+        }
 
         val fetchFromEmbedded: suspend () -> LyricsData? = fetchFromEmbedded@{
             // If it's a streaming track, query the active streaming provider (Subsonic / Navidrome / Jellyfin)
@@ -4308,7 +4312,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 }
             }
 
-            if (isStreaming) null else songUri?.let { getEmbeddedLyrics(it) }
+            if (isStreaming) null else {
+                val original = binding?.let { lyricsDelegate.original(it.recordingId, it.asset.sha256, null, true) }
+                original?.let { getEmbeddedLyrics(Uri.fromFile(it.first)) } ?: songUri?.let { getEmbeddedLyrics(it) }
+            }
         }
 
         var unavailable = if (songUri == null && record != null) LyricOutcome.ACCESS else LyricOutcome.DISABLED

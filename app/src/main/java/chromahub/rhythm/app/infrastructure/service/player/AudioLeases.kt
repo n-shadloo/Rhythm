@@ -14,6 +14,8 @@ import java.io.IOException
  * Unknown local aliases (including document previews) conservatively block a write. */
 @androidx.annotation.OptIn(UnstableApi::class)
 internal object AudioLeases {
+    // A stopped master retains its timeline solely to preserve occurrence identity.
+    var stoppedMaster: androidx.media3.common.Player? = null
     private val loaded = mutableMapOf<Any, (String, String) -> Boolean>()
     private var writing = emptyList<Uri>()
     private val readers = mutableMapOf<DataSource, Uri>()
@@ -33,19 +35,28 @@ internal object AudioLeases {
         item.mediaId == id || item.localConfiguration?.uri?.let { overlaps(it, locator.toUri()) } == true
 
     suspend fun <T> exclusive(id: String, locator: String, block: suspend () -> T): T =
-        exclusive(mapOf(id to locator), block)
+        exclusive(mapOf(id to locator), block = block)
 
-    suspend fun <T> exclusive(locators: Map<String, String>, block: suspend () -> T): T {
+    suspend fun <T> exclusive(locators: Map<String, String>, awaitReaders: Boolean = false, block: suspend () -> T): T {
         require(locators.isNotEmpty())
         val targets = locators.values.map { it.toUri() }
         var acquired = false
         try {
             withContext(Dispatchers.Main.immediate) {
-                check(loaded.values.none { loaded -> locators.any { loaded(it.key, it.value) } }) { "Remove the loaded song from playback first" }
-                synchronized(this@AudioLeases) {
-                    check(writing.isEmpty() && readers.values.none { uri -> targets.any { overlaps(uri, it) } }) { "Local playback is still using audio" }
-                    writing = targets
-                    acquired = true
+                val deadline = android.os.SystemClock.elapsedRealtime() + 5000
+                while (!acquired) {
+                    if (loaded.values.none { loaded -> locators.any { loaded(it.key, it.value) } }) {
+                        synchronized(this@AudioLeases) {
+                            if (writing.isEmpty() && readers.values.none { uri -> targets.any { overlaps(uri, it) } }) {
+                                writing = targets
+                                acquired = true
+                            }
+                        }
+                    }
+                    if (!acquired) {
+                        check(awaitReaders && android.os.SystemClock.elapsedRealtime() < deadline) { "Local playback is still using audio" }
+                        kotlinx.coroutines.delay(25)
+                    }
                 }
             }
             return block()

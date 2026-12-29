@@ -41,7 +41,8 @@ class MediaScanEngine internal constructor(
     private val context: Context,
     private val database: RhythmDatabase,
     private val appSettings: AppSettings,
-    private val inventory: MediaInventory = MediaInventory(context)
+    private val inventory: MediaInventory = MediaInventory(context),
+    private val upgradeFiles: UpgradeFiles = UpgradeFiles(context, appSettings, inventory)
 ) {
     companion object {
         internal val scanLock = Mutex()
@@ -81,6 +82,7 @@ class MediaScanEngine internal constructor(
             try {
                 val source = snapshotSourceId(context)
                 if (!setup) SongMetadataWriteBack(context, database, appSettings).recover()
+                if (!setup) AudioUpgrades(context, database, appSettings, inventory, upgradeFiles).recover()
                 OrphanedLyricsCleaner.preserve(context.filesDir.resolve("lyrics"),
                     database, source, generation)
                 RecordingWorker.drain(context, database, inventory)

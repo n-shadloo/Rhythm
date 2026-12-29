@@ -263,39 +263,6 @@ class TagWriteAndroidTest {
             assertArrayEquals(original, target.file.readBytes())
         }
 
-    private suspend fun chooseFolder(name: String, activity: ActivityScenario<ComponentActivity>): Uri {
-        val automation = instrumentation.uiAutomation
-        val folder = "primary:Music/$name"
-        val authority = "com.android.externalstorage.documents"
-        val result = CompletableDeferred<Uri?>()
-        run {
-            activity.onActivity {
-                it.activityResultRegistry.register("tags", ActivityResultContracts.OpenDocumentTree()) { uri ->
-                    result.complete(uri)
-                }.launch(DocumentsContract.buildDocumentUri(authority, folder))
-            }
-            suspend fun click(label: String) {
-                repeat(60) {
-                    val root = automation.rootInActiveWindow
-                    if (root != null && root.packageName.toString().endsWith(".documentsui") &&
-                        root.findAccessibilityNodeInfosByText(name).isNotEmpty()) {
-                        val button = root.findAccessibilityNodeInfosByText(label).firstOrNull {
-                            it.isEnabled && it.isClickable && it.text.toString().equals(label, true)
-                        }
-                        if (button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
-                    }
-                    delay(150)
-                }
-                error("Could not select synthetic folder for $label")
-            }
-            click("Use this folder")
-            click("Allow")
-            val uri = checkNotNull(withTimeout(5000) { result.await() })
-            check(uri == DocumentsContract.buildTreeDocumentUri(authority, folder))
-            return uri
-        }
-    }
-
     @Test fun primaryMediaStoreAndDocumentSidecar() = runBlocking {
         val automation = instrumentation.uiAutomation
         fun property(key: String) = ParcelFileDescriptor.AutoCloseInputStream(
@@ -552,5 +519,38 @@ class TagWriteAndroidTest {
         target.file.writeBytes(m4a.copyOf(target.asset.size.toInt()))
         assertTrue(runCatching { SongMetadataWriteBack(context, db, settings, target).preview(id) }.isFailure)
         assertEquals(0, target.writes)
+    }
+}
+
+internal suspend fun chooseFolder(name: String, activity: ActivityScenario<ComponentActivity>): Uri {
+    val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+    val folder = "primary:Music/$name"
+    val authority = "com.android.externalstorage.documents"
+    val result = CompletableDeferred<Uri?>()
+    run {
+        activity.onActivity {
+            it.activityResultRegistry.register("tags", ActivityResultContracts.OpenDocumentTree()) { uri ->
+                result.complete(uri)
+            }.launch(DocumentsContract.buildDocumentUri(authority, folder))
+        }
+        suspend fun click(label: String) {
+            repeat(60) {
+                val root = automation.rootInActiveWindow
+                if (root != null && root.packageName.toString().endsWith(".documentsui") &&
+                    root.findAccessibilityNodeInfosByText(name).isNotEmpty()) {
+                    val button = root.findAccessibilityNodeInfosByText(label).firstOrNull {
+                        it.isEnabled && it.isClickable && it.text.toString().equals(label, true)
+                    }
+                    if (button?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true) return
+                }
+                delay(150)
+            }
+            error("Could not select synthetic folder for $label")
+        }
+        click("Use this folder")
+        click("Allow")
+        val uri = checkNotNull(withTimeout(5000) { result.await() })
+        check(uri == DocumentsContract.buildTreeDocumentUri(authority, folder))
+        return uri
     }
 }

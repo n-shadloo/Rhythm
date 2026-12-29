@@ -22,10 +22,12 @@ import java.io.File
 import java.io.FileDescriptor
 import java.security.MessageDigest
 
-internal fun AssetEvidence.qualified(): Boolean {
+internal fun AssetEvidence.qualified(): Boolean = qualifiedAudio() && path?.endsWith(".flac", true) == true
+
+internal fun AssetEvidence.qualifiedAudio(): Boolean {
     if (Build.VERSION.SDK_INT != 35 || namespace != "media" || volume != "external_primary" ||
         fileKey == null || generationAdded == null || generationAdded <= 0 || generationModified == null ||
-        size !in 1..Int.MAX_VALUE.toLong() || path == null || !path.endsWith(".flac", true) ||
+        size !in 1..Int.MAX_VALUE.toLong() || path == null || path.substringAfterLast('.').lowercase() !in setOf("flac", "wav") ||
         alias.toLongOrNull()?.let { it > 0 && it.toString() == alias } != true) return false
     return Uri.withAppendedPath(MediaStore.Audio.Media.getContentUri(volume), alias).toString() == locator
 }
@@ -96,7 +98,8 @@ internal open class TagTarget(private val context: Context) {
             check(it.count == 1 && it.moveToFirst() && it.getString(0) == asset.alias &&
                 it.getString(1) == asset.path && it.getLong(2) == asset.size &&
                 it.getLong(4) == asset.generationAdded && !it.isNull(5) && it.getInt(6) == 0 && it.getInt(7) == 0 &&
-                it.getString(8) == "audio/flac")
+                (if (asset.path?.endsWith(".wav", true) == true) it.getString(8) in setOf("audio/wav", "audio/x-wav")
+                    else it.getString(8) == "audio/flac"))
             asset.copy(modifiedMs = it.getLong(3) * 1000, generationModified = it.getLong(5))
         }
     }

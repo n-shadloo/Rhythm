@@ -48,7 +48,13 @@ internal suspend fun RhythmDatabase.publishInventory(
     check(songDao().storedSongs().associateBy { it.id } == previous) { "Catalog changed during inventory" }
     val records = dao.recordings().associateBy { it.song.id }
     val latest = dao.latest().associateBy { it.recordingId }
-    val byHash = latest.values.filter { records.getValue(it.recordingId).status != "deleted" }
+    val hidden = setOf("deleted", "merged", "superseded")
+    val aliases = dao.protectedAliases()
+    val superseded = (aliases + latest.values.filter {
+        records.getValue(it.recordingId).status in setOf("merged", "superseded")
+    }).groupBy { it.asset.sha256 }
+    val switched = workDao().switched().toSet()
+    val byHash = latest.values.filter { records.getValue(it.recordingId).status !in hidden }
         .groupBy { it.asset.sha256 }
     val matches = candidates.associateWith { candidate ->
         byHash[candidate.asset.sha256].orEmpty().filter { candidate.asset.continues(it.asset) }
@@ -81,9 +87,8 @@ internal suspend fun RhythmDatabase.publishInventory(
             unresolved.add(asset.locator)
             continue
         }
+        if (binding == null && superseded[asset.sha256].orEmpty().any { asset.continues(it.asset) }) continue
         val old = binding?.let { records.getValue(it.recordingId) }
-        // An approved donor stays recoverable under its own key, even after repeated scans.
-        if (old?.status == "merged") continue
         val id = old?.song?.id ?: "local_${UUID.randomUUID()}"
         if (id in filter.excludedSongs || (filter.mode == MediaScanMode.WHITELIST &&
                 id !in filter.includedSongs && !StoragePathUtils.isPathInFolders(asset.path, filter.includedFolders))) {
@@ -102,9 +107,10 @@ internal suspend fun RhythmDatabase.publishInventory(
         val song = last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
             dateAdded = old?.originalMs ?: 0L,
             albumId = last.albumId.takeIf {
-                it == fresh.albumId || it.startsWith("mb_") || Field.ALBUM in lockedFields(id)
+                id in switched || it == fresh.albumId || it.startsWith("mb_") || Field.ALBUM in lockedFields(id)
             } ?: fresh.albumId,
             artworkUri = when {
+                id in switched && last.path == fresh.path && last.uri == fresh.uri -> last.artworkUri
                 last.artworkUri?.contains(".albumart/front/") == true -> last.artworkUri
                 last.artworkUri == null && Field.FRONT in lockedFields(id) -> null
                 else -> last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") } ?: art
@@ -126,7 +132,7 @@ internal suspend fun RhythmDatabase.publishInventory(
     }
 
     for ((id, old) in records) {
-        if (id in seen || old.status in setOf("deleted", "merged")) continue
+        if (id in seen || old.status in hidden) continue
         val binding = latest[id]
         val state = when {
             binding == null || id in conflicts -> "unresolved"
@@ -183,7 +189,7 @@ internal suspend fun RhythmDatabase.publishInventory(
         val possibleMoves = candidates.mapTo(hashSetOf()) { it.asset.sha256 }
         val review = absent.filter { id ->
             val prior = latest[id]?.asset
-            id !in deleted && id !in conflicts && workDao().owner(id) == null &&
+            id !in deleted && id !in conflicts && id !in switched && workDao().owner(id) == null &&
                 (prior == null || (prior.locator !in excluded && prior.sha256 !in possibleMoves &&
                     report.volumes.any { it.volume == prior.volume && it.epoch == prior.epoch }))
         }

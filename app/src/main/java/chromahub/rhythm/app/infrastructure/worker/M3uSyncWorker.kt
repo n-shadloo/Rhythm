@@ -47,7 +47,6 @@ class M3uSyncWorker(
 
             val db = RhythmDatabase.getInstance(applicationContext)
             val sync = PlaylistSync(db, CurrentAsset(applicationContext, db))
-            val resolver = applicationContext.contentResolver
             val documents = root.listFiles().filter {
                 it.isFile && it.name?.substringAfterLast('.')?.lowercase() in setOf("m3u", "m3u8")
             }
@@ -72,20 +71,7 @@ class M3uSyncWorker(
                     val file = existing ?: checkNotNull(root.createFile(
                         PlaylistImportExportUtils.PlaylistExportFormat.M3U8.mimeType,
                         PlaylistImportExportUtils.sanitizeFileName(playlist.name) + ".m3u8"))
-                    val doc = object : PlaylistDocument {
-                        override val uri = file.uri.toString()
-                        override val directory get() = PlaylistImportExportUtils.getM3uDirectoryPath(applicationContext, file.uri)
-                        override fun granted() = settings.playlistSyncUri.value == syncUriRaw &&
-                            settings.hasPlaylistGrant(tree) && file.canRead() && file.canWrite()
-                        override fun read(): ByteArray {
-                            check(granted())
-                            return checkNotNull(resolver.openInputStream(file.uri)).use { it.readBytes() }
-                        }
-                        override fun write(bytes: ByteArray) {
-                            check(granted())
-                            checkNotNull(resolver.openOutputStream(file.uri, "wt")).use { it.write(bytes) }
-                        }
-                    }
+                    val doc = managedDocument(applicationContext, settings, tree, file)
                     if (!sync.sync(doc, playlist.id, existing == null)) conflict = true
                 } catch (e: CancellationException) {
                     throw e
@@ -115,6 +101,26 @@ class M3uSyncWorker(
             }.onFailure { e ->
                 Log.w(TAG, "Unable to enqueue M3uSyncWorker", e)
             }
+        }
+    }
+}
+
+internal fun managedDocument(
+    context: Context, settings: AppSettings, tree: android.net.Uri, file: DocumentFile
+): PlaylistDocument {
+    val resolver = context.contentResolver
+    return object : PlaylistDocument {
+        override val uri = file.uri.toString()
+        override val directory get() = PlaylistImportExportUtils.getM3uDirectoryPath(context, file.uri)
+        override fun granted() = settings.playlistSyncUri.value == tree.toString() &&
+            settings.hasPlaylistGrant(tree) && file.canRead() && file.canWrite()
+        override fun read(): ByteArray {
+            check(granted())
+            return checkNotNull(resolver.openInputStream(file.uri)).use { it.readBytes() }
+        }
+        override fun write(bytes: ByteArray) {
+            check(granted())
+            checkNotNull(resolver.openOutputStream(file.uri, "wt")).use { it.write(bytes) }
         }
     }
 }

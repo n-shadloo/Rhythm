@@ -343,6 +343,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                     WHERE state IN ('queued','intent')""")
                 db.execSQL("""UPDATE personal_operations SET state='held', consent=NULL
                     WHERE state IN ('queued','running','consent') OR
+                        (kind='audio-v1' AND state NOT IN ('disposed','stale')) OR
                         (kind='flac-v1' AND state NOT IN ('disposed','cancelled'))""")
                 integrity(db)
             }

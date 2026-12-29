@@ -478,6 +478,32 @@ class RecordingScanAndroidTest {
     private val decodedCopy = DecodedAudio("audio/raw", 8000, 1, 96000, 128000, true, "fp",
             "pcm", "12", "8", List(12) { DecodedAudio.Region(800, 0, 1100, 100) }, 16, false, false)
 
+    @Test fun refreshAfterPreferredBindingTransferNeverResurrectsEitherCopy() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13", 1600000001)
+        val (a, b) = engine.performScan().sortedBy { it.path }
+        val dao = db.recordingDao()
+        val review = DuplicateReview(context, db, settings, java.time.ZoneId.of("UTC"), provider)
+        val group = DuplicateFinder.index(listOf(a.id, b.id).map { id ->
+            val row = checkNotNull(dao.recording(id))
+            DuplicateFinder.Copy(row.song.toSong(), row.revision, dao.binding(id), audio = decodedCopy)
+        }).single()
+        review.approve(review.preview(group), b.id, emptyMap(), true)
+        val preferred = checkNotNull(dao.lastBinding(b.id))
+        val before = checkNotNull(dao.recording(a.id))
+        val switched = before.song.copy(uri = b.uri.toString(), path = b.path)
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            dao.close(a.id, now)
+            dao.bind(listOf(preferred.copy(recordingId = a.id, version = 2, validFrom = now,
+                validUntil = null, active = true)))
+            dao.update(listOf(before.copy(song = switched, revision = before.revision + 1)))
+            db.songDao().upsertAll(listOf(switched))
+        }
+        repeat(2) {
+            assertEquals(listOf(a.id to b.uri), engine.performScan().map { it.id to it.uri })
+        }
+    }
+
     @Test fun donorCreditsFollowTheIncumbentWithoutChangingTimeOrDates() = fixture { db, settings, engine ->
         provider.rows += Row(8, "/Music/b.wav", "b", "dev:13", 1600000001)
         val (a, b) = engine.performScan().sortedBy { it.path }

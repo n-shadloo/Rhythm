@@ -3,6 +3,7 @@ package chromahub.rhythm.app.core.domain.backup
 import androidx.sqlite.db.SupportSQLiteDatabase
 import chromahub.rhythm.app.util.TagReceipt
 import chromahub.rhythm.app.core.domain.scan.MergeReceipt
+import chromahub.rhythm.app.core.domain.scan.UpgradeReceipt
 import chromahub.rhythm.app.shared.data.repository.historyHash
 import com.google.gson.Gson
 import com.google.gson.JsonObject
@@ -145,6 +146,35 @@ internal object SnapshotStores {
 
     fun verifyTagRescues(db: SupportSQLiteDatabase, digest: (String) -> String?) {
         if (db.version < 14) return
+        db.query("""SELECT o.id,o.generation,o.state,m.expected,r.expected FROM personal_operations o
+            LEFT JOIN personal_effects m ON m.operation=o.id AND m.name='manifest'
+            LEFT JOIN personal_effects r ON r.operation=o.id AND r.name='receipt'
+            WHERE o.kind='audio-v1' AND o.state NOT IN ('disposed','stale')""").use { rows ->
+            while (rows.moveToNext()) {
+                val id = UUID.fromString(rows.getString(0))
+                val state = rows.getString(2)
+                check(state !in setOf("running", "disposing"))
+                if (rows.isNull(3) && state in setOf("queued", "held")) continue
+                val data = rows.getString(3)
+                check(data.historyHash() == rows.getString(4))
+                val receipt = Gson().fromJson(data, UpgradeReceipt::class.java)
+                val choice = receipt.choice
+                check(choice.incumbent == rows.getString(1))
+                val sources = db.query("""SELECT s.subject,b.sha256 FROM personal_subjects s
+                    JOIN personal_bindings b ON s.subject=b.recordingId AND s.binding=b.version
+                    WHERE s.operation=?""", arrayOf(id.toString())).use { bindings ->
+                    buildMap { while (bindings.moveToNext()) put(bindings.getString(0), bindings.getString(1)) }
+                }
+                check(sources.keys == choice.revisions.keys && sources[choice.preferred] == receipt.winner)
+                check(receipt.originals.map { it.id }.toSet() == sources.keys - choice.preferred)
+                receipt.originals.forEachIndexed { index, original ->
+                    check(index == original.index && original.hash == sources[original.id])
+                    for ((file, hash) in original.files()) {
+                        check(digest("files/tag_rescue/$id/$index/$file") == hash)
+                    }
+                }
+            }
+        }
         db.query("""SELECT id,generation,state,consent FROM personal_operations
             WHERE kind='flac-v1' AND state NOT IN ('cancelled','disposed')""").use { rows ->
             while (rows.moveToNext()) {

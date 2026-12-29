@@ -24,6 +24,17 @@ interface WorkDao {
         ORDER BY o.rowid DESC,s.subject""")
     suspend fun merges(): List<Merge>
 
+    @Query("""SELECT generation FROM personal_operations WHERE kind='audio-v1'
+        AND state IN ('switched','active','restoring','rebound','interrupted')""")
+    suspend fun switched(): List<String>
+
+    @Query("SELECT * FROM personal_operations WHERE kind='audio-v1' AND installation=:source ORDER BY rowid DESC")
+    suspend fun upgrades(source: String): List<RecordingWork>
+
+    @Query("""SELECT * FROM personal_operations WHERE kind='audio-v1' AND generation=:id
+        AND state='active' ORDER BY rowid DESC LIMIT 1""")
+    suspend fun activeUpgrade(id: String): RecordingWork?
+
     @Query("SELECT * FROM personal_operations WHERE id=:id")
     suspend fun work(id: String): RecordingWork?
 
@@ -64,7 +75,8 @@ interface WorkDao {
         FROM personal_operations o JOIN personal_subjects s ON o.id=s.operation
         JOIN personal_effects e ON o.id=e.operation AND e.name='staged'
         JOIN personal_effects t ON o.id=t.operation AND t.name='timing'
-        WHERE s.subject IN (:ids) AND o.kind='flac-v1' AND e.state='verified'
+        WHERE s.subject IN (:ids) AND (o.kind='flac-v1' OR (o.kind='audio-v1' AND s.subject=o.generation))
+        AND e.state='verified'
         AND t.state='verified' ORDER BY o.rowid""")
     suspend fun timings(ids: List<String>): List<Timing>
 

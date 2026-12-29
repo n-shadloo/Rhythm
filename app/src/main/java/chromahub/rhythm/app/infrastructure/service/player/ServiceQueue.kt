@@ -33,6 +33,8 @@ internal class ServiceQueue(
     private val db: RhythmDatabase = RhythmDatabase.getInstance(context),
     private val settings: AppSettings = AppSettings.getInstance(context),
     private val listening: ListeningRecorder,
+    private val fading: () -> Boolean = { false },
+    private val drainPreloads: () -> Unit = {},
     private val cancelPreload: () -> Unit
 ) {
     private val assets = CurrentAsset(context, db)
@@ -46,6 +48,93 @@ internal class ServiceQueue(
     private var missing = emptySet<String>()
     private var wasLive = false
     private var applying = false
+
+    init { listening.queue = this }
+
+    companion object {
+        private val publication = Mutex()
+
+        // The writer fence surrounds the Room change, never the service acknowledgement.
+        // A session that appears or exits mid-operation cannot acknowledge another player's queue.
+        suspend fun switchAudio(
+            db: RhythmDatabase, operation: String, locators: Map<String, String>, publish: suspend () -> Unit
+        ) = withContext(Dispatchers.Main.immediate) {
+            publication.withLock {
+                val recorder = ListeningRecorder.current(db)
+                val session = recorder?.let { checkNotNull(it.queue) }
+                suspend fun commit() {
+                    AudioLeases.exclusive(locators, awaitReaders = true) {
+                        ListeningRecorder.withCutoff(db) {
+                            check(recorder === ListeningRecorder.current(db))
+                            withContext(Dispatchers.IO) { publish() }
+                        }
+                    }
+                    check(recorder === ListeningRecorder.current(db))
+                }
+                if (session == null) commit() else session.lock.withLock {
+                    session.transfer(operation, locators, ::commit)
+                }
+            }
+        }
+    }
+
+    private suspend fun transfer(operation: String, locators: Map<String, String>, publish: suspend () -> Unit) {
+        check(kotlinx.coroutines.withTimeoutOrNull(5000) {
+            while (fading()) kotlinx.coroutines.delay(25)
+            true
+        } == true)
+        val master = player
+        val before = items()
+        val index = master.currentMediaItemIndex
+        val filters = TemporaryQueue.active.value
+        val order = master.shuffleIndices()
+        val resume = master.playWhenReady
+        val affected = before.any { it.mediaId in locators }
+        cancelPreload()
+        drainPreloads()
+        if (!affected) {
+            check(listening.cutoff(operation))
+            publish()
+            check(master === player && unchanged(before) && !fading())
+            return
+        }
+        check(before.all { it.occurrence != null })
+        applying = true
+        master.pause()
+        val position = master.currentPosition
+        val token = listening.token
+        var detached = false
+        try {
+            check(listening.cutoff(operation) && master === player && unchanged(before) &&
+                index == player.currentMediaItemIndex && !fading())
+            listening.beforeRebind(operation)
+            detached = true
+            master.stop()
+            AudioLeases.stoppedMaster = master
+            publish()
+        } finally {
+            AudioLeases.stoppedMaster = null
+            applying = false
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (detached && ListeningRecorder.current(db) === listening && master === player) {
+                    try {
+                        val next = db.resolveQueue(before)
+                        check(unchanged(before) && index == master.currentMediaItemIndex &&
+                            filters == TemporaryQueue.active.value && !fading())
+                        apply(next, index, position, order)
+                        check(unchanged(before) && master.currentMediaItem?.occurrence == before[index].occurrence &&
+                            items().zip(next).all { (a, b) -> a.localConfiguration == b.localConfiguration })
+                    } finally {
+                        listening.attach(master, operation)
+                    }
+                    check(listening.token == token && listening.cutoff(operation))
+                    checkpoint = library.load()
+                    capture()
+                }
+                if (resume && ListeningRecorder.current(db) === listening && master === player && unchanged(before)) master.play()
+            }
+        }
+    }
 
     fun observe() {
         scope.launch {
@@ -62,7 +151,7 @@ internal class ServiceQueue(
         scope.launch {
             db.invalidationTracker.createFlow(*queueTables).collect { tables ->
                 if (!exclusive && tables.none { it == "personal_bindings" || it == "personal_recordings" }) return@collect
-                runCatching { rebind() }.onFailure { Log.w("ServiceQueue", "Cannot refresh queue", it) }
+                runCatching { publication.withLock { rebind() } }.onFailure { Log.w("ServiceQueue", "Cannot refresh queue", it) }
             }
         }
     }

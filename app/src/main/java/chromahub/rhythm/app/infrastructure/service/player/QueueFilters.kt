@@ -127,7 +127,7 @@ internal val queueTables = arrayOf("personal_bindings", "personal_recordings", "
 
 internal suspend fun RhythmDatabase.queueCatalog(settings: AppSettings): QueueCatalog = withContext(Dispatchers.IO) {
     withTransaction {
-        val records = recordingDao().recordings().filter { it.status !in setOf("deleted", "merged") }
+        val records = recordingDao().recordings().filter { it.status !in setOf("deleted", "merged", "superseded") }
         val songs = records.map { it.song.toSong() }.filter { it.isCatalogItem() }
         val whitelist = settings.mediaScanMode.value == MediaScanMode.WHITELIST
         val keys = (if (whitelist) settings.whitelistedSongs else settings.blacklistedSongs).value.toSet()
