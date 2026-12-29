@@ -40,7 +40,7 @@ internal enum class Purpose(val host: String, val bulk: Boolean = false) {
 }
 
 internal enum class Block {
-    DISABLED, OFFLINE, CONNECTION, CHARGING, CREDENTIAL, DESTINATION, QUOTA, TEMPORARY,
+    DISABLED, RIGHTS, OFFLINE, CONNECTION, CHARGING, CREDENTIAL, DESTINATION, QUOTA, TEMPORARY,
     TIMEOUT, CANCELLED, MALFORMED, TOO_LARGE, NOT_FOUND, REJECTED
 }
 
@@ -74,10 +74,10 @@ internal class ProviderAccess(
 
     fun revoke() = active.forEach { it.cancel() }
 
-    fun client(purpose: Purpose?) = OkHttpClient.Builder()
+    fun client(purpose: Purpose?, bulkAccess: (() -> Block?)? = null) = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .callTimeout(30, TimeUnit.SECONDS)
-        .addInterceptor(interceptor(purpose))
+        .addInterceptor(interceptor(purpose, bulkAccess))
         // Prevent OkHttp's own immediate 503 follow-up from bypassing the lane.
         .addNetworkInterceptor { chain ->
             val response = chain.proceed(chain.request())
@@ -85,7 +85,7 @@ internal class ProviderAccess(
                 response.newBuilder().header("Retry-After", "1").build() else response
         }.build()
 
-    private fun interceptor(purpose: Purpose?) = Interceptor { chain ->
+    private fun interceptor(purpose: Purpose?, bulkAccess: (() -> Block?)?) = Interceptor { chain ->
         val url = chain.request().url
         val use = purpose ?: Purpose.artwork(url.host) ?: throw ProviderFailure(Block.DESTINATION)
         if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
@@ -93,6 +93,7 @@ internal class ProviderAccess(
         val call = chain.call()
         fun checkAccess() {
             if (call.isCanceled()) throw ProviderFailure(Block.CANCELLED)
+            bulkAccess?.invoke()?.let { throw ProviderFailure(it) }
             authorize(use)?.let { throw ProviderFailure(it) }
         }
         active.add(call)

@@ -142,7 +142,7 @@ internal fun RhythmPlayerLyricsPanel(
             }
 
             !hasLyrics -> {
-                val message = if (onlineOnlyLyrics) {
+                val message = lyrics?.outcome?.message() ?: if (onlineOnlyLyrics) {
                     stringResource(R.string.lyrics_currently_no_lyrics)
                 } else {
                     stringResource(R.string.lyrics_no_lyrics)
@@ -171,7 +171,7 @@ internal fun RhythmPlayerLyricsPanel(
                     RhythmGroupedButton(
                         size = RhythmButtonSize.Small
                     ) {
-                        RhythmButtonWeighted(
+                        if (lyrics?.outcome.canRetry) RhythmButtonWeighted(
                             onClick = {
                                 HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)
                                 onRetryLyrics()
@@ -190,7 +190,7 @@ internal fun RhythmPlayerLyricsPanel(
                                 onShowLyricsEditor()
                             },
                             weight = 1f,
-                            isFirst = false,
+                            isFirst = !lyrics?.outcome.canRetry,
                             isLast = onNavigateToLyricsSettings == null,
                             icon = RhythmIcons.Player.Lyrics,
                             text = stringResource(R.string.lyrics_editor_short),

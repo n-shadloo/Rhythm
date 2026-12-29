@@ -47,6 +47,20 @@ private fun MetadataRevision.read(): Entry {
     return gson.fromJson(payload, Entry::class.java)
 }
 
+// A deferred candidate or an older binding cannot supply aliases for a different edition.
+internal suspend fun RhythmDatabase.confirmedEdition(record: Recording, binding: Long?): Edition? {
+    val prior = recordingDao().metadata(record.song.id) ?: return null
+    if (prior.revision != record.metadataRevision) return null
+    val entry = prior.read()
+    val edition = entry.review?.edition ?: return null
+    return edition.takeIf {
+        entry.binding == binding && Decision.ACCEPT in entry.decisions.values &&
+            RecordingComparison.same(record.song.album, it.album) &&
+            (it.aliases + it.title).any { name -> RecordingComparison.same(record.song.title, name) } &&
+            it.artists.matches(record.song.artist)
+    }
+}
+
 internal data class ReviewTarget(
     val record: Recording, val binding: Long?, val state: ReviewState, val manualArt: Boolean
 ) {

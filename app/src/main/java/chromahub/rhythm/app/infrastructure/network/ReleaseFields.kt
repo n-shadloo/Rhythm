@@ -34,7 +34,7 @@ private fun Edition.values() = mapOf(
     Field.TRACK to position.toString()
 )
 
-private fun List<Credit>.matches(local: String?): Boolean {
+internal fun List<Credit>.matches(local: String?): Boolean {
     val parts = local.orEmpty().split(';').flatMap(RecordingComparison::credits)
     return isNotEmpty() && size == parts.size && indices.all { i ->
         val credit = get(i)

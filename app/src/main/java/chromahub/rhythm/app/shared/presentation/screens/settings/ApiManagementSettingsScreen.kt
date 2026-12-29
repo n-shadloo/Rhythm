@@ -267,6 +267,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                 val options by appSettings.providers.choices.collectAsState()
                 val apiServiceItems = buildList {
                     for ((option, title) in listOf(
+                        ProviderSettings.BULK to R.string.lookup_bulk,
                         ProviderSettings.MOBILE to R.string.provider_mobile,
                         ProviderSettings.CHARGING to R.string.provider_charging,
                         ProviderSettings.ITUNES to R.string.provider_itunes,
@@ -310,7 +311,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                                 item = SettingItem(
                                     icon = null,
                                     title = stringResource(R.string.onboarding_integration_lrclib),
-                                    description = context.getString(R.string.api_lrclib_desc),
+                                    description = context.getString(R.string.lookup_rights),
                                     enabled = integrationsEnabled,
                                     toggleState = lrclibApiEnabled,
                                     onToggleChange = { enabled -> appSettings.setLrcLibApiEnabled(enabled) }
@@ -327,7 +328,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                                 item = SettingItem(
                                     icon = null,
                                     title = stringResource(R.string.onboarding_integration_betterlyrics),
-                                    description = context.getString(R.string.api_betterlyrics_desc),
+                                    description = context.getString(R.string.lookup_rights),
                                     enabled = integrationsEnabled,
                                     toggleState = betterLyricsApiEnabled,
                                     onToggleChange = { enabled -> appSettings.setBetterLyricsApiEnabled(enabled) }
@@ -344,7 +345,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                                 item = SettingItem(
                                     icon = null,
                                     title = stringResource(R.string.apimanagementsettingsscreen_lyrically),
-                                    description = context.getString(R.string.api_lyrically_desc),
+                                    description = context.getString(R.string.lookup_rights),
                                     enabled = integrationsEnabled,
                                     toggleState = lyricallyApiEnabled,
                                     onToggleChange = { enabled -> appSettings.setLyricallyApiEnabled(enabled) }

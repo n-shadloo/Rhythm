@@ -53,6 +53,7 @@ internal fun acoustIdError(response: Response): Block {
 }
 
 // Keep each AcoustID as its own source, including ties, repeated MBIDs and unmapped hits.
+@androidx.annotation.Keep
 internal data class AcoustIdHit(val trackId: String, val score: Double, val recordingIds: List<String>)
 internal class AcoustIdEvidence(val fingerprint: AudioFingerprint, val fetchedAtMs: Long, val hits: List<AcoustIdHit>)
 

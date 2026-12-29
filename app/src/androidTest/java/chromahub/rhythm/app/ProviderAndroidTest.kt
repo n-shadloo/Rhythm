@@ -63,6 +63,26 @@ class ProviderAndroidTest {
         }
     }
 
+    @Test fun lyricRightsRemainSeparateFromNetworkConsent() {
+        val settings = AppSettings.getInstance(compose.activity)
+        val previous = settings.integrationsEnabled.value
+        val enabled = settings.lrclibApiEnabled.value
+        val first = chromahub.rhythm.app.shared.data.model.LyricsApiPriority.LRCLIB_FIRST
+        try {
+            NetworkClient.initialize(settings)
+            settings.setIntegrationsEnabled(true)
+            settings.setLrcLibApiEnabled(false)
+            assertEquals(chromahub.rhythm.app.network.Block.DISABLED, NetworkClient.lyricAccess(first))
+            settings.setLrcLibApiEnabled(true)
+            val block = if (BuildConfig.ENABLE_LRCLIB) chromahub.rhythm.app.network.Block.RIGHTS
+                else chromahub.rhythm.app.network.Block.DISABLED
+            assertEquals(block, NetworkClient.lyricAccess(first))
+        } finally {
+            settings.setLrcLibApiEnabled(enabled)
+            settings.setIntegrationsEnabled(previous)
+        }
+    }
+
     @Test fun deniedImageCannotFallBackToAnUnguardedConnection() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val original = Coil.imageLoader(context)

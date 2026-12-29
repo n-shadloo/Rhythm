@@ -6,7 +6,7 @@
 package chromahub.rhythm.app.network
 
 import chromahub.rhythm.app.BuildConfig
-import chromahub.rhythm.app.RhythmApplication
+import chromahub.rhythm.app.shared.data.model.LyricsApiPriority
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.CanvasNetworkMode
 import com.google.gson.GsonBuilder
@@ -26,6 +26,15 @@ object NetworkClient {
     internal val covers by lazy { CoverArchive(client(Purpose.COVER)) }
     internal val acoustId by lazy { AcoustIdLookup(client(Purpose.ACOUSTID)) }
 
+    private fun bulk(use: Purpose) = access.client(use) {
+        val settings = appSettings
+        if (settings == null || ProviderSettings.BULK !in settings.providers.choices.value) Block.DISABLED
+        else settings.providers.connection(bulk = true, wifiOnly = true)
+    }
+    internal val bulkReleases by lazy { ReleaseLookup(bulk(Purpose.MUSICBRAINZ)) }
+    internal val bulkCovers by lazy { CoverArchive(bulk(Purpose.COVER)) }
+    internal val bulkAcoustId by lazy { AcoustIdLookup(bulk(Purpose.ACOUSTID)) }
+
     fun initialize(appSettings: AppSettings) {
         this.appSettings = appSettings
         permissionsChanged()
@@ -36,10 +45,19 @@ object NetworkClient {
         access.revoke()
     }
 
+    internal fun lyricAccess(provider: LyricsApiPriority): Block? {
+        val enabled = when (provider) {
+            LyricsApiPriority.LRCLIB_FIRST -> isLrcLibApiEnabled()
+            LyricsApiPriority.BETTERLYRICS_FIRST -> isBetterLyricsApiEnabled()
+            LyricsApiPriority.LYRICALLY_FIRST -> isLyricallyApiEnabled()
+        }
+        return if (!enabled) Block.DISABLED else Block.RIGHTS
+    }
+
     private fun authorize(use: Purpose): Block? {
-        // Only the explicitly opted-in setup job can construct a setup search.
-        if (use == Purpose.SETUP) return if (RhythmApplication.installed) Block.DISABLED
-            else ProviderSettings(RhythmApplication.instance).connection(bulk = true, wifiOnly = true)
+        // API access alone grants no rights to retrieve or display lyric bodies.
+        if (use in setOf(Purpose.LYRICS, Purpose.SETUP, Purpose.TTML, Purpose.WORDS, Purpose.TRACK_ID))
+            return Block.RIGHTS
         val settings = appSettings ?: return Block.DISABLED
         if (!settings.integrationsEnabled.value) return Block.DISABLED
         val options = settings.providers.choices.value

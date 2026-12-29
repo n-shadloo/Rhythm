@@ -131,4 +131,18 @@
     <string name="acoustid_hit">AcoustID %1$s · score %2$s</string>
     <string name="acoustid_recording">MusicBrainz %1$s</string>
     <string name="acoustid_unmapped">No MusicBrainz mapping</string>
+    <string name="lookup_timed">Timed lyrics</string>
+    <string name="lookup_plain">Plain lyrics</string>
+    <string name="lookup_instrumental">Confirmed instrumental</string>
+    <string name="lookup_miss">No matching lyrics found</string>
+    <string name="lookup_review">Check the recording, edition and language in Song Info.</string>
+    <string name="lookup_disabled">Online lyrics are off. Check lyric sources in Settings.</string>
+    <string name="lookup_rights">Online lyrics are unavailable because usage rights could not be verified. Local lyrics are still available.</string>
+    <string name="lookup_access">Check access to this recording and its lyrics.</string>
+    <string name="lookup_offline">Offline. Retry when connected.</string>
+    <string name="lookup_waiting">Waiting for the selected network or charging conditions.</string>
+    <string name="lookup_throttled">The provider is rate limiting requests. Retry later.</string>
+    <string name="lookup_error">The lyric lookup failed. Try again.</string>
+    <string name="lookup_bulk">Allow background lookups for enabled providers on unmetered Wi-Fi after scans. Review suggestions in Song Info.</string>
+    <string name="lookup_keep">Keep local lyrics</string>
 </resources>

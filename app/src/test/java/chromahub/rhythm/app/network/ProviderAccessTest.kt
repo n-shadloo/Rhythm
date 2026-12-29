@@ -223,7 +223,7 @@ class ProviderAccessTest {
         suspend fun search(k: LyricSearch.Key, force: Boolean = false) = cache.lookup(k, force) { artist, title ->
             calls++
             if (k == key) emptyList() else listOf(LrcLibLyrics(1, trackName = title, artistName = artist,
-                duration = 10.0, albumName = null, plainLyrics = "ok", syncedLyrics = null))
+                duration = 10.0, albumName = null, plainLyrics = if (k.language == "fa") "آزمون" else "ok", syncedLyrics = null))
         }
         val other = key.copy(language = "en")
         repeat(2) {

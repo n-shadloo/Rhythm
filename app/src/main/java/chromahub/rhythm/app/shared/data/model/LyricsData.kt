@@ -9,6 +9,10 @@ import android.os.Parcelable
 import androidx.compose.runtime.Immutable
 import kotlinx.parcelize.Parcelize
 
+enum class LyricOutcome {
+    TIMED, PLAIN, KEPT, INSTRUMENTAL, MISS, REVIEW, DISABLED, RIGHTS, ACCESS, OFFLINE, WAITING, THROTTLED, ERROR
+}
+
 @Immutable
 @Parcelize
 data class LyricsData(
@@ -18,7 +22,9 @@ data class LyricsData(
     val source: String? = null, // Source of lyrics: "LRCLib", "Embedded", "Local File", etc.
     val isCorrected: Boolean? = null,
     // The editor already applied this shift to the saved timestamps.
-    val editOffsetMs: Int = 0
+    val editOffsetMs: Int = 0,
+    val outcome: LyricOutcome = if (syncedLyrics.isNullOrBlank() && wordByWordLyrics.isNullOrBlank())
+        LyricOutcome.PLAIN else LyricOutcome.TIMED
 ) : Parcelable {
     
     /**
@@ -64,7 +70,12 @@ data class LyricsData(
     /**
      * Check if the lyrics contain error messages
      */
+    companion object {
+        fun unavailable(reason: LyricOutcome) = LyricsData(null, null, outcome = reason)
+    }
+
     fun isErrorMessage(): Boolean {
+        if (!hasLyrics()) return true
         val errorMessages = listOf(
             "No lyrics found for this song",
             "Error fetching lyrics",

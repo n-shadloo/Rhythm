@@ -125,9 +125,9 @@ import java.time.Duration
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import java.util.Calendar
-import java.util.Collections
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import chromahub.rhythm.app.shared.data.model.LyricOutcome
 import chromahub.rhythm.app.shared.data.model.LyricsData
 import chromahub.rhythm.app.util.PendingWriteRequest
 import chromahub.rhythm.app.util.PendingBatchWriteRequest
@@ -142,6 +142,12 @@ import chromahub.rhythm.app.utils.StatusBroadcaster
 import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
 import chromahub.rhythm.app.shared.data.repository.DynamicStats
 import chromahub.rhythm.app.infrastructure.service.player.ListeningRecorder
+
+internal fun Song.lyricKey(settings: AppSettings) = listOf(
+    id, uri, dateModified, artist, title, album, albumId, discNumber, trackNumber, duration,
+    settings.lyricsSourcePreference.value, settings.getSongLyricsPreference(id),
+    settings.getSongCustomLrcFile(id), chromahub.rhythm.app.network.NetworkClient.revision
+)
 
 class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -401,6 +407,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // Lyrics fetch job tracking to prevent race conditions
     private var lyricsFetchJob: Job? = null
     private val lyricEdits = Mutex()
+    private var lyricInput: List<Any?>? = null
     private var currentFetchingSongId: String? = null
     private var currentLoadedLyricsSongId: String? = null
 
@@ -420,18 +427,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private var scanJob: Job? = null
 
     private var mediaStoreObserverRegisteredTimeMs = 0L
-
-    private fun isContentUriReadable(context: Context, uri: Uri?): Boolean {
-        if (uri == null) return false
-        if (uri.scheme != "content") return true
-        return try {
-            context.contentResolver.openInputStream(uri)?.use { 
-                true
-            } ?: false
-        } catch (e: Exception) {
-            false
-        }
-    }
 
     private var recentItemStarted = false
 
@@ -1039,11 +1034,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _isFetchingArtwork = MutableStateFlow(false)
     val isFetchingArtwork: StateFlow<Boolean> = _isFetchingArtwork.asStateFlow()
     
-    // Negative caches (circuit breakers) for background artwork fetching in the current session
-    internal val failedArtistArtworkLookups = Collections.synchronizedSet(mutableSetOf<String>())
-    internal val failedAlbumArtworkLookups = Collections.synchronizedSet(mutableSetOf<String>())
-    internal val failedTrackArtworkLookups = Collections.synchronizedSet(mutableSetOf<String>())
-    
     // Audio metadata extraction state
     private val _isExtractingMetadata = MutableStateFlow(false)
     val isExtractingMetadata: StateFlow<Boolean> = _isExtractingMetadata.asStateFlow()
@@ -1053,9 +1043,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         isMediaScanning,
         _isGenreDetectionRunning,
         _isFetchingArtwork,
-        _isExtractingMetadata
-    ) { mediaScanning, genreDetection, artworkFetching, metadataExtraction ->
-        mediaScanning || genreDetection || artworkFetching || metadataExtraction
+        _isExtractingMetadata,
+        libraryDb.lookups().remaining()
+    ) { mediaScanning, genreDetection, artworkFetching, metadataExtraction, pending ->
+        mediaScanning || genreDetection || artworkFetching || metadataExtraction || pending > 0
     }.stateIn(
         scope = viewModelScope,
         started = kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000),
@@ -1204,6 +1195,17 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     init {
         Log.d(TAG, "Initializing MusicViewModel")
         startLibrarySetupCompletionMonitor()
+        viewModelScope.launch {
+            currentSong.collect { song ->
+                if (song == null) {
+                    lyricsFetchJob?.cancel()
+                    _currentLyrics.value = null
+                    _lyricsTimeOffset.value = 0
+                    _isLoadingLyrics.value = false
+                    lyricInput = null
+                } else if (song.lyricKey(appSettings) != lyricInput) fetchLyricsForCurrentSong()
+            }
+        }
         
         // Single coroutine for main initialization to ensure proper ordering
         viewModelScope.launch {
@@ -1267,9 +1269,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     // Invalidate caches and reload
                     withContext(Dispatchers.IO) {
                         repository.clearInMemoryCaches()
-                        failedArtistArtworkLookups.clear()
-                        failedAlbumArtworkLookups.clear()
-                        failedTrackArtworkLookups.clear()
                         val freshSongs = repository.loadSongs()
                         val freshAlbums = repository.loadAlbums()
                         val freshArtists = repository.loadArtists()
@@ -1868,39 +1867,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         registerDebouncedMediaStoreObserver()
 
-        // Start artwork fetching in background after a delay
-        viewModelScope.launch {
-            delay(1500) // Wait 1.5 seconds for UI to fully settle
-            try {
-                val context = getApplication<Application>()
-                val hasMissingArtists = _artists.value.any { it.artworkUri == null }
-                val hasMissingAlbums = _albums.value.any { it.artworkUri == null }
-                val hasMissingSongs = _songs.value.any { it.artworkUri == null }
-                
-                val artistSource1 = appSettings.artistArtworkSource.value
-                val isArtistRemoteAllowed1 = (artistSource1 == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.PREFER_LOCAL_THEN_API ||
-                    artistSource1 == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY) &&
-                    (artistSource1 != chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY || appSettings.deezerApiEnabled.value)
-                val shouldFetchArtists = hasMissingArtists && isArtistRemoteAllowed1
-                val shouldFetchAlbumsAndSongs = (hasMissingAlbums || hasMissingSongs) && appSettings.isAutoFetchArtworkActive.value && (appSettings.ytMusicApiEnabled.value || appSettings.deezerApiEnabled.value)
-
-                val isMeteredOrRestricted = chromahub.rhythm.app.core.utils.NetworkUtils.isBackgroundDataRestricted(context)
-                if (!isMeteredOrRestricted && (shouldFetchArtists || shouldFetchAlbumsAndSongs)) {
-                    _isFetchingArtwork.value = true
-                    fetchArtworkFromInternet(
-                        fetchArtists = shouldFetchArtists,
-                        fetchAlbumsAndSongs = shouldFetchAlbumsAndSongs
-                    )
-                } else {
-                    Log.d(TAG, "Startup internet artwork fetch skipped (restricted=$isMeteredOrRestricted, fetchArtists=$shouldFetchArtists, fetchAlbums=$shouldFetchAlbumsAndSongs)")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error fetching artwork from internet", e)
-            } finally {
-                _isFetchingArtwork.value = false
-            }
-        }
-
         // Start background genre detection after a longer delay
         viewModelScope.launch {
             delay(3000) // Wait 3 seconds after app load before starting genre detection
@@ -2053,38 +2019,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
         registerDebouncedMediaStoreObserver()
         
-        // Start artwork fetching in background without blocking initialization
-        viewModelScope.launch {
-            try {
-                val context = getApplication<Application>()
-                val hasMissingArtists = _artists.value.any { it.artworkUri == null }
-                val hasMissingAlbums = _albums.value.any { it.artworkUri == null }
-                val hasMissingSongs = _songs.value.any { it.artworkUri == null }
-                
-                val artistSource2 = appSettings.artistArtworkSource.value
-                val isArtistRemoteAllowed2 = (artistSource2 == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.PREFER_LOCAL_THEN_API ||
-                    artistSource2 == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY) &&
-                    (artistSource2 != chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY || appSettings.deezerApiEnabled.value)
-                val shouldFetchArtists = hasMissingArtists && isArtistRemoteAllowed2
-                val shouldFetchAlbumsAndSongs = (hasMissingAlbums || hasMissingSongs) && appSettings.isAutoFetchArtworkActive.value && (appSettings.ytMusicApiEnabled.value || appSettings.deezerApiEnabled.value)
-
-                val isMeteredOrRestricted = chromahub.rhythm.app.core.utils.NetworkUtils.isBackgroundDataRestricted(context)
-                if (!isMeteredOrRestricted && (shouldFetchArtists || shouldFetchAlbumsAndSongs)) {
-                    _isFetchingArtwork.value = true
-                    fetchArtworkFromInternet(
-                        fetchArtists = shouldFetchArtists,
-                        fetchAlbumsAndSongs = shouldFetchAlbumsAndSongs
-                    )
-                } else {
-                    Log.d(TAG, "Library refresh artwork fetch skipped (restricted=$isMeteredOrRestricted, fetchArtists=$shouldFetchArtists, fetchAlbums=$shouldFetchAlbumsAndSongs)")
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error fetching artwork from internet", e)
-            } finally {
-                _isFetchingArtwork.value = false
-            }
-        }
-
         // Start background genre detection after a short delay to allow UI to settle
         viewModelScope.launch {
             try {
@@ -2165,6 +2099,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // Run all heavy IO work off the main thread
             val (freshSongs, freshAlbums, freshArtists) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 repository.refreshMusicData(
+                    automatic = true,
                     allowedFormats = allowedFormats.value,
                     minimumBitrate = minimumBitrate.value,
                     minimumDuration = minimumDuration.value
@@ -2296,8 +2231,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val notificationSequence = mediaScanNotificationSequence
         armLibrarySetupCompletionNotification()
 
-        // Cancel any existing scan
-        scanJob?.cancel()
+        if (scanJob?.isActive == true) return
         
         scanJob = viewModelScope.launch {
             Log.d(TAG, "Starting library refresh...")
@@ -2343,43 +2277,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 // adding new songs to music folders or asynchronous filter updates never prunes playlist tracks.
                 loadSavedPlaylistsInternal()
 
-                // Re-fetch artwork from internet for newly added/updated items (but don't block completion)
-                launch { 
-                    try {
-                        val context = getApplication<Application>()
-                        val hasMissingArtists = _artists.value.any { it.artworkUri == null }
-                        val hasMissingAlbums = withContext(Dispatchers.IO) {
-                            _albums.value.any { album ->
-                                val uri = album.artworkUri
-                                uri == null || (uri.toString().startsWith("content://media/external/audio/albumart") && !isContentUriReadable(context, uri))
-                            }
-                        }
-                        val hasMissingSongs = _songs.value.any { it.artworkUri == null }
-                        
-                        val artistSource3 = appSettings.artistArtworkSource.value
-                        val isArtistRemoteAllowed3 = (artistSource3 == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.PREFER_LOCAL_THEN_API ||
-                            artistSource3 == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY) &&
-                            (artistSource3 != chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY || appSettings.deezerApiEnabled.value)
-                        val shouldFetchArtists = hasMissingArtists && isArtistRemoteAllowed3
-                        val shouldFetchAlbumsAndSongs = (hasMissingAlbums || hasMissingSongs) && appSettings.isAutoFetchArtworkActive.value && (appSettings.ytMusicApiEnabled.value || appSettings.deezerApiEnabled.value)
+                fetchLyricsForCurrentSong(forceRefresh = true)
 
-                        val isMeteredOrRestricted = chromahub.rhythm.app.core.utils.NetworkUtils.isBackgroundDataRestricted(context)
-                        if (!isMeteredOrRestricted && (shouldFetchArtists || shouldFetchAlbumsAndSongs)) {
-                            _isFetchingArtwork.value = true
-                            fetchArtworkFromInternet(
-                                fetchArtists = shouldFetchArtists,
-                                fetchAlbumsAndSongs = shouldFetchAlbumsAndSongs
-                            )
-                        } else {
-                            Log.d(TAG, "Library rescan artwork fetch skipped (restricted=$isMeteredOrRestricted, fetchArtists=$shouldFetchArtists, fetchAlbums=$shouldFetchAlbumsAndSongs)")
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Artwork fetching failed but continuing with library refresh", e)
-                    } finally {
-                        _isFetchingArtwork.value = false
-                    }
-                }
-                
                 // Note: Genre detection is handled by the initial load, no need to restart here
                 
                 // Restart background audio metadata extraction
@@ -3014,128 +2913,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 android.widget.Toast.makeText(getApplication(), R.string.playlist_changed_retry,
                     android.widget.Toast.LENGTH_SHORT).show()
             }
-        }
-    }
-
-    /**
-     * Fetches artist images and album artwork from the internet for items that don't have them
-     */
-    private suspend fun fetchArtworkFromInternet(
-        fetchArtists: Boolean = true,
-        fetchAlbumsAndSongs: Boolean = true
-    ) = withContext(Dispatchers.IO) {
-        if (!appSettings.integrationsEnabled.value) return@withContext
-        val context = getApplication<Application>()
-        if (chromahub.rhythm.app.core.utils.NetworkUtils.isBackgroundDataRestricted(context)) {
-            Log.d(TAG, "Network is metered or background data restricted, aborting internet artwork fetch")
-            return@withContext
-        }
-        val artistSource = appSettings.artistArtworkSource.value
-        val isAutoFetchActive = appSettings.isAutoFetchArtworkActive.value
-        val canFetchArtistsRemotely = fetchArtists &&
-            (artistSource == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.PREFER_LOCAL_THEN_API ||
-             artistSource == chromahub.rhythm.app.shared.data.model.ArtistArtworkSource.API_ONLY)
-        val canFetchAlbumsAndSongsRemotely = fetchAlbumsAndSongs && isAutoFetchActive &&
-            (appSettings.ytMusicApiEnabled.value || appSettings.deezerApiEnabled.value)
-
-        if (!canFetchArtistsRemotely && !canFetchAlbumsAndSongsRemotely) {
-            Log.d(TAG, "Internet artwork fetch not allowed by current settings, skipping")
-            return@withContext
-        }
-        try {
-            if (canFetchArtistsRemotely) {
-                Log.d(TAG, "Fetching artist images")
-                val missingArtists = _artists.value.filter { 
-                    it.artworkUri == null && !failedArtistArtworkLookups.contains(it.name.lowercase().trim()) 
-                }
-                Log.d(TAG, "Found ${missingArtists.size} artists without images out of ${_artists.value.size} total artists")
-                val chunkSize = 10
-                for (batch in missingArtists.chunked(chunkSize)) {
-                    val updatedArtists = repository.fetchArtistImages(batch)
-                    val artistMap: Map<String, Artist> = updatedArtists.associateBy { a: Artist -> a.id }
-                    for (artist in batch) {
-                        val result = artistMap[artist.id]
-                        if (result?.artworkUri == null) {
-                            failedArtistArtworkLookups.add(artist.name.lowercase().trim())
-                        }
-                    }
-                    if (updatedArtists.isNotEmpty()) {
-                        _artists.update { current -> current.map { artist: Artist -> artistMap[artist.id] ?: artist } }
-                        Log.d(TAG, "Updated ${updatedArtists.size} artists with images from internet (batch)")
-                    }
-                    // Throttle between batches to avoid hitting API rate limits
-                    delay(1000)
-                }
-            }
-            
-            if (canFetchAlbumsAndSongsRemotely) {
-                Log.d(TAG, "Fetching album artwork from internet")
-                
-                // Only fetch for a subset of albums to avoid overwhelming the API
-                // Check for albums with genuinely missing or unreadable cover art URIs
-                val albumsToUpdate = _albums.value.filter { 
-                    it.artworkUri == null && !failedAlbumArtworkLookups.contains("${it.artist}:${it.title}".lowercase().trim()) 
-                }.take(10)
-                
-                Log.d(TAG, "Found ${albumsToUpdate.size} albums that genuinely need artwork out of ${_albums.value.size} total albums")
-                if (albumsToUpdate.isNotEmpty()) {
-                    Log.d(TAG, "Albums to update: ${albumsToUpdate.map { "${it.artist} - ${it.title}" }}")
-                    val updatedAlbums = repository.fetchAlbumArtwork(albumsToUpdate)
-                    // Update only the albums we fetched, keeping the rest unchanged
-                    val albumMap: Map<String, Album> = updatedAlbums.associateBy { a: Album -> a.id }
-                    for (album in albumsToUpdate) {
-                        val result = albumMap[album.id]
-                        if (result?.artworkUri == null) {
-                            failedAlbumArtworkLookups.add("${album.artist}:${album.title}".lowercase().trim())
-                        }
-                    }
-                    _albums.update { current -> current.map { album: Album -> albumMap[album.id] ?: album } }
-                    Log.d(TAG, "Updated ${updatedAlbums.size} albums with artwork from internet")
-                } else {
-                    Log.d(TAG, "No albums found that need artwork")
-                }
-
-                val songsToUpdate = _songs.value.filter { song ->
-                    val trackKey = "${song.artist}:${song.title}".lowercase().trim()
-                    if (failedTrackArtworkLookups.contains(trackKey)) return@filter false
-                    val uri = song.artworkUri
-                    if (uri == null || uri == Uri.EMPTY) true
-                    else {
-                        val str = uri.toString().trim()
-                        if (str.isEmpty() || str == "null" || str == "content://media/external/audio/albumart/0") true
-                        else if (str.startsWith("http://") || str.startsWith("https://")) false
-                        else {
-                            try {
-                                context.contentResolver.openInputStream(uri)?.use { stream ->
-                                    stream.available() <= 0 && stream.read() == -1
-                                } ?: true
-                            } catch (_: Exception) { true }
-                        }
-                    }
-                }.take(40)
-                if (songsToUpdate.isNotEmpty()) {
-                    val updatedSongs = repository.fetchTrackArtwork(songsToUpdate)
-                    val songMap: Map<String, Song> = updatedSongs.associateBy { song: Song -> song.id }
-                    for (song in songsToUpdate) {
-                        val result = songMap[song.id]
-                        if (result?.artworkUri == null) {
-                            failedTrackArtworkLookups.add("${song.artist}:${song.title}".lowercase().trim())
-                        }
-                    }
-                    val requested = songsToUpdate.associateBy { it.id }
-                    val mergedSongs: List<Song> = _songs.value.map { song: Song ->
-                        songMap[song.id]?.takeIf { requested[song.id] == song } ?: song
-                    }
-                    _songs.value = mergedSongs
-                    Log.d(TAG, "Updated ${updatedSongs.count { s: Song -> s.artworkUri != null }} songs with fallback artwork")
-                    // Persist the updated songs list so artwork edits survive restarts.
-                    repository.updateAndPersistSongs(mergedSongs)
-                } else {
-                    Log.d(TAG, "No songs found that need fallback artwork")
-                }
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error fetching artwork from internet", e)
         }
     }
 
@@ -6394,111 +6171,45 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
-    /**
-     * Fetches lyrics for the current song if settings allow, with automatic retry logic
-     * Now properly handles race conditions and song changes
-     */
-    private fun fetchLyricsForCurrentSong(retryCount: Int = 0, forceRefresh: Boolean = false) {
+    private fun fetchLyricsForCurrentSong(forceRefresh: Boolean = false) {
         val song = currentSong.value ?: return
-        
-        if (!forceRefresh && retryCount == 0 && currentFetchingSongId == song.id) {
-            if (lyricsFetchJob?.isActive == true || (_currentLyrics.value?.isErrorMessage() == false && currentLoadedLyricsSongId == song.id)) {
-                return
-            }
-        }
+        val key = song.lyricKey(appSettings)
+        if (!forceRefresh && lyricInput == key && currentFetchingSongId == song.id &&
+            (lyricsFetchJob?.isActive == true || currentLoadedLyricsSongId == song.id &&
+                _currentLyrics.value?.isErrorMessage() == false)) return
+        lyricInput = key
         currentFetchingSongId = song.id
-        
-        // Cancel any previous lyrics fetch to prevent race conditions
         lyricsFetchJob?.cancel()
-        
-        // Clear current lyrics first only on initial attempt
-        // This prevents showing stale lyrics from previous song
-        if (retryCount == 0) {
-            _currentLyrics.value = null
-            _lyricsTimeOffset.value = 0
-            currentLoadedLyricsSongId = null
-            _isLoadingLyrics.value = true
-        }
-        
-        // Check if lyrics are enabled
-        if (!showLyrics.value) {
-            _isLoadingLyrics.value = false
-            return
-        }
-        
-        // Get the user's lyrics source preference
-        val lyricsPreference = appSettings.lyricsSourcePreference.value
-        
-        // Create a new job for this lyrics fetch
+        currentLoadedLyricsSongId = null
+        _currentLyrics.value = null
+        _lyricsTimeOffset.value = 0
+        _isLoadingLyrics.value = showLyrics.value
+        if (!showLyrics.value) return
+
         lyricsFetchJob = viewModelScope.launch {
-            try {
-                // Store the song ID to validate it hasn't changed
-                val fetchingSongId = song.id
-                
-                val lyricsData = repository.fetchLyrics(
-                    artist = song.artist, 
-                    title = song.title, 
-                    songId = song.id,
-                    songUri = song.uri,
-                    sourcePreference = lyricsPreference,
-                    forceRefresh = forceRefresh
-                )
-                
-                // Verify the song hasn't changed before updating lyrics
-                if (currentSong.value?.id == fetchingSongId && isActive) {
-                    currentLoadedLyricsSongId = fetchingSongId
-                    _lyricsTimeOffset.value = lyricsData?.editOffsetMs ?: 0
-                    _currentLyrics.value = lyricsData
-                }
-            } catch (e: Exception) {
-                // If the job was cancelled, don't log as error
-                if (e is kotlinx.coroutines.CancellationException) {
-                    throw e // Re-throw to properly handle cancellation
-                }
-                
-                Log.e(TAG, "Error fetching lyrics (attempt ${retryCount + 1})", e)
-                
-                // Only retry if the song is still the same
-                if (currentSong.value?.id != song.id) {
-                    Log.d(TAG, "Song changed, not retrying lyrics fetch")
-                    return@launch
-                }
-                
-                // Retry logic - try up to 2 more times with exponential backoff
-                if (retryCount < 2) {
-                    val delayMs = (1000 * (retryCount + 1)).toLong() // 1s, 2s delays
-                    Log.d(TAG, "Retrying lyrics fetch in ${delayMs}ms...")
-                    delay(delayMs)
-                    
-                    // Check if the song is still the same before retrying
-                    if (currentSong.value?.id == song.id && isActive) {
-                        fetchLyricsForCurrentSong(retryCount + 1, forceRefresh = forceRefresh)
-                        return@launch
-                    } else {
-                        Log.d(TAG, "Song changed during retry, cancelling lyrics fetch")
-                    }
-                } else {
-                    // All retries failed - only show error if song hasn't changed
-                    if (currentSong.value?.id == song.id && isActive) {
-                        Log.w(TAG, "Failed to fetch lyrics after ${retryCount + 1} attempts")
-                        currentLoadedLyricsSongId = song.id
-                        _currentLyrics.value = LyricsData("Unable to load lyrics. Tap to retry.", null)
-                    }
-                }
-            } finally {
-                if (currentSong.value?.id == song.id && isActive) {
-                    _isLoadingLyrics.value = false
-                }
+            val data = try {
+                repository.fetchLyrics(song.artist, song.title, song.id, song.uri,
+                    appSettings.lyricsSourcePreference.value, forceRefresh, song.duration, song.album)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                LyricsData.unavailable(LyricOutcome.ERROR)
             }
+            if (!isActive) return@launch
+            _isLoadingLyrics.value = false
+            if (currentSong.value?.lyricKey(appSettings) != key) return@launch
+            currentLoadedLyricsSongId = song.id
+            _lyricsTimeOffset.value = data?.editOffsetMs ?: 0
+            _currentLyrics.value = data ?: LyricsData.unavailable(LyricOutcome.REVIEW)
         }
     }
-    
+
     /**
      * Manually retry fetching lyrics for the current song
      */
     fun retryFetchLyrics() {
         Log.d(TAG, "Manual retry of lyrics fetch requested")
-        fetchLyricsForCurrentSong(retryCount = 0, forceRefresh = true)
+        fetchLyricsForCurrentSong(forceRefresh = true)
     }
     
     /**
@@ -7271,6 +6982,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             songId = song.id,
             songUri = song.uri,
             sourcePreference = appSettings.lyricsSourcePreference.value,
+            durationMs = song.duration, album = song.album,
             forceRefresh = false
         )
     }

@@ -55,6 +55,7 @@ internal class ProviderSettings(private val context: Context) {
     }
 
     companion object {
+        const val BULK = "background_lookups"
         const val MOBILE = "metered"
         const val CHARGING = "charging"
         const val ITUNES = "itunes_lyrics"
