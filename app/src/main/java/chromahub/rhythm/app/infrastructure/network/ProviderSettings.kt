@@ -59,6 +59,8 @@ internal class ProviderSettings(private val context: Context) {
         const val CHARGING = "charging"
         const val ITUNES = "itunes_lyrics"
         const val NOTES = "apple_notes"
+        const val MUSICBRAINZ = "musicbrainz_review"
+        const val COVER = "archive_front"
         const val ACOUSTID = "acoustid_lookup"
         const val ACOUSTID_APP = "acoustid_app_key"
         const val ACOUSTID_USER = "acoustid_user_key"

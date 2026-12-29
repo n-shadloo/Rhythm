@@ -270,6 +270,8 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                         ProviderSettings.MOBILE to R.string.provider_mobile,
                         ProviderSettings.CHARGING to R.string.provider_charging,
                         ProviderSettings.ITUNES to R.string.provider_itunes,
+                        ProviderSettings.MUSICBRAINZ to R.string.musicbrainz_permission,
+                        ProviderSettings.COVER to R.string.archive_permission,
                         ProviderSettings.ACOUSTID to R.string.acoustid_permission,
                         ProviderSettings.NOTES to R.string.provider_notes
                     )) {

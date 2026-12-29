@@ -1,5 +1,6 @@
 package chromahub.rhythm.app.network
 
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
 import chromahub.rhythm.app.util.MetadataHeuristics
 import org.junit.Assert.*
 import org.junit.Test
@@ -126,6 +127,51 @@ class BilingualBenchmarkTest {
         Family("held", "mixed", "Drift 4", "کاوه", "Grid", "Drift ۴"),
         Family("held", "en", "Fog Relay", "Ice Loom", "Box", "Fog Relay")
     )
+
+    // A labeled review, never a simulated automatic match. Count ambiguous masters as abstentions
+    // and blocked lookups as unavailable even though the original catalog remains usable.
+    @Test fun pairedFieldReview() {
+        for (f in families) {
+            val credit = Credit("artist", f.artist, "", emptyList())
+            val edition = Edition("recording", "release", null, "track", f.title, emptyList(), listOf(credit),
+                f.album, listOf(credit), null, null, "2020-04", "2017", 2, 3, "03", 90000,
+                listOf("Test"), listOf("Track tag"), 1)
+            val expected = listOf(f.title, f.artist, f.album, f.artist, "2020-04", "Test", "2", "3", "front")
+            val totals = Field.entries.associateWith { IntArray(4) }
+            for (case in listOf("clean", "missing", "wrong", "alias", "competing", "offline")) {
+                val song = SongEntity("key", f.title, f.artist, f.album, "one", 90000, "file:///fixture", null,
+                    3, 2020, "Test", 0, 0, f.artist, null, null, null, null, 2)
+                val input = when (case) {
+                    "missing" -> song.copy(title = "", artist = "", album = "", albumArtist = null, genre = null,
+                        year = 0, discNumber = 1, trackNumber = 0)
+                    "wrong" -> song.copy(title = "Live", artist = "Other", album = "Single", albumArtist = "Other",
+                        year = 1402, genre = "Rock", discNumber = 1, trackNumber = 12)
+                    else -> song
+                }
+                val candidate = if (case == "alias") edition.copy(title = f.noisy, aliases = listOf(f.title)) else edition
+                val choices = if (case == "competing") listOf(candidate,
+                    candidate.copy(track = "alt", album = "Remaster", release = "another", date = "2024"))
+                    else listOf(candidate)
+                val offers = if (case == "offline") emptyList() else candidate.compare(input, choices, "front")
+                if (case == "competing") assertTrue(offers.single { it.field == Field.ALBUM }.alternatives.contains("Remaster"))
+                if (case == "alias") assertTrue(offers.single { it.field == Field.TITLE }.preserve)
+                for (field in Field.entries) {
+                    val offer = offers.singleOrNull { it.field == field }
+                    val outcome = when {
+                        case == "offline" -> 3
+                        case == "competing" || offer == null -> 2
+                        (if (offer.preserve) offer.current else offer.proposed) == expected[field.ordinal] -> 0
+                        else -> 1
+                    }
+                    totals.getValue(field)[outcome]++
+                }
+            }
+            for ((field, counts) in totals) {
+                println("review ${f.split} ${f.script} $field correct/wrong/abstain/unavailable=${counts.joinToString("/")}")
+                assertEquals(listOf(4, 0, 1, 1), counts.toList())
+            }
+        }
+    }
 
     // Pair the same catalog projection and ordered replies. Step 15 has no field writer.
     // A bare year of unknown calendar is deliberately unscorable as a Gregorian date.

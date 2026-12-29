@@ -20,6 +20,8 @@ internal enum class Purpose(val host: String, val bulk: Boolean = false) {
     TTML("lyrics-api.boidu.dev"),
     WORDS("lyrics.paxsenix.org"),
     TRACK_ID("itunes.apple.com"),
+    MUSICBRAINZ("musicbrainz.org"),
+    COVER("coverartarchive.org", true),
     ACOUSTID("api.acoustid.org"),
     DEEZER_ART("api.deezer.com", true),
     YOUTUBE_ART("music.youtube.com", true),
@@ -87,7 +89,7 @@ internal class ProviderAccess(
         val url = chain.request().url
         val use = purpose ?: Purpose.artwork(url.host) ?: throw ProviderFailure(Block.DESTINATION)
         if (!url.isHttps || url.port != 443 || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-            (purpose != null && url.host != use.host)) throw ProviderFailure(Block.DESTINATION)
+            (purpose != null && url.host != use.host && !(use == Purpose.COVER && url.archiveHost()))) throw ProviderFailure(Block.DESTINATION)
         val call = chain.call()
         fun checkAccess() {
             if (call.isCanceled()) throw ProviderFailure(Block.CANCELLED)
@@ -134,6 +136,12 @@ internal class ProviderAccess(
                 try {
                     checkAccess()
                     val code = response.code
+                    // Only the archive adapter can follow a redirect, rechecking the release and
+                    // passing each hop through the same authorization, pacing and size limits.
+                    if (purpose == Purpose.COVER && code in setOf(301, 302, 303, 307, 308)) {
+                        if (response.body.source().request(4097)) throw ProviderFailure(Block.TOO_LARGE)
+                        return@Interceptor response
+                    }
                     val reason = when (code) {
                         200 -> null
                         400 -> if (use == Purpose.ACOUSTID) acoustIdError(response) else Block.REJECTED
@@ -152,7 +160,11 @@ internal class ProviderAccess(
                         throw ProviderFailure(reason, delay)
                     }
                     if (reason != null) throw ProviderFailure(reason)
-                    val limit = if (purpose == null) 8L * 1024 * 1024 else 2L * 1024 * 1024
+                    val limit = when (purpose) {
+                        null -> 8L * 1024 * 1024
+                        Purpose.COVER -> MAX_FRONT_BYTES.toLong()
+                        else -> 2L * 1024 * 1024
+                    }
                     if (response.body.source().request(limit + 1)) throw ProviderFailure(Block.TOO_LARGE)
                     if (response.body.source().exhausted()) throw ProviderFailure(Block.MALFORMED)
                     if (purpose == null) {

@@ -22,6 +22,8 @@ object NetworkClient {
     private val generation = AtomicLong()
     internal val revision get() = generation.get()
     private val access = ProviderAccess(::authorize, { appSettings?.providers?.credential(it).orEmpty() })
+    internal val releases by lazy { ReleaseLookup(client(Purpose.MUSICBRAINZ)) }
+    internal val covers by lazy { CoverArchive(client(Purpose.COVER)) }
     internal val acoustId by lazy { AcoustIdLookup(client(Purpose.ACOUSTID)) }
 
     fun initialize(appSettings: AppSettings) {
@@ -51,6 +53,8 @@ object NetworkClient {
             Purpose.SPOTIFY_SEARCH -> isSpotifyApiEnabled()
             Purpose.SUMMARY -> isWikipediaApiEnabled()
             Purpose.CANVAS -> settings.appleCanvasEnabled.value
+            Purpose.MUSICBRAINZ -> ProviderSettings.MUSICBRAINZ in options
+            Purpose.COVER -> ProviderSettings.COVER in options
             Purpose.ACOUSTID -> ProviderSettings.ACOUSTID in options
             Purpose.NOTES -> ProviderSettings.NOTES in options
             Purpose.SETUP -> false
