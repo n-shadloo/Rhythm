@@ -111,6 +111,7 @@ class LibraryQueryDelegate(
         }
 
         fun getAlbumGroupingKey(song: Song): String {
+            if (song.albumId.startsWith("mb_")) return song.albumId
             val normAlbum = song.album.trim().lowercase(Locale.ROOT).ifBlank { "unknown album" }
             val rootAlbumFolder = getRootAlbumFolder(song.path)
             val isGeneric = rootAlbumFolder != null && isGenericRootDirectory(rootAlbumFolder)

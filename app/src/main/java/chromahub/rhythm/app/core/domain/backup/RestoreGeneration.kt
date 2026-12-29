@@ -312,6 +312,17 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
             if (version >= 17) reports.singleOrNull { it.batch.batch == "cutover" }
                 ?.let { chromahub.rhythm.app.shared.data.repository.FrozenStats.verify(it) }
             if (version >= 17) room.recordingDao().credits().forEach { it.checkIntegrity() }
+            if (version >= 19) {
+                val db = room.openHelper.readableDatabase
+                db.query("SELECT recordingId, revision, payload, digest FROM personal_metadata").use { rows ->
+                    while (rows.moveToNext()) chromahub.rhythm.app.features.local.data.database.MetadataRevision(
+                        rows.getString(0), rows.getLong(1), rows.getString(2), rows.getString(3)).verify()
+                }
+                db.query("SELECT digest, data FROM personal_fronts").use { rows ->
+                    while (rows.moveToNext()) chromahub.rhythm.app.features.local.data.database.ReleaseFront(
+                        rows.getString(0), rows.getString(1)).bytes()
+                }
+            }
         }
         checkpoint("compared")
         // Compare the exact source first. Preserve its rows in the archive,

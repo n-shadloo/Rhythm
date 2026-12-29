@@ -211,7 +211,13 @@ internal class ServiceQueue(
         val next = db.resolveQueue(before)
         val live = items()
         if (before != live || before.indices.any { before[it].occurrence != live[it].occurrence }) return
-        if (before.indices.none { before[it].localConfiguration != next[it].localConfiguration }) return
+        if (before.indices.all { before[it].localConfiguration == next[it].localConfiguration }) {
+            // Same occurrence and audio. Replace labels in place without seeking or restarting a listen.
+            for (i in before.indices) {
+                if (before[i].mediaMetadata != next[i].mediaMetadata) player.replaceMediaItem(i, next[i])
+            }
+            return
+        }
         val master = player
         val index = master.currentMediaItemIndex
         val operation = java.util.UUID.randomUUID().toString()

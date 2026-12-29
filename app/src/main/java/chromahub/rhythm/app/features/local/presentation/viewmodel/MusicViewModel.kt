@@ -205,7 +205,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 updatedSongsMap[song.id] ?: song
             }
             _songs.value = newSongs
-            repository.updateAndPersistSongs(newSongs)
+            repository.updateAndPersistSongs(newSongs, manual = true)
             viewModelScope.launch {
                 _albums.value = repository.loadAlbums()
                 _artists.value = repository.loadArtists()
@@ -1215,6 +1215,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         
+        viewModelScope.launch {
+            libraryDb.invalidationTracker.createFlow("personal_metadata", emitInitialState = false).collect {
+                val revision = libraryDb.recordingDao().revision()
+                val fresh = repository.loadSongs()
+                val albums = repository.loadAlbums()
+                val artists = repository.loadArtists()
+                val byId = fresh.associateBy { it.id }
+                val folders = repository.buildFolderTree(fresh)
+                if (libraryDb.recordingDao().revision() != revision) return@collect
+                _songs.value = _songs.value.map { byId[it.id] ?: it }
+                _albums.value = albums
+                _artists.value = artists
+                _folderTree.value = folders
+                val queue = _currentQueue.value
+                _currentQueue.value = queue.copy(songs = queue.songs.map { byId[it.id] ?: it })
+                _currentSong.value?.let { current -> byId[current.id]?.let { _currentSong.value = it } }
+                chromahub.rhythm.app.infrastructure.widget.glance.GlanceWidgetUpdater.refreshMetadata(
+                    getApplication(), byId)
+            }
+        }
+
         // Dynamically update library artwork when preferSongArtwork or isLosslessArtworkActive changes.
         viewModelScope.launch {
             var previousState = Pair(
@@ -2626,7 +2647,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _artists.value = repository.loadArtists()
             
             // Persist the updated songs list so metadata/artwork edits survive restarts.
-            repository.updateAndPersistSongs(updatedSongs)
+            repository.updateAndPersistSongs(updatedSongs, manual = true)
             Log.d(TAG, "Updated song metadata: ${updatedSong.title} by ${updatedSong.artist}")
         }
     }
@@ -3101,8 +3122,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                             failedTrackArtworkLookups.add("${song.artist}:${song.title}".lowercase().trim())
                         }
                     }
+                    val requested = songsToUpdate.associateBy { it.id }
                     val mergedSongs: List<Song> = _songs.value.map { song: Song ->
-                        songMap[song.id] ?: song
+                        songMap[song.id]?.takeIf { requested[song.id] == song } ?: song
                     }
                     _songs.value = mergedSongs
                     Log.d(TAG, "Updated ${updatedSongs.count { s: Song -> s.artworkUri != null }} songs with fallback artwork")
@@ -3129,12 +3151,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 val resultSong = updated.firstOrNull()
                 if (resultSong?.artworkUri != null && resultSong.artworkUri != song.artworkUri) {
                     val currentList = _songs.value.toMutableList()
-                    val idx = currentList.indexOfFirst { it.id == song.id }
-                    if (idx != -1) {
-                        currentList[idx] = resultSong
-                        _songs.value = currentList
-                        repository.updateAndPersistSongs(currentList)
+                    val idx = currentList.indexOf(song)
+                    if (idx == -1) {
+                        withContext(Dispatchers.Main) { onResult(false, null) }
+                        return@launch
                     }
+                    currentList[idx] = resultSong
+                    _songs.value = currentList
+                    repository.updateAndPersistSongs(currentList)
                     withContext(Dispatchers.Main) {
                         onResult(true, resultSong.artworkUri.toString())
                     }

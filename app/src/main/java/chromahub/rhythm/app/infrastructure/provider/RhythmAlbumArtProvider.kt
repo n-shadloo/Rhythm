@@ -141,7 +141,15 @@ class RhythmAlbumArtProvider : ContentProvider() {
         if (RhythmApplication.recovering) return null
         signal?.throwIfCanceled()
 
-        if (uri.pathSegments.size != 2 || uri.pathSegments.first() != "song") return null
+        if (uri.pathSegments.size != 2) return null
+        if (uri.pathSegments.first() == "front") {
+            val bytes = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+                chromahub.rhythm.app.features.local.data.database.RhythmDatabase.getInstance(appContext)
+                    .recordingDao().front(uri.pathSegments.last())?.bytes()
+            } ?: return null
+            return createAssetFileDescriptorFromBytes(bytes)
+        }
+        if (uri.pathSegments.first() != "song") return null
         val song = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
             CurrentAsset(appContext).resolve(uri.pathSegments.last())
         } ?: return null

@@ -1,6 +1,8 @@
 package chromahub.rhythm.app.features.local.data.database.dao
 
 import androidx.room.Dao
+import chromahub.rhythm.app.features.local.data.database.MetadataRevision
+import chromahub.rhythm.app.features.local.data.database.ReleaseFront
 import chromahub.rhythm.app.features.local.data.database.CreditRevision
 import androidx.room.Embedded
 import androidx.room.Insert
@@ -14,6 +16,19 @@ import chromahub.rhythm.app.features.local.data.database.entity.VolumeInventory
 
 @Dao
 interface RecordingDao {
+    @Insert suspend fun recordMetadata(row: MetadataRevision)
+
+    @Query("SELECT * FROM personal_metadata WHERE recordingId=:id AND revision<:before ORDER BY revision DESC LIMIT 1")
+    suspend fun metadata(id: String, before: Long = Long.MAX_VALUE): MetadataRevision?
+
+    @Query("SELECT DISTINCT recordingId FROM personal_metadata")
+    suspend fun metadataIds(): List<String>
+
+    @Insert suspend fun insertFront(row: ReleaseFront)
+
+    @Query("SELECT * FROM personal_fronts WHERE digest=:digest")
+    suspend fun front(digest: String): ReleaseFront?
+
     @Insert suspend fun recordCredits(rows: List<CreditRevision>)
 
     @Query("SELECT * FROM personal_credit_revisions ORDER BY recordingId,revision")

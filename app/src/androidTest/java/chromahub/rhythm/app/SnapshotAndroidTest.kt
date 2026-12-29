@@ -5,6 +5,12 @@ import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
 import chromahub.rhythm.app.core.domain.scan.retireDeletedAsset
 import chromahub.rhythm.app.core.domain.scan.reviseCredits
 import chromahub.rhythm.app.core.domain.scan.undoCredits
+import chromahub.rhythm.app.core.domain.scan.decide
+import chromahub.rhythm.app.core.domain.scan.reviewTarget
+import chromahub.rhythm.app.core.domain.scan.undoReview
+import chromahub.rhythm.app.core.domain.scan.Decision
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
+import chromahub.rhythm.app.network.Field
 import chromahub.rhythm.app.features.local.data.database.Credits
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
 import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
@@ -121,6 +127,81 @@ class SnapshotAndroidTest {
             block(target, db)
         } finally {
             db.close()
+        }
+    }
+
+    @Test fun acceptedReleaseAndPrivateFrontReplayWithExactHistoryAndUndo() = runBlocking {
+        fixture { db ->
+            val zone = java.time.ZoneId.of("Asia/Tehran")
+            val start = java.time.LocalDate.of(2025, 1, 1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val now = start + 4 * 3600000L
+            val id = "local_review"
+            val song = SongEntity(id, "Original", "Artist", "Old", "one", 180000, "content://fixture/1",
+                null, 1004, 0, null, 1, 2, null, null, null, null, null)
+            db.songDao().upsertAll(listOf(song))
+            val dao = db.recordingDao()
+            dao.insert(listOf(Recording(song, 1, 1, "test", "active", 1, 1)))
+            val asset = AssetEvidence(snapshotSourceId(context), "media", "primary", "v", "1",
+                song.uri, null, 1, 1, 1024, 1, 1, "key", "a".repeat(64))
+            dao.bind(listOf(AssetBinding(id, 1, asset, start, null, true)))
+            val file = context.filesDir.resolve("playback_history.json")
+            file.writeText((1..40).joinToString(",", "[", "]") { i ->
+                """{"songId":"$id","timestamp":${start + i * 200000L},"durationMs":180000,"songTitle":"Raw"}"""
+            })
+            checkHistory(context, db, now, zone.id)
+            val repo = PlaybackStatsRepository(StatsStore(context, db, zone))
+            val before = repo.year(2025, now)
+            val events = repo.history(id, now)
+            val rows = db.historyDao().rows("cutover")
+            assertEquals("Unknown Genre", before.topGenres.single().genre)
+            assertEquals(40, events.size)
+            val target = checkNotNull(db.reviewTarget(context, id))
+            val front = fixtureFront()
+            val review = target.review(fixtureEdition, listOf(fixtureEdition), front)
+            assertTrue(db.decide(context, settings, target, review, Field.entries.associateWith { Decision.ACCEPT }, front))
+            val changed = checkNotNull(db.reviewTarget(context, id))
+            val digest = checkNotNull(changed.song.artworkUri).substringAfterLast('/')
+            suspend fun verify(reader: PlaybackStatsRepository, library: RhythmDatabase) {
+                val summary = reader.year(2025, now)
+                assertEquals(events, reader.history(id, now))
+                assertEquals(rows, library.historyDao().rows("cutover"))
+                assertEquals(before.totalDurationMs, summary.totalDurationMs)
+                assertEquals(before.totalPlayCount, summary.totalPlayCount)
+                assertEquals(7200000L, summary.topGenres.single().totalDurationMs)
+                assertEquals(40L, summary.topGenres.single().playCount)
+                assertEquals("Hip-Hop", summary.topGenres.single().genre)
+                assertEquals(setOf("A", "ب"), summary.topArtists.map { it.artist }.toSet())
+                assertEquals("Various Artists", summary.topAlbumArtists.single().artist)
+                assertEquals("Collection", summary.topAlbums.single().album)
+                assertEquals(changed.song.artworkUri, summary.topSongs.single().albumArtUri)
+                assertEquals(mapOf(2018 to 7200000L), summary.releaseYears)
+                assertEquals("پیوند", reader.getSongPlaybackStats(id, nowMillis = now)?.title)
+                assertEquals(40L, reader.loadReRhythm(2025, now)?.totalPlays)
+                assertEquals(dao.metadata(id), library.recordingDao().metadata(id))
+                assertTrue(front.bytes.contentEquals(library.recordingDao().front(digest)!!.bytes()))
+            }
+            verify(repo, db)
+            val copy = BackupRestoreManager(context, settings, db)
+                .exportSnapshot(temp.newFolder("review"), password, repo) { null }
+            blank("replayed") { targetContext, empty ->
+                repeat(2) {
+                    RestoreSession(targetContext, empty).use { session ->
+                        copy.file.inputStream().use { session.restore(it, password) }
+                        session.selected { scope, restored ->
+                            verify(PlaybackStatsRepository(StatsStore(scope, restored, zone)), restored)
+                            assertEquals(changed.state, restored.reviewTarget(scope, id)?.state)
+                        }
+                    }
+                }
+            }
+            assertTrue(db.retireDeletedAsset(settings, id, song.uri, 1))
+            verify(repo, db)
+            assertTrue(db.undoReview(context, settings, checkNotNull(db.reviewTarget(context, id))))
+            assertEquals(null, db.songDao().getSongById(id))
+            assertEquals(song, dao.recording(id)?.song)
+            assertEquals(before.topGenres, repo.year(2025, now).topGenres)
+            assertEquals(events, repo.history(id, now))
+            assertEquals(rows, db.historyDao().rows("cutover"))
         }
     }
 
@@ -953,7 +1034,7 @@ class SnapshotAndroidTest {
                     session.restore(bytes.toByteArray().inputStream(), password)
                     session.selected { _, restored ->
                         val sql = restored.openHelper.readableDatabase
-                        assertEquals(18, sql.version)
+                        assertEquals(19, sql.version)
                         assertEquals(1, restored.listeningStatsDao().getSpanCount())
                         sql.query("SELECT archive,payload FROM personal_evidence WHERE store='manifest'").use {
                             assertTrue(it.moveToFirst())
@@ -1401,7 +1482,7 @@ class SnapshotAndroidTest {
             val manager = BackupRestoreManager(context, settings, db)
             sql.seed(1)
             val before = RoomEvidence.inspect(sql) { _, _ -> }
-            assertEquals(18, before.version)
+            assertEquals(19, before.version)
             assertEquals(1L, before.counts["listening_spans"])
             val secret = temp.newFile("elsewhere").apply { writeText("unrelated") }
             val link = File(temp.newFolder("lyrics"), "link")

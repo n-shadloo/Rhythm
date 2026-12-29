@@ -9,6 +9,9 @@ import chromahub.rhythm.app.shared.data.model.ScanProgress
 import chromahub.rhythm.app.core.domain.scan.MediaInventory
 import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
 import chromahub.rhythm.app.core.domain.scan.editCatalog
+import chromahub.rhythm.app.core.domain.scan.CatalogEdit
+import chromahub.rhythm.app.core.domain.scan.lockedFields
+import chromahub.rhythm.app.network.Field
 import chromahub.rhythm.app.core.domain.scan.StableDateAddedResolver
 import chromahub.rhythm.app.core.domain.backup.BackupRestoreManager
 
@@ -204,7 +207,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
     fun getPaginatedArtists(groupByAlbumArtist: Boolean): kotlinx.coroutines.flow.Flow<PagingData<Artist>> =
         queryDelegate.getPaginatedArtists(groupByAlbumArtist)
     
-    fun updateAndPersistSongs(songs: List<Song>, source: List<Song>? = null) {
+    fun updateAndPersistSongs(songs: List<Song>, source: List<Song>? = null, manual: Boolean = false) {
         val before = cache ?: return
         if (source != null && source != before.songs) return
         if (before.songs == songs) return
@@ -220,10 +223,15 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                         isEmbeddedArtworkCacheUri(existing) && isEmbeddedArtworkCacheUri(incoming) &&
                         getArtworkCacheKeyFromUri(existing) == getArtworkCacheKeyFromUri(incoming) &&
                         existing.toString().contains("embedded_art_lossless_")
-                    val art = if (keepLossless) existing else incoming ?: existing
+                    val art = when {
+                        manual -> incoming
+                        keepLossless || existing?.toString()?.contains(".albumart/front/") == true -> existing
+                        else -> incoming ?: existing
+                    }
                     song.toEntity().copy(artworkUri = art?.toString())
                 }
-                if (changes.isNotEmpty() && roomDb.editCatalog(appSettings, before.revision, changes)) {
+                val origin = if (manual) CatalogEdit.MANUAL else CatalogEdit.BACKGROUND
+                if (changes.isNotEmpty() && roomDb.editCatalog(appSettings, before.revision, changes, origin)) {
                     if (cache === before) loadSongs()
                 }
             } catch (e: Exception) {
@@ -309,6 +317,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
             // Batch-read artwork overrides to avoid per-song SharedPreferences IPC calls
             val artworkAll = artworkPrefs.all
+            val reviewed = roomDb.recordingDao().metadataIds().toHashSet()
             val removedOverrides = mutableMapOf<String, Boolean>()
             val uriOverrides = mutableMapOf<String, Uri?>()
             for ((key, value) in artworkAll) {
@@ -357,6 +366,8 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     val resolvedArtworkUri = when {
                         artworkRemovedOverride -> null
                         artworkUriOverride != null -> artworkUriOverride
+                        entity.id in reviewed && Field.FRONT in roomDb.lockedFields(entity.id) -> entityArtUri
+                        entityArtUri?.pathSegments?.firstOrNull() == "front" -> entityArtUri
                         else -> effectiveArtUri
                     }
 
@@ -2174,7 +2185,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
     suspend fun getFolderTree(): FolderNode = withContext(Dispatchers.IO) {
         val songs = loadSongs()
-        val songsHash = fastSongsHash(songs)
+        val songsHash = 31 * fastSongsHash(songs) + cache?.revision.hashCode()
         if (cachedFolderTree == null || songsHash != cachedFolderTreeSongsHash) {
             cachedFolderTree = buildFolderTree(songs)
             cachedFolderTreeSongsHash = songsHash
@@ -5000,7 +5011,12 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         onBatchUpdated: ((List<Song>) -> Unit)? = null
     ): List<Song> = withContext(Dispatchers.IO) {
         if (songs.isEmpty()) return@withContext emptyList()
+        val reviewed = roomDb.recordingDao().metadataIds().toHashSet()
         val updatedSongs = songs.map { song ->
+            if (song.artworkUri?.pathSegments?.firstOrNull() == "front" ||
+                (song.id in reviewed && Field.FRONT in roomDb.lockedFields(song.id)) ||
+                artworkPrefs.contains("uri_${song.id}") || artworkPrefs.getBoolean("removed_${song.id}", false))
+                return@map song
             val onDemandUri = RhythmAlbumArtProvider.buildSongUri(
                 id = song.id,
                 source = song.uri,
@@ -5022,6 +5038,8 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val updatedSongs = mutableListOf<Song>()
 
         for (song in songs) {
+            if (artworkPrefs.getBoolean("removed_${song.id}", false) || artworkPrefs.contains("uri_${song.id}") ||
+                Field.FRONT in roomDb.lockedFields(song.id)) continue
             val cacheKey = "track/${song.id}/${artistKey(song.artist)}/${song.title}"
             // Skip songs with empty or "Unknown" title
             if (song.title.isBlank() || song.title.equals("Unknown", ignoreCase = true)) {
@@ -5509,6 +5527,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
     fun hasArtworkMatchingLossless(song: Song, lossless: Boolean): Boolean {
         val uri = song.artworkUri ?: return false
+        if (uri.pathSegments.firstOrNull() == "front") return true
         if (uri.authority?.endsWith(".albumart") == true || uri.authority == RhythmAlbumArtProvider.PROVIDER_AUTHORITY) {
             val uriLossless = uri.getQueryParameter("lossless")?.toBoolean() ?: false
             return uriLossless == lossless
@@ -5730,6 +5749,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 batch.forEach { song ->
                     try {
                         val songId = song.id
+                        if (Field.GENRE in roomDb.lockedFields(songId)) return@forEach
                         val target = CurrentAsset(context).resolve(songId) ?: return@forEach
                         val row = target.uri.lastPathSegment?.toIntOrNull()
                         val genre = if (target.uri.authority == MediaStore.AUTHORITY && row != null) {

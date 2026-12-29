@@ -29,7 +29,13 @@ import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
 import chromahub.rhythm.app.util.StoragePathUtils
 import chromahub.rhythm.app.core.domain.scan.AudioFingerprint
 import chromahub.rhythm.app.core.domain.scan.LocalFingerprints
+import chromahub.rhythm.app.core.domain.scan.decide
+import chromahub.rhythm.app.core.domain.scan.reviewTarget
+import chromahub.rhythm.app.core.domain.scan.undoReview
+import chromahub.rhythm.app.core.domain.scan.Decision
+import chromahub.rhythm.app.network.Field
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
+import chromahub.rhythm.app.network.Front
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
@@ -131,6 +137,115 @@ class RecordingScanAndroidTest {
             db.close()
             prefs.forEach(app::deleteSharedPreferences)
         }
+    }
+
+    @Test fun reviewIsAtomicAcrossReadersScanReopenAndUndo() = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val dao = db.recordingDao()
+        val before = checkNotNull(db.reviewTarget(context, song.id))
+        db.artistDao().updateArtworkForArtist(song.artist, "file:///artist_images/manual.jpg")
+        val front = fixtureFront()
+        val review = before.review(fixtureEdition, listOf(fixtureEdition), front)
+        val playlist = PlaylistStore(db)
+        playlist.create(Playlist("p", "First", listOf(song)))
+        val choices = mapOf(Field.TITLE to Decision.ACCEPT, Field.ARTIST to Decision.ACCEPT,
+            Field.ALBUM to Decision.ACCEPT, Field.ALBUM_ARTIST to Decision.ACCEPT,
+            Field.GENRE to Decision.REJECT, Field.DISC to Decision.KEEP,
+            Field.DATE to Decision.ACCEPT, Field.FRONT to Decision.ACCEPT)
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("""CREATE TRIGGER block_review BEFORE UPDATE ON personal_recordings
+            BEGIN SELECT RAISE(ABORT,'synthetic full disk'); END""")
+        assertTrue(runCatching { db.decide(context, settings, before, review, choices, front) }.isFailure)
+        assertEquals(null, dao.metadata(song.id))
+        assertEquals(null, dao.front(review.offers.single { it.field == Field.FRONT }.proposed))
+        sql.execSQL("DROP TRIGGER block_review")
+        assertFalse(db.decide(context, settings, before, review, choices, Front("wrong", front.bytes, front.source)))
+        assertTrue(db.decide(context, settings, before, review, choices, front))
+        assertFalse(db.decide(context, settings, before, review, choices, front))
+        val now = checkNotNull(db.reviewTarget(context, song.id))
+        assertEquals("2018-05", now.state.date)
+        assertFalse(db.editCatalog(settings, dao.revision(), listOf(now.song.copy(artworkUri = null))))
+        assertFalse(db.editCatalog(settings, dao.revision(), listOf(now.song.copy(albumId = "wrong"))))
+        assertEquals(2018, now.song.year)
+        assertEquals(1, now.song.discNumber)
+        assertEquals(null, now.song.genre)
+        assertEquals(Field.TRACK, now.state.pending!!.offers.single().field)
+        assertEquals(now.song, db.songDao().searchSongsFts("پیوند").single())
+        assertEquals(setOf("A", "ب"), db.artistDao().getArtists(false).map { it.name }.toSet())
+        assertEquals("Various Artists", db.artistDao().getArtists(true).single().name)
+        assertEquals(now.song.toSong(), playlist.read("p").single().songs.single())
+        val repository = MusicRepository(context, db, settings)
+        assertEquals(now.song.toSong(), repository.loadSongs().single())
+        assertEquals(now.song.toSong(), repository.loadAlbums().single().songs.single())
+        val widget = context.getSharedPreferences("widget_prefs", 0)
+        widget.edit().putString("song_id", song.id).commit()
+        fun verifyWidget(value: chromahub.rhythm.app.shared.data.model.Song) {
+            chromahub.rhythm.app.infrastructure.widget.glance.GlanceWidgetUpdater.refreshMetadata(context, mapOf(value.id to value))
+            assertEquals(value.title, widget.getString("song_title", null))
+            assertEquals(value.artist, widget.getString("artist_name", null))
+            assertEquals(value.artworkUri?.toString(), widget.getString("artwork_uri", null))
+        }
+        verifyWidget(now.song.toSong())
+        assertTrue(dao.front(now.song.artworkUri!!.substringAfterLast('/'))!!.bytes().contentEquals(front.bytes))
+        assertEquals(now.song, engine.performScan().single().toEntity())
+        val saved = db.resolveQueue(listOf(song.queueItem())).single()
+        assertEquals(now.song.title, saved.mediaMetadata.title)
+        assertEquals(now.song.toSong().artworkUri, saved.mediaMetadata.artworkUri)
+        withDatabase(context) { reopened ->
+            val pending = checkNotNull(reopened.reviewTarget(context, song.id))
+            assertEquals(now, pending)
+            assertEquals(listOf(Field.TRACK), pending.review(fixtureEdition, listOf(fixtureEdition), front).offers.map { it.field })
+            assertTrue(reopened.decide(context, settings, pending, pending.state.pending!!,
+                mapOf(Field.TRACK to Decision.ACCEPT)))
+            val final = checkNotNull(reopened.reviewTarget(context, song.id))
+            assertEquals(3, final.song.trackNumber)
+            assertFalse(reopened.undoReview(context, settings, pending))
+            assertTrue(reopened.undoReview(context, settings, final))
+            val again = checkNotNull(reopened.reviewTarget(context, song.id))
+            assertEquals(now.state, again.state)
+            assertTrue(reopened.undoReview(context, settings, again))
+        }
+        assertEquals(before.song, db.songDao().getSongById(song.id))
+        assertEquals(before.state, db.reviewTarget(context, song.id)!!.state)
+        assertEquals("file:///artist_images/manual.jpg", db.artistDao().getArtists(false).single().artworkUri)
+        assertTrue(db.songDao().searchSongsFts("پیوند").isEmpty())
+        assertEquals(before.song, engine.performScan().single().toEntity())
+        verifyWidget(song)
+    }
+
+    @Test fun lateLookupCannotReplaceManualBlanksOrLockedFields() = fixture { db, settings, engine ->
+        val song = engine.performScan().single()
+        val before = checkNotNull(db.reviewTarget(context, song.id))
+        val review = before.review(fixtureEdition, listOf(fixtureEdition))
+        val blank = before.song.copy(title = "", albumArtist = "دستی", artworkUri = null)
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), listOf(blank), chromahub.rhythm.app.core.domain.scan.CatalogEdit.MANUAL))
+        assertFalse(db.decide(context, settings, before, review, mapOf(Field.TITLE to Decision.ACCEPT)))
+        assertEquals(blank, engine.performScan().single().toEntity())
+        val repository = MusicRepository(context, db, settings)
+        assertEquals(null, repository.loadSongs().single().artworkUri)
+        assertEquals(null, repository.extractEmbeddedArtworkForSongs(listOf(blank.toSong())).single().artworkUri)
+        val late = review.copy(offers = review.offers.filter { it.field == Field.GENRE })
+        assertFalse(db.decide(context, settings, checkNotNull(db.reviewTarget(context, song.id)), late,
+            mapOf(Field.GENRE to Decision.ACCEPT)))
+        assertFalse(db.editCatalog(settings, db.recordingDao().revision(), listOf(blank.copy(title = "automatic"))))
+        val locked = checkNotNull(db.reviewTarget(context, song.id))
+        val next = locked.review(fixtureEdition, listOf(fixtureEdition), fixtureFront())
+        assertTrue(next.offers.none { it.field in setOf(Field.FRONT, Field.TITLE, Field.ALBUM_ARTIST) })
+        assertFalse(db.decide(context, settings, locked, next, mapOf(Field.TITLE to Decision.ACCEPT)))
+        assertTrue(db.decide(context, settings, locked, next, mapOf(Field.GENRE to Decision.ACCEPT)))
+        assertEquals(blank.copy(genre = "Hip-Hop"), engine.performScan().single().toEntity())
+        val fresh = checkNotNull(db.reviewTarget(context, song.id))
+        val prefs = context.getSharedPreferences("artwork_overrides", 0)
+        prefs.edit().putString("uri_${song.id}", "file:///manual").commit()
+        assertFalse(db.undoReview(context, settings, fresh))
+        assertTrue(db.reviewTarget(context, song.id)!!.manualArt)
+    }
+
+    @Test fun rescanKeepsReviewedEdition() = fixture { db, settings, engine ->
+        val song = engine.performScan().single().toEntity()
+        val edited = song.copy(album = "پیوند", albumId = "mb_release")
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), listOf(edited)))
+        assertEquals(edited, engine.performScan().single().toEntity())
     }
 
     @Test fun collidingArtistTileIdsNeverMergeCredits() = fixture { db, settings, engine ->
@@ -486,6 +601,11 @@ class RecordingScanAndroidTest {
                 recorder.attach(player)
                 player.setMediaItems(queue, 1, 1245)
                 service.observe()
+                assertTrue(db.editCatalog(settings, db.recordingDao().revision(),
+                    listOf(b.copy(title = "پیوند").toEntity())))
+                withTimeout(5000) {
+                    while (player.currentMediaItem?.mediaMetadata?.title != "پیوند") kotlinx.coroutines.delay(10)
+                }
                 assertTrue(db.retireDeletedAsset(settings, a.id, a.uri.toString(), 1))
                 withTimeout(5000) { while (player.mediaItemCount != 2) kotlinx.coroutines.delay(10) }
                 assertEquals(queue[1].occurrence, player.currentMediaItem?.occurrence)

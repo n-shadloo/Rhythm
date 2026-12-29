@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun FingerprintActions(song: Song, settings: AppSettings) {
+internal fun FingerprintActions(song: Song, settings: AppSettings, updated: (Song) -> Unit) {
     if (song.uri.scheme != "file" && song.uri.authority != MediaStore.AUTHORITY) return
     val context = LocalContext.current
     val enabled by settings.integrationsEnabled.collectAsState()
@@ -77,6 +77,7 @@ internal fun FingerprintActions(song: Song, settings: AppSettings) {
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            ReleaseReview(song, settings, evidence, updated)
             fingerprint?.let { Text(stringResource(R.string.fingerprint_ready, it.durationMs / 1000)) }
             when {
                 work != null -> {

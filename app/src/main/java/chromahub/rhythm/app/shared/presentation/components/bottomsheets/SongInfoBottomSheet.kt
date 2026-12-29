@@ -672,7 +672,7 @@ fun SongInfoBottomSheet(
                                                 useHoursFormat = useHoursFormat,
                                                 isLoading = isLoadingMetadata
                                             )
-                                            if (!isStreamingMode) FingerprintActions(currentSong ?: song, appSettings)
+                                            if (!isStreamingMode) FingerprintActions(currentSong ?: song, appSettings) { currentSong = it }
                                         }
                                         item {
                                             RhythmStatsCard(
@@ -921,7 +921,7 @@ fun SongInfoBottomSheet(
                     useHoursFormat = useHoursFormat,
                     isLoading = isLoadingMetadata
                 )
-                if (!isStreamingMode) FingerprintActions(displaySong, appSettings)
+                if (!isStreamingMode) FingerprintActions(displaySong, appSettings) { currentSong = it }
             }
 
             item {
