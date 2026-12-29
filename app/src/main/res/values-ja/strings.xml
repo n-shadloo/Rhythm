@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">進める</string>
     <string name="bottomsheet_lyrics_load">歌詞の読み込み</string>
     <string name="bottomsheet_lyrics_save">歌詞の保存</string>
-    <string name="bottomsheet_lyrics_embed">ファイルに埋め込む</string>
-    <string name="lyrics_embed_success">歌詞がファイルに正常に埋め込まれました</string>
-    <string name="lyrics_embed_failed">ファイルに歌詞を埋め込むことができませんでした</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">特定の期間を設定する</string>
     <string name="bottomsheet_timer_custom_title">カスタム時間を設定する</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">翻訳された歌詞があれば表示します</string>
     <string name="settings_lyrics_show_romanization">ローマ字表記を表示</string>
     <string name="settings_lyrics_show_romanization_desc">ローマ字表記の歌詞がある場合は表示します</string>
-    <string name="settings_embed_lyrics_in_file">ファイルに歌詞を埋め込む</string>
-    <string name="settings_embed_lyrics_in_file_desc">オーディオ ファイルのメタデータに歌詞を直接書き込む</string>
     <string name="settings_playback_pitch">ピッチを調節する</string>
     <string name="settings_player_gradient">グラデーションオーバーレイ</string>
     <string name="settings_player_gradient_desc">ジャケットにグラデーションオーバーレイを表示</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">セクションの順序と表示設定をデフォルトにリセット</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">ホームセクションの順序と可視性が保存されました</string>
     <string name="languageswitcher_select_language">言語の選択</string>
-    <string name="localnavigation_metadata_saved_successfully">メタデータが正常に保存されました。</string>
-    <string name="localnavigation_permission_denied_changes_saved">許可が拒否されました。変更はライブラリにのみ保存されます。</string>
-    <string name="localnavigation_metadata_saved_successfully_to">メタデータがファイルに正常に保存されました。</string>
-    <string name="localnavigation_permission_required_to_modify">ファイルのメタデータを変更するには権限が必要です</string>
     <string name="localnavigation_stats">統計</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">追加する曲を選択してください…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">曲をタップして複数選択し、一度に追加します</string>
@@ -1810,7 +1801,6 @@
     <string name="songinfobottomsheet_song_artwork">ソングアートワーク</string>
     <string name="songinfobottomsheet_details">詳細</string>
     <string name="songinfobottomsheet_change_artwork">アートワークの変更</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">アートワークが正常に取得されました。 「保存」をクリックして埋め込みます。</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">URLからアートワークをダウンロードできませんでした</string>
     <string name="songinfobottomsheet_no_artwork_found_for">この曲のアートワークがオンラインで見つかりませんでした</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">オンライン API サービスは利用できません</string>
@@ -1865,7 +1855,6 @@
     <string name="universalsearchscreen_artist_not_found">アーティストが見つかりません</string>
     <string name="expressiveplayerscreen_more">詳細</string>
     <string name="expressiveplayerscreen_device">デバイス</string>
-    <string name="materialplayerscreen_permission_denied_could_not">許可が拒否されました。歌詞を埋め込めませんでした。</string>
     <string name="materialplayerscreen_unable_to_share_file">ファイルを共有できません</string>
     <string name="playerscreen_select_artist">アーティスト選択</string>
     <string name="playerscreen_open_artist">オープンアーティスト</string>
@@ -1942,7 +1931,6 @@
     <string name="added_to_queue">%1$s がキューに追加されました</string>
     <string name="added_to_queue_simple">キューに追加されました: %1$s</string>
     <string name="playing_next_simple">次のプレイ: %1$s</string>
-    <string name="failed_to_request_permission">許可のリクエストに失敗しました: %1$s</string>
     <string name="unexpected_error">予期しないエラー: %1$s</string>
     <string name="album_artwork_description">%1$s のジャケット</string>
     <string name="error_fetching_artwork">アートワークの取得中にエラーが発生しました: %1$s</string>
@@ -2466,7 +2454,6 @@
     <string name="audio_routing_system">システム（互換性）</string>
     <string name="audio_routing_system_desc">Android に搭載されている仕組みで強制的に出力します。</string>
     <string name="expressiveplayerscreen_artwork_auto_fetched">ジャケット画像が見つかりました</string>
-    <string name="expressiveplayerscreen_embed_in_file">ファイルに埋め込む</string>
     <string name="expressiveplayerscreen_keep_library_only">ライブラリのみに保存する</string>
     <string name="onboarding_configure_desc">端末内に保存されているファイル、もしくは、メディアサーバー上のファイルを再生するかを選択できます。</string>
     <string name="widget_tip_stats_widget">ウィジェットに表示する再生時間の期間と下部のバッジを選んで下さい</string>

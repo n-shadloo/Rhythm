@@ -43,8 +43,10 @@ internal fun AppSettings.sidecars(song: SongEntity): String {
     }
 }
 
-private fun AppSettings.inputs(song: SongEntity, binding: AssetBinding, edit: Long, sidecars: String): List<LibraryLookup> {
-    val audio = binding.asset.sha256
+private suspend fun RhythmDatabase.audioKey(binding: AssetBinding) =
+    workDao().timing(binding.recordingId, binding.asset.sha256) ?: binding.asset.sha256
+
+private fun AppSettings.inputs(song: SongEntity, audio: String, edit: Long, sidecars: String): List<LibraryLookup> {
     val identify = digest(audio, chromahub.rhythm.nativeaudio.NativeFingerprint.ALGORITHM, bulkEnabled(ProviderSettings.ACOUSTID))
     val text = digest(song.title, song.artist, song.album, song.albumId, song.duration)
     fun job(kind: String, hash: String) = LibraryLookup(song.id, kind, hash)
@@ -70,8 +72,11 @@ internal suspend fun RhythmDatabase.enrollLookups(
         val ids = chunk.map { it.id }
         val existing = dao.rows(ids).associateBy { it.recordingId to it.kind }
         val edits = dao.edits(ids).associate { it.recordingId to it.revision }
+        val timings = workDao().timings(ids).associate { (it.id to it.digest) to it.original }
         val changed = chunk.flatMap { song ->
-            settings.inputs(song, bindings.getValue(song.id), edits[song.id] ?: 0, sidecars[song.id].orEmpty())
+            val digest = bindings.getValue(song.id).asset.sha256
+            val audio = timings[song.id to digest] ?: digest
+            settings.inputs(song, audio, edits[song.id] ?: 0, sidecars[song.id].orEmpty())
         }.filter { row ->
             val old = existing[row.recordingId to row.kind]
             old?.input != row.input || old.state == "held" ||
@@ -146,7 +151,7 @@ internal class LibraryLookups(
         val record = db.recordingDao().active(listOf(id)).singleOrNull() ?: return LookupResult("held")
         val song = record.song
         val sidecars = if (job.kind == "lyrics") settings.sidecars(song) else ""
-        val input = settings.inputs(song, binding, db.workDao().lyricRevision(id), sidecars)
+        val input = settings.inputs(song, db.audioKey(binding), db.workDao().lyricRevision(id), sidecars)
         if (input.none { it.kind == job.kind && it.input == job.input }) return LookupResult("held")
         fun wifi() {
             settings.providers.connection(true, true)?.let { throw ProviderFailure(it) }
@@ -209,7 +214,7 @@ internal class LibraryLookups(
 
 internal suspend fun RhythmDatabase.suggestions(settings: AppSettings, song: SongEntity): List<Edition>? {
     val binding = recordingDao().binding(song.id) ?: return null
-    val key = settings.inputs(song, binding, 0, "").single { it.kind == "review" }
+    val key = settings.inputs(song, audioKey(binding), 0, "").single { it.kind == "review" }
     return lookups().rows(song.id).singleOrNull {
         it.kind == "review" && it.input == key.input && it.state == "review"
     }?.evidence?.let { gson.fromJson(it, Array<Edition>::class.java).toList() }

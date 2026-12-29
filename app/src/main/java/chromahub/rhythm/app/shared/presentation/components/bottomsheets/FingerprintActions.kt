@@ -34,6 +34,7 @@ internal fun FingerprintActions(song: Song, settings: AppSettings, updated: (Son
     val enabled by settings.integrationsEnabled.collectAsState()
     val choices by settings.providers.choices.collectAsState()
     val allowed = enabled && ProviderSettings.ACOUSTID in choices
+    key(song.id, song.uri) { TagActions(song, settings, updated) }
     key(song.id, song.uri, song.dateModified) {
         val scope = rememberCoroutineScope()
         var work by remember { mutableStateOf<Job?>(null) }

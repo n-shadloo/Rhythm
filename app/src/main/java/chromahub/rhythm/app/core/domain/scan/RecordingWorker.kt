@@ -1,5 +1,7 @@
 package chromahub.rhythm.app.core.domain.scan
 
+import chromahub.rhythm.app.util.SongMetadataWriteBack
+import kotlinx.coroutines.sync.withLock
 import android.content.Context
 import androidx.work.workDataOf
 import androidx.work.WorkInfo
@@ -34,6 +36,9 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
         if (RhythmApplication.recovering || !RhythmApplication.installed) return@withContext Result.success()
         try {
             val db = RhythmDatabase.getInstance(applicationContext)
+            MediaScanEngine.scanLock.withLock {
+                SongMetadataWriteBack(applicationContext, db, AppSettings.getInstance(applicationContext)).recover()
+            }
             OrphanedLyricsCleaner.recover(applicationContext.filesDir.resolve("lyrics"), db,
                 snapshotSourceId(applicationContext))
             drain(applicationContext, db, MediaInventory(applicationContext), limit = 128)

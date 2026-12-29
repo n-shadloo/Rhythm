@@ -1,5 +1,8 @@
 package chromahub.rhythm.app.core.domain.backup
 
+import androidx.sqlite.db.SupportSQLiteDatabase
+import chromahub.rhythm.app.util.TagReceipt
+import com.google.gson.Gson
 import com.google.gson.JsonObject
 import java.util.UUID
 
@@ -76,7 +79,7 @@ internal object SnapshotStores {
         "rhythm_viper_audio_settings"
     )
     val attachments = listOf(
-        "files/lyrics", "files/custom_artwork", "files/artist_images", "files/playlist_images",
+        "files/tag_rescue", "files/lyrics", "files/custom_artwork", "files/artist_images", "files/playlist_images",
         "files/custom_fonts", "files/embedded_artwork", "cache/embedded_artwork", "cache/rhythm_art_l2"
     )
     const val HISTORY = "files/playback_history.json"
@@ -84,6 +87,21 @@ internal object SnapshotStores {
     const val EVIDENCE = "files/history_evidence"
     val history = listOf(HISTORY, "$HISTORY.tmp", "$HISTORY.writing")
     val optional = history + BOUNDARY + EVIDENCE + attachments
+
+    fun verifyTagRescues(db: SupportSQLiteDatabase, digest: (String) -> String?) {
+        if (db.version < 14) return
+        db.query("""SELECT id,generation,state,consent FROM personal_operations
+            WHERE kind='flac-v1' AND state NOT IN ('cancelled','disposed')""").use { rows ->
+            while (rows.moveToNext()) {
+                val id = UUID.fromString(rows.getString(0))
+                val receipt = Gson().fromJson(rows.getString(1), TagReceipt::class.java)
+                val root = "files/tag_rescue/$id"
+                check(rows.getString(2) != "disposing")
+                check(rows.getString(3) != "prepare")
+                receipt.files().forEach { (file, hash) -> check(digest("$root/$file") == hash) }
+            }
+        }
+    }
 
     fun validate(manifest: JsonObject, names: Set<String>) {
         require(manifest["version"].toString() == "1")
@@ -97,7 +115,10 @@ internal object SnapshotStores {
         val required = tables(version).keys.map { "room/$it" } + preferences.map { "prefs/$it" }
         require(names.containsAll(required))
         val absent = manifest["absent"].asJsonArray.map { it.asString }.toSet()
-        require(absent == optional.filter { root -> names.none { it == root || it.startsWith("$root/") } }.toSet())
+        // Archives predating tag rescue did not enumerate the optional directory.
+        val roots = if ("files/tag_rescue" !in absent && names.none { it.startsWith("files/tag_rescue/") })
+            optional - "files/tag_rescue" else optional
+        require(absent == roots.filter { root -> names.none { it == root || it.startsWith("$root/") } }.toSet())
         require(names.all { name ->
             name in required || name in history || name == BOUNDARY ||
                 name.startsWith("$EVIDENCE/") || attachments.any { name.startsWith("$it/") }

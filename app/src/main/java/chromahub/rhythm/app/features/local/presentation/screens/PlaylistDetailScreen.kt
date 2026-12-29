@@ -325,30 +325,6 @@ fun PlaylistDetailScreen(
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val appSettings = remember { chromahub.rhythm.app.shared.data.model.AppSettings.getInstance(context) }
-    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            musicViewModel.completeMetadataWriteAfterPermission(
-                onSuccess = {
-                    Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    pendingMetadataEditCompleteCallback?.invoke(true)
-                    pendingMetadataEditCompleteCallback = null
-                },
-                onError = { errorMessage ->
-                    Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    pendingMetadataEditCompleteCallback?.invoke(false)
-                    pendingMetadataEditCompleteCallback = null
-                }
-            )
-        } else {
-            musicViewModel.cancelPendingMetadataWrite()
-            pendingMetadataEditCompleteCallback?.invoke(false)
-            pendingMetadataEditCompleteCallback = null
-            Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
-        }
-    }
     val useHoursFormat by appSettings.useHoursInTimeFormat.collectAsState()
     val canEditPlaylist = !isStreamingPlaylist
     
@@ -741,8 +717,7 @@ fun PlaylistDetailScreen(
             startInEditMode = showSongInfoInEditMode,
             appSettings = appSettings,
             isStreamingMode = isStreamingPlaylist,
-            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                pendingMetadataEditCompleteCallback = onComplete
+            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                 try {
                     musicViewModel.saveMetadataChanges(
                         song = selectedSongForInfo!!,
@@ -755,39 +730,19 @@ fun PlaylistDetailScreen(
                         artworkUri = artworkUri,
                         removeArtwork = removeArtwork,
                         albumArtist = albumArtist,
-                        composer = composer,
                         discNumber = discNumber,
-                        onSuccess = { fileWriteSucceeded ->
-                            if (fileWriteSucceeded) {
-                                Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
-                            }
-                            pendingMetadataEditCompleteCallback?.invoke(true)
-                            pendingMetadataEditCompleteCallback = null
+                        onSuccess = {
+                            onComplete(true)
                         },
                         onError = { errorMessage ->
                             Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                            pendingMetadataEditCompleteCallback?.invoke(false)
-                            pendingMetadataEditCompleteCallback = null
+                            onComplete(false)
                         },
-                        onPermissionRequired = { pendingRequest ->
-                            try {
-                                val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                    pendingRequest.intentSender
-                                ).build()
-                                writePermissionLauncher.launch(intentSenderRequest)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, context.getString(R.string.failed_to_request_permission, e.message ?: ""), Toast.LENGTH_LONG).show()
-                                musicViewModel.cancelPendingMetadataWrite()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
-                                pendingMetadataEditCompleteCallback = null
-                            }
-                        }
                     )
                 } catch (e: Exception) {
                     Toast.makeText(context, context.getString(R.string.unexpected_error, e.message ?: ""), Toast.LENGTH_LONG).show()
                     android.util.Log.w("PlaylistDetailScreen", "Metadata update failed for song: ${selectedSongForInfo!!.title}", e)
-                    pendingMetadataEditCompleteCallback?.invoke(false)
-                    pendingMetadataEditCompleteCallback = null
+                    onComplete(false)
                 }
             },
             onShowLyricsEditor = { }

@@ -44,7 +44,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -99,6 +98,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.material3.TextButton
 
 /**
  * Bottom sheet for batch editing metadata tags on multiple selected songs.
@@ -647,67 +647,16 @@ fun BatchEditTagsSheet(
     if (showWarningDialog) {
         AlertDialog(
             onDismissRequest = { showWarningDialog = false },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.bottomsheet_irreversible))
-                }
-            },
-            text = {
-                Column {
-                    Text(
-                        "The changes you're about to make will permanently modify the audio files' metadata.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "This action cannot be undone. Make sure you have a backup if needed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                }
-            },
+            title = { Text(stringResource(R.string.tag_save_library)) },
+            text = { Text(stringResource(R.string.tag_catalog_only)) },
             confirmButton = {
-                Button(
-                    onClick = {
-                        showWarningDialog = false
-                        proceedWithSave()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Warning,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.bottomsheet_proceed))
-                }
+                TextButton(onClick = {
+                    showWarningDialog = false
+                    proceedWithSave()
+                }) { Text(stringResource(R.string.ui_apply)) }
             },
             dismissButton = {
-                OutlinedButton(
-                    onClick = { 
-                        showWarningDialog = false
-                    }
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.ui_cancel))
-                }
+                TextButton(onClick = { showWarningDialog = false }) { Text(stringResource(R.string.ui_cancel)) }
             }
         )
     }

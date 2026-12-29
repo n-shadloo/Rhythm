@@ -8,8 +8,6 @@ package chromahub.rhythm.app.shared.presentation.screens.player
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.SheetValue
@@ -229,21 +227,6 @@ fun PlayerScreen(
     }
 
 
-    val lyricsWritePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            musicViewModel.completeLyricsWriteAfterPermission(
-                onSuccess = { },
-                onError = { errorMessage ->
-                    Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                }
-            )
-        } else {
-            musicViewModel.cancelPendingLyricsWrite()
-            Toast.makeText(context, R.string.materialplayerscreen_permission_denied_could_not, Toast.LENGTH_LONG).show()
-        }
-    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (playerThemeId != "MATERIAL") {
@@ -290,7 +273,6 @@ fun PlayerScreen(
         var showLyricsView by remember { mutableStateOf(false) }
         var showArtistChooserSheet by remember { mutableStateOf(false) }
         var candidateArtists by remember { mutableStateOf<List<Artist>>(emptyList()) }
-        var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
         val playbackSpeed by musicViewModel.playbackSpeed.collectAsState()
         val playbackPitch by musicViewModel.playbackPitch.collectAsState()
@@ -345,44 +327,6 @@ fun PlayerScreen(
                 } else {
                     shareSongAudioFile(context, currentSong)
                 }
-            }
-        }
-        val writePermissionLauncher = rememberLauncherForActivityResult(
-            contract = ActivityResultContracts.StartIntentSenderForResult()
-        ) { result ->
-            if (result.resultCode == android.app.Activity.RESULT_OK) {
-                if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                    musicViewModel.completeBatchMetadataWriteAfterPermission(
-                        onSuccess = {
-                            Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                        },
-                        onError = { errorMessage ->
-                            Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                        }
-                    )
-                } else {
-                    musicViewModel.completeMetadataWriteAfterPermission(
-                        onSuccess = {
-                            Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                            pendingMetadataEditCompleteCallback?.invoke(true)
-                            pendingMetadataEditCompleteCallback = null
-                        },
-                        onError = { errorMessage ->
-                            Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                            pendingMetadataEditCompleteCallback?.invoke(false)
-                            pendingMetadataEditCompleteCallback = null
-                        }
-                    )
-                }
-            } else {
-                if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                    musicViewModel.cancelPendingBatchMetadataWrite()
-                } else {
-                    musicViewModel.cancelPendingMetadataWrite()
-                    pendingMetadataEditCompleteCallback?.invoke(false)
-                    pendingMetadataEditCompleteCallback = null
-                }
-                Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -630,8 +574,7 @@ fun PlayerScreen(
                 onDismiss = { showSongInfoSheet = false },
                 appSettings = appSettings,
                 isStreamingMode = isStreamingMode,
-                onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                    pendingMetadataEditCompleteCallback = onComplete
+                onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                     try {
                         musicViewModel.saveMetadataChanges(
                             song = song,
@@ -644,38 +587,18 @@ fun PlayerScreen(
                             artworkUri = artworkUri,
                             removeArtwork = removeArtwork,
                             albumArtist = albumArtist,
-                            composer = composer,
                             discNumber = discNumber,
-                            onSuccess = { fileWriteSucceeded ->
-                                if (fileWriteSucceeded) {
-                                    Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
-                                }
-                                pendingMetadataEditCompleteCallback?.invoke(true)
-                                pendingMetadataEditCompleteCallback = null
+                            onSuccess = {
+                                onComplete(true)
                             },
                             onError = { errorMessage ->
                                 Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
-                                pendingMetadataEditCompleteCallback = null
+                                onComplete(false)
                             },
-                            onPermissionRequired = { pendingRequest ->
-                                try {
-                                    val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                        pendingRequest.intentSender
-                                    ).build()
-                                    writePermissionLauncher.launch(intentSenderRequest)
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, context.getString(R.string.failed_to_request_permission, e.message ?: ""), Toast.LENGTH_LONG).show()
-                                    musicViewModel.cancelPendingMetadataWrite()
-                                    pendingMetadataEditCompleteCallback?.invoke(false)
-                                    pendingMetadataEditCompleteCallback = null
-                                }
-                            }
                         )
                     } catch (e: Exception) {
                         Toast.makeText(context, context.getString(R.string.unexpected_error, e.message ?: ""), Toast.LENGTH_LONG).show()
-                        pendingMetadataEditCompleteCallback?.invoke(false)
-                        pendingMetadataEditCompleteCallback = null
+                        onComplete(false)
                         android.util.Log.w("PlayerScreen", "Metadata update failed for song: ${song.title}", e)
                     }
                 },
@@ -970,7 +893,6 @@ fun PlayerScreen(
             songTitle = song?.title ?: stringResource(R.string.common_unknown),
             initialTimeOffset = lyricsTimeOffset,
             song = song,
-            isStreamingMode = isStreamingMode,
             onDismiss = { showLyricsEditorDialog = false },
             onSave = { editedLyrics, timeOffset, format ->
                 song?.let { musicViewModel.saveEditedLyrics(it.id, editedLyrics, timeOffset, format) }
@@ -978,26 +900,6 @@ fun PlayerScreen(
             onRefresh = {
                 musicViewModel.clearLyricsCacheAndRefetch()
             },
-            onEmbedInFile = { editedLyrics ->
-                musicViewModel.embedLyricsInFile(
-                    lyrics = editedLyrics,
-                    onPermissionRequired = { pendingRequest ->
-                        try {
-                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                pendingRequest.intentSender
-                            ).build()
-                            lyricsWritePermissionLauncher.launch(intentSenderRequest)
-                        } catch (e: Exception) {
-                            Toast.makeText(
-                                context,
-                                "Failed to request permission: ${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            musicViewModel.cancelPendingLyricsWrite()
-                        }
-                    }
-                )
-            }
         )
     }
 }

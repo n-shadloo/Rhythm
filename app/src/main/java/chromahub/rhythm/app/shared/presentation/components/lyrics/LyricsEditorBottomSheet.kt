@@ -178,11 +178,9 @@ fun LyricsEditorBottomSheet(
     songTitle: String,
     initialTimeOffset: Int = 0,
     song: Song? = null,
-    isStreamingMode: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (String, Int, String) -> Unit,
     onRefresh: () -> Unit = {},
-    onEmbedInFile: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -1195,32 +1193,7 @@ fun LyricsEditorBottomSheet(
                         )
                     }
 
-                    // Embed in File is local-only — streaming songs have no writable file.
-                    if (!isStreamingMode) {
-                        Spacer(modifier = Modifier.height(12.dp))
 
-                        RhythmGroupedButton(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 24.dp),
-                            size = RhythmButtonSize.Large
-                        ) {
-                            RhythmButtonWeighted(
-                                onClick = {
-                                    HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                                    if (editedLyrics.isNotBlank()) {
-                                        onEmbedInFile(editedLyrics)
-                                    }
-                                },
-                                weight = 1f,
-                                isFirst = true,
-                                isLast = true,
-                                enabled = editedLyrics.isNotBlank(),
-                                icon = RhythmIcons.MusicNote,
-                                text = context.getString(R.string.bottomsheet_lyrics_embed)
-                            )
-                        }
-                    }
             }
         }
 

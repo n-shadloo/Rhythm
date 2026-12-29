@@ -46,6 +46,12 @@ interface RecordingDao {
     @Query("SELECT * FROM personal_bindings WHERE recordingId=:id AND active=1")
     suspend fun binding(id: String): AssetBinding?
 
+    @Query("SELECT * FROM personal_bindings WHERE recordingId=:id AND version=:version")
+    suspend fun historicalBinding(id: String, version: Long): AssetBinding?
+
+    @Query("SELECT recordingId FROM personal_bindings WHERE active=1 AND fileKey=:key")
+    suspend fun ownersOfFile(key: String): List<String>
+
     @Query("SELECT recordingId FROM personal_bindings WHERE locator=:uri AND active=1")
     suspend fun owners(uri: String): List<String>
 

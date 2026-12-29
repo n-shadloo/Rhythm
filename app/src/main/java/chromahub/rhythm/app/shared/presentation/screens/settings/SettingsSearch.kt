@@ -1835,15 +1835,6 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             settingKey = "keepScreenOnLyrics"
         ))
         add(SearchableSettingItem(
-            id = "embed_lyrics_in_file",
-            title = context.getString(R.string.settings_embed_lyrics_in_file),
-            description = context.getString(R.string.settings_embed_lyrics_in_file_desc),
-            keywords = listOf("embed", "lyrics", "file", "metadata", "write", "save", "tag", "id3"),
-            icon = RhythmIcons.MusicNote,
-            route = SettingsRoutes.LYRICS,
-            parentScreen = context.getString(R.string.settings_lyrics_source)
-        ))
-        add(SearchableSettingItem(
             id = "lyrics_alignment",
             title = context.getString(R.string.settings_lyrics_alignment),
             description = context.getString(R.string.settings_lyrics_alignment_desc),

@@ -52,6 +52,7 @@ internal class LyricsRepositoryDelegate(
                 val binding = checkNotNull(db.recordingDao().binding(id))
                 check(binding.asset.installation == installation && dao.owner(id) == null)
                 val revision = dao.lyricRevision(id) + 1
+                val timing = dao.timing(id, binding.asset.sha256) ?: binding.asset.sha256
                 val key = "edit/$id/$revision"
                 val work = RecordingWork(key, "edit", installation, revision.toString())
                 val child = WorkEffect(key, "lyrics", digest)
@@ -61,7 +62,7 @@ internal class LyricsRepositoryDelegate(
                     listOf(WorkSubject(key, id, record.revision, record.metadataRevision, binding.version)),
                     listOf(child))
                 dao.append(parts.mapIndexed { index, text ->
-                    LyricPart(id, revision, index, binding.asset.sha256, offsetMs, digest, text)
+                    LyricPart(id, revision, index, timing, offsetMs, digest, text)
                 })
                 val saved = checkNotNull(read(id))
                 dao.update(child.copy(state = "verified", attempts = 1, observed = digest))
@@ -78,7 +79,8 @@ internal class LyricsRepositoryDelegate(
         val bytes = Base64.getDecoder().decode(parts.joinToString("") { it.payload })
         check(BackupArchive.sha256Hex(bytes) == first.digest)
         val json = JSONObject(bytes.decodeToString())
-        val sameTiming = db.recordingDao().binding(id)?.asset?.sha256 == first.timing
+        val audio = db.recordingDao().binding(id)?.asset?.sha256
+        val sameTiming = audio != null && (audio == first.timing || dao.timing(id, audio) == first.timing)
         return LyricsData(
             json.opt("plain") as? String,
             if (sameTiming) json.opt("synced") as? String else null,

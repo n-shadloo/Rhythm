@@ -17,9 +17,6 @@ import android.provider.Settings
 import android.util.Log
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.IntentSenderRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -77,7 +74,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -231,7 +227,6 @@ private class MaterialPlayerUiState {
     var showPlaybackPitchDialog by mutableStateOf(false)
     var showBookmarksSheet by mutableStateOf(false)
     var showMaterialControlsOrderSheet by mutableStateOf(false)
-    var pendingMetadataEditCompleteCallback by mutableStateOf<((Boolean) -> Unit)?>(null)
     var isAutoFetchingMissingArtwork by mutableStateOf(false)
     var fetchedAutoArtworkUriStr by mutableStateOf<String?>(null)
     var showAutoFetchEmbedDialog by mutableStateOf(false)
@@ -1645,60 +1640,7 @@ private fun MaterialPlayerMetadataAndDeviceModals(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                musicViewModel.completeBatchMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    }
-                )
-            } else {
-                musicViewModel.completeMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                        uiState.pendingMetadataEditCompleteCallback?.invoke(true)
-                        uiState.pendingMetadataEditCompleteCallback = null
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                        uiState.pendingMetadataEditCompleteCallback?.invoke(false)
-                        uiState.pendingMetadataEditCompleteCallback = null
-                    }
-                )
-            }
-        } else {
-            if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                musicViewModel.cancelPendingBatchMetadataWrite()
-            } else {
-                musicViewModel.cancelPendingMetadataWrite()
-                uiState.pendingMetadataEditCompleteCallback?.invoke(false)
-                uiState.pendingMetadataEditCompleteCallback = null
-            }
-            Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
-        }
-    }
 
-    val lyricsWritePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            musicViewModel.completeLyricsWriteAfterPermission(
-                onSuccess = {},
-                onError = { errorMessage ->
-                    Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                }
-            )
-        } else {
-            musicViewModel.cancelPendingLyricsWrite()
-            Toast.makeText(context, R.string.materialplayerscreen_permission_denied_could_not, Toast.LENGTH_LONG).show()
-        }
-    }
 
     if (uiState.showSongInfoSheet && song != null) {
         SongInfoBottomSheet(
@@ -1706,8 +1648,7 @@ private fun MaterialPlayerMetadataAndDeviceModals(
             onDismiss = { uiState.showSongInfoSheet = false },
             appSettings = appSettings,
             isStreamingMode = isStreamingMode,
-            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                uiState.pendingMetadataEditCompleteCallback = onComplete
+            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                 try {
                     musicViewModel.saveMetadataChanges(
                         song = song,
@@ -1720,36 +1661,18 @@ private fun MaterialPlayerMetadataAndDeviceModals(
                         artworkUri = artworkUri,
                         removeArtwork = removeArtwork,
                         albumArtist = albumArtist,
-                        composer = composer,
                         discNumber = discNumber,
-                        onSuccess = { fileWriteSucceeded ->
-                            if (fileWriteSucceeded) {
-                                Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
-                            }
-                            uiState.pendingMetadataEditCompleteCallback?.invoke(true)
-                            uiState.pendingMetadataEditCompleteCallback = null
+                        onSuccess = {
+                            onComplete(true)
                         },
                         onError = { errorMessage ->
                             Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                            uiState.pendingMetadataEditCompleteCallback?.invoke(false)
-                            uiState.pendingMetadataEditCompleteCallback = null
+                            onComplete(false)
                         },
-                        onPermissionRequired = { pendingRequest ->
-                            try {
-                                val intentSenderRequest = IntentSenderRequest.Builder(pendingRequest.intentSender).build()
-                                writePermissionLauncher.launch(intentSenderRequest)
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "Failed to request permission: ${e.message}", Toast.LENGTH_LONG).show()
-                                musicViewModel.cancelPendingMetadataWrite()
-                                uiState.pendingMetadataEditCompleteCallback?.invoke(false)
-                                uiState.pendingMetadataEditCompleteCallback = null
-                            }
-                        }
                     )
                 } catch (e: Exception) {
                     Toast.makeText(context, "Unexpected error: ${e.message}", Toast.LENGTH_LONG).show()
-                    uiState.pendingMetadataEditCompleteCallback?.invoke(false)
-                    uiState.pendingMetadataEditCompleteCallback = null
+                    onComplete(false)
                     Log.w("MaterialPlayerScreen", "Metadata update failed for song: ${song.title}", e)
                 }
             },
@@ -1795,7 +1718,6 @@ private fun MaterialPlayerMetadataAndDeviceModals(
             songTitle = song?.title ?: stringResource(R.string.common_unknown),
             initialTimeOffset = lyricsTimeOffset,
             song = song,
-            isStreamingMode = isStreamingMode,
             onDismiss = { uiState.showLyricsEditorDialog = false },
             onSave = { editedLyrics, timeOffset, format ->
                 song?.let { musicViewModel.saveEditedLyrics(it.id, editedLyrics, timeOffset, format) }
@@ -1803,20 +1725,6 @@ private fun MaterialPlayerMetadataAndDeviceModals(
             onRefresh = {
                 musicViewModel.clearLyricsCacheAndRefetch()
             },
-            onEmbedInFile = { editedLyrics ->
-                musicViewModel.embedLyricsInFile(
-                    lyrics = editedLyrics,
-                    onPermissionRequired = { pendingRequest ->
-                        try {
-                            val intentSenderRequest = IntentSenderRequest.Builder(pendingRequest.intentSender).build()
-                            lyricsWritePermissionLauncher.launch(intentSenderRequest)
-                        } catch (e: Exception) {
-                            Toast.makeText(context, "Failed to request permission: ${e.message}", Toast.LENGTH_LONG).show()
-                            musicViewModel.cancelPendingLyricsWrite()
-                        }
-                    }
-                )
-            }
         )
     }
 
@@ -1881,7 +1789,7 @@ private fun MaterialPlayerMetadataAndDeviceModals(
             },
             text = {
                 Text(
-                    text = stringResource(R.string.expressiveplayerscreen_artwork_auto_fetched_msg, dialogSong?.title ?: ""),
+                    text = stringResource(R.string.tag_catalog_only),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1894,62 +1802,6 @@ private fun MaterialPlayerMetadataAndDeviceModals(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            uiState.showAutoFetchEmbedDialog = false
-                            val uriStr = uiState.fetchedAutoArtworkUriStr
-                            val currentSong = dialogSong
-                            uiState.pendingAutoFetchSong = null
-                            uiState.fetchedAutoArtworkUriStr = null
-                            if (currentSong != null) {
-                                val artUri = uriStr?.toUri()
-                                musicViewModel.saveMetadataChanges(
-                                    song = currentSong,
-                                    title = currentSong.title,
-                                    artist = currentSong.artist,
-                                    album = currentSong.album,
-                                    genre = currentSong.genre ?: "",
-                                    year = currentSong.year,
-                                    trackNumber = currentSong.trackNumber,
-                                    artworkUri = artUri,
-                                    onSuccess = { fileWritten ->
-                                        val msgRes = if (fileWritten) {
-                                            R.string.expressiveplayerscreen_artwork_embedded_toast
-                                        } else {
-                                            R.string.expressiveplayerscreen_artwork_applied_toast
-                                        }
-                                        Toast.makeText(context, context.getString(msgRes), Toast.LENGTH_SHORT).show()
-                                    },
-                                    onError = { err ->
-                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                    },
-                                    onPermissionRequired = { pendingRequest ->
-                                        try {
-                                            val intentSenderRequest = IntentSenderRequest.Builder(pendingRequest.intentSender).build()
-                                            writePermissionLauncher.launch(intentSenderRequest)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.failed_to_request_permission, e.message ?: ""),
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                            musicViewModel.cancelPendingMetadataWrite()
-                                        }
-                                    }
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbolIcon("cloud_download", filled = true),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.expressiveplayerscreen_embed_in_file))
-                    }
-
                     OutlinedButton(
                         onClick = {
                             uiState.showAutoFetchEmbedDialog = false

@@ -109,15 +109,21 @@ internal fun SongEntity.changedFields(next: SongEntity): Set<Field> {
     return if (albumId == next.albumId) changed else changed + Field.ALBUM
 }
 
+private suspend fun RhythmDatabase.previousArtwork(song: SongEntity, next: SongEntity) =
+    if (next.artist != song.artist || next.albumArtist != song.albumArtist)
+        artistDao().lastArtwork(song.id).associate {
+            (if (it.groupByAlbumArtist) "1" else "0") + it.name to checkNotNull(it.artworkUri)
+        } else emptyMap()
+
 internal suspend fun RhythmDatabase.lockManual(before: Recording, song: SongEntity) {
     val changed = before.song.changedFields(song)
-    if (changed.isEmpty()) return
+    if (before.song == song) return
     val dao = recordingDao()
     val old = dao.metadata(song.id)?.read()?.state ?: ReviewState()
-    val state = old.copy(locked = old.locked + changed, pending = null, undo = null,
+    val state = old.copy(locked = old.locked + changed, pending = null, undo = before.metadataRevision + 1,
         date = old.date.takeUnless { Field.DATE in changed })
     logMetadata(before, Entry(dao.binding(song.id)?.version, Credits(before.song), before.song.trackNumber,
-        before.song.discNumber, null, emptyMap(), state, "manual"))
+        before.song.discNumber, null, emptyMap(), state, "manual", artwork = previousArtwork(before.song, song)))
 }
 
 internal suspend fun RhythmDatabase.lockedFields(id: String) =
@@ -195,12 +201,8 @@ internal suspend fun RhythmDatabase.decide(
             dao.insertFront(ReleaseFront(image.proposed, Base64.getEncoder().encodeToString(front.bytes)))
         }
     }
-    val artwork = if (next.artist != song.artist || next.albumArtist != song.albumArtist)
-        artistDao().lastArtwork(song.id).associate {
-            (if (it.groupByAlbumArtist) "1" else "0") + it.name to checkNotNull(it.artworkUri)
-        } else emptyMap()
     publish(settings, target.record, next, Entry(target.binding, Credits(song), song.trackNumber, song.discNumber,
-        review, decisions, state, "review", artwork = artwork))
+        review, decisions, state, "review", artwork = previousArtwork(song, next)))
     true
 }
 
@@ -213,7 +215,7 @@ internal suspend fun RhythmDatabase.undoReview(context: Context, settings: AppSe
         val dao = recordingDao()
         val entry = checkNotNull(dao.metadata(song.id, revision + 1)?.takeIf { it.revision == revision }).read()
         val state = dao.metadata(song.id, revision)?.read()?.state ?: ReviewState()
-        check(entry.action == "review")
+        check(entry.action in setOf("review", "manual"))
         val previous = entry.before.applyTo(song).copy(trackNumber = entry.track, discNumber = entry.disc)
         publish(settings, target.record, previous, Entry(target.binding, Credits(song), song.trackNumber,
             song.discNumber, null, emptyMap(), state, "undo/$revision"))
@@ -222,3 +224,15 @@ internal suspend fun RhythmDatabase.undoReview(context: Context, settings: AppSe
         }
         true
     }
+
+// Only changes from the reviewed revision can be proposed for the physical file.
+internal suspend fun RhythmDatabase.approvedTags(record: Recording, binding: Long): Map<String, String> {
+    val revision = recordingDao().metadata(record.song.id) ?: return emptyMap()
+    if (revision.revision != record.metadataRevision) return emptyMap()
+    val entry = revision.read()
+    if (entry.binding != binding || entry.action !in setOf("manual", "review")) return emptyMap()
+    val changed = entry.before.applyTo(record.song).changedFields(record.song)
+    return changed.filter { it in setOf(Field.TITLE, Field.ALBUM) &&
+        (entry.action == "manual" || entry.decisions[it] == Decision.ACCEPT) }
+        .associate { it.name to checkNotNull(record.song.fields()[it]) }.filterValues { it.isNotBlank() }
+}

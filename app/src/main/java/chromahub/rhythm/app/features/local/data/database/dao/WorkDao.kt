@@ -42,6 +42,31 @@ interface WorkDao {
     @Query("""SELECT count(*) FROM personal_operations WHERE generation=:generation AND state!='verified'""")
     suspend fun unfinished(generation: String): Int
 
+    @Query("""SELECT o.* FROM personal_operations o JOIN personal_subjects s ON s.operation=o.id
+        WHERE o.kind='flac-v1' AND o.installation=:installation AND s.subject=:id
+        AND o.state IN ('running','verified','restored','disposing') ORDER BY o.rowid DESC""")
+    suspend fun tags(installation: String, id: String): List<RecordingWork>
+
+    @Query("""SELECT count(*) FROM personal_deletions WHERE songId=:id
+        AND stage IN ('intent','consent','provider')""")
+    suspend fun deleting(id: String): Int
+
+    data class Timing(val id: String, val digest: String, val original: String)
+
+    @Query("""SELECT s.subject AS id, e.expected AS digest, t.expected AS original
+        FROM personal_operations o JOIN personal_subjects s ON o.id=s.operation
+        JOIN personal_effects e ON o.id=e.operation AND e.name='staged'
+        JOIN personal_effects t ON o.id=t.operation AND t.name='timing'
+        WHERE s.subject IN (:ids) AND o.kind='flac-v1' AND e.state='verified'
+        AND t.state='verified' ORDER BY o.rowid""")
+    suspend fun timings(ids: List<String>): List<Timing>
+
+    suspend fun timing(id: String, digest: String) = timings(listOf(id)).lastOrNull { it.digest == digest }?.original
+
+    @Query("""SELECT * FROM personal_operations WHERE kind='flac-v1' AND installation=:installation
+        AND state IN ('running','disposing')""")
+    suspend fun interruptedTags(installation: String): List<RecordingWork>
+
     @Insert suspend fun append(parts: List<LyricPart>)
 
     @Query("SELECT COALESCE(MAX(revision),0) FROM personal_lyrics WHERE recordingId=:id")

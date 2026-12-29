@@ -29,15 +29,12 @@ import java.io.File
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import android.app.Activity
 import android.content.pm.PackageManager
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import android.Manifest
 import android.os.Build
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import kotlin.collections.sortedBy
 import kotlin.collections.mutableListOf
@@ -460,48 +457,8 @@ fun LibraryScreen(
     var operationInProgress by remember { mutableStateOf("") }
     var operationResult by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
     
-    val pendingWriteRequest by musicViewModel.pendingWriteRequest.collectAsState()
     
-    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                musicViewModel.completeBatchMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    }
-                )
-            } else {
-                musicViewModel.completeMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                        pendingMetadataEditCompleteCallback?.invoke(true)
-                        pendingMetadataEditCompleteCallback = null
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                        pendingMetadataEditCompleteCallback?.invoke(false)
-                        pendingMetadataEditCompleteCallback = null
-                    }
-                )
-            }
-        } else {
-            if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                musicViewModel.cancelPendingBatchMetadataWrite()
-            } else {
-                musicViewModel.cancelPendingMetadataWrite()
-                pendingMetadataEditCompleteCallback?.invoke(false)
-                pendingMetadataEditCompleteCallback = null
-            }
-            Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
-        }
-    }
     
     var operationProgressText by remember { mutableStateOf("") }
     var operationError by remember { mutableStateOf<String?>(null) }
@@ -749,8 +706,7 @@ fun LibraryScreen(
             onToggleDownload = if (displaySongIsStreaming) ({
                 onStreamingToggleDownload?.invoke(displaySong)
             }) else null,
-            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                pendingMetadataEditCompleteCallback = onComplete
+            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                 musicViewModel.saveMetadataChanges(
                     song = displaySong,
                     title = title,
@@ -762,37 +718,14 @@ fun LibraryScreen(
                     artworkUri = artworkUri,
                     removeArtwork = removeArtwork,
                     albumArtist = albumArtist,
-                    composer = composer,
                     discNumber = discNumber,
-                    onSuccess = { fileWriteSucceeded ->
-                        if (fileWriteSucceeded) {
-                            Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
-                        }
-                        pendingMetadataEditCompleteCallback?.invoke(true)
-                        pendingMetadataEditCompleteCallback = null
+                    onSuccess = {
+                        onComplete(true)
                     },
                     onError = { errorMessage ->
                         Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                        pendingMetadataEditCompleteCallback?.invoke(false)
-                        pendingMetadataEditCompleteCallback = null
+                        onComplete(false)
                     },
-                    onPermissionRequired = { pendingRequest ->
-                        try {
-                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                pendingRequest.intentSender
-                            ).build()
-                            writePermissionLauncher.launch(intentSenderRequest)
-                        } catch (e: Exception) {
-                            Toast.makeText(
-                                context,
-                                "Failed to request permission: ${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            musicViewModel.cancelPendingMetadataWrite()
-                            pendingMetadataEditCompleteCallback?.invoke(false)
-                            pendingMetadataEditCompleteCallback = null
-                        }
-                    }
                 )
             }
         )
@@ -1016,16 +949,6 @@ fun LibraryScreen(
                     removeArtwork = removeArtwork,
                     onProgress = onProgress,
                     onComplete = onComplete,
-                    onPermissionRequired = { pendingRequest ->
-                        try {
-                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                pendingRequest.intentSender
-                            ).build()
-                            writePermissionLauncher.launch(intentSenderRequest)
-                        } catch (e: Exception) {
-                            Log.e("LibraryScreen", "Failed to launch batch write request permission", e)
-                        }
-                    }
                 )
             }
         )

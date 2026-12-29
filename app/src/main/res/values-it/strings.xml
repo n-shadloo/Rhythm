@@ -917,9 +917,6 @@
     <string name="bottomsheet_lyrics_later">Più tardi</string>
     <string name="bottomsheet_lyrics_load">Carica testi</string>
     <string name="bottomsheet_lyrics_save">Salva testo</string>
-    <string name="bottomsheet_lyrics_embed">Incorpora nel file</string>
-    <string name="lyrics_embed_success">Testi incorporati correttamente nel file</string>
-    <string name="lyrics_embed_failed">Impossibile incorporare il testo nel file</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Impostare una durata temporale specifica</string>
     <string name="bottomsheet_timer_custom_title">Imposta l\'ora personalizzata</string>
@@ -1662,8 +1659,6 @@
     <string name="settings_lyrics_show_translation_desc">Visualizza i testi tradotti quando disponibili</string>
     <string name="settings_lyrics_show_romanization">Mostra romanizzazione</string>
     <string name="settings_lyrics_show_romanization_desc">Visualizza i testi romanizzati quando disponibili</string>
-    <string name="settings_embed_lyrics_in_file">Incorpora testi nel file</string>
-    <string name="settings_embed_lyrics_in_file_desc">Scrivi i testi direttamente nei metadati del file audio</string>
     <string name="settings_playback_pitch">Tonalità di riproduzione</string>
     <string name="settings_player_gradient">Sovrapposizione gradiente</string>
     <string name="settings_player_gradient_desc">Mostra la sovrapposizione del gradiente sulla copertina dell\'album</string>
@@ -1773,10 +1768,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">L\'ordine delle sezioni e la visibilità sono ripristinati ai valori predefiniti</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Ordine e visibilità della sezione Home salvati</string>
     <string name="languageswitcher_select_language">Seleziona la lingua</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadati salvati con successo!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Autorizzazione negata. Modifiche salvate solo nella libreria.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadati salvati correttamente nel file!</string>
-    <string name="localnavigation_permission_required_to_modify">Autorizzazione richiesta per modificare i metadati del file</string>
     <string name="localnavigation_stats">Statistiche</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Scegli una melodia da aggiungere…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Tocca i brani per selezionarne più di uno, quindi aggiungili tutti in una volta</string>
@@ -1840,7 +1831,6 @@
     <string name="songinfobottomsheet_song_artwork">Illustrazione della canzone</string>
     <string name="songinfobottomsheet_details">Dettagli</string>
     <string name="songinfobottomsheet_change_artwork">Cambia la grafica</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Opera recuperata con successo! Fai clic su Salva per incorporare.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Impossibile scaricare la grafica dall\'URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Nessuna copertina trovata online per questa canzone</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Servizio online API non disponibile</string>
@@ -1895,7 +1885,6 @@
     <string name="universalsearchscreen_artist_not_found">Artista non trovato</string>
     <string name="expressiveplayerscreen_more">Di più</string>
     <string name="expressiveplayerscreen_device">Dispositivo</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Autorizzazione negata. Impossibile incorporare il testo.</string>
     <string name="materialplayerscreen_unable_to_share_file">Impossibile condividere il file</string>
     <string name="playerscreen_select_artist">Seleziona artista</string>
     <string name="playerscreen_open_artist">Apri Artista</string>
@@ -1974,7 +1963,6 @@
     <string name="added_to_queue">%1$s aggiunto alla coda</string>
     <string name="added_to_queue_simple">Aggiunto alla coda: %1$s</string>
     <string name="playing_next_simple">Prossima riproduzione: %1$s</string>
-    <string name="failed_to_request_permission">Impossibile richiedere l\'autorizzazione: %1$s</string>
     <string name="unexpected_error">Errore imprevisto: %1$s</string>
     <string name="album_artwork_description">Copertina dell\'album per %1$s</string>
     <string name="error_fetching_artwork">Errore durante il recupero dell\'opera d\'arte: %1$s</string>

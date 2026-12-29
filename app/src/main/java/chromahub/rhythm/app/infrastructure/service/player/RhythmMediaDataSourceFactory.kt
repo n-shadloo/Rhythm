@@ -59,7 +59,7 @@ object RhythmMediaDataSourceFactory {
         val baseDataSourceFactory = DefaultDataSource.Factory(appContext, cacheDataSourceFactory)
 
         return ResolvingDataSource.Factory(
-            baseDataSourceFactory,
+            AudioLeases.guard(baseDataSourceFactory),
             object : ResolvingDataSource.Resolver {
                 override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
                     val key = dataSpec.key

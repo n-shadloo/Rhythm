@@ -906,9 +906,6 @@
     <string name="bottomsheet_lyrics_later">Senare</string>
     <string name="bottomsheet_lyrics_load">Ladda sångtexter</string>
     <string name="bottomsheet_lyrics_save">Spara sångtexter</string>
-    <string name="bottomsheet_lyrics_embed">Bädda in i fil</string>
-    <string name="lyrics_embed_success">Sångtexter har bäddats in i filen</string>
-    <string name="lyrics_embed_failed">Det gick inte att bädda in texten i filen</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Ställ in en specifik tidslängd</string>
     <string name="bottomsheet_timer_custom_title">Ställ in anpassad tid</string>
@@ -1647,8 +1644,6 @@
     <string name="settings_lyrics_show_translation_desc">Visa översatta texter när de är tillgängliga</string>
     <string name="settings_lyrics_show_romanization">Visa romanisering</string>
     <string name="settings_lyrics_show_romanization_desc">Visa romaniserade texter när de är tillgängliga</string>
-    <string name="settings_embed_lyrics_in_file">Bädda in texter i fil</string>
-    <string name="settings_embed_lyrics_in_file_desc">Skriv texter direkt i ljudfilens metadata</string>
     <string name="settings_playback_pitch">Playback Pitch</string>
     <string name="settings_player_gradient">Gradient Overlay</string>
     <string name="settings_player_gradient_desc">Visa övertoningsöverlägg på albumomslag</string>
@@ -1758,10 +1753,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Sektionsordning och synlighet återställs till standard</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Hemsektionens ordning och synlighet har sparats</string>
     <string name="languageswitcher_select_language">Välj språk</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadata har sparats!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Tillstånd nekad. Ändringar sparas endast i biblioteket.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadata har sparats i filen!</string>
-    <string name="localnavigation_permission_required_to_modify">Tillstånd krävs för att ändra filmetadata</string>
     <string name="localnavigation_stats">Statistik</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Välj en låt att lägga till…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Tryck på låtar för att välja flera och lägg sedan till alla samtidigt</string>
@@ -1825,7 +1816,6 @@
     <string name="songinfobottomsheet_song_artwork">Sångkonstverk</string>
     <string name="songinfobottomsheet_details">Detaljer</string>
     <string name="songinfobottomsheet_change_artwork">Ändra konstverk</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Konstverket har hämtats! Klicka på Spara för att bädda in.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Det gick inte att ladda ner konstverk från URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Inget konstverk hittades för den här låten online</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Onlinetjänsten API är inte tillgänglig</string>
@@ -1880,7 +1870,6 @@
     <string name="universalsearchscreen_artist_not_found">Artisten hittades inte</string>
     <string name="expressiveplayerscreen_more">Mer</string>
     <string name="expressiveplayerscreen_device">Enhet</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Tillstånd nekad. Det gick inte att bädda in texten.</string>
     <string name="materialplayerscreen_unable_to_share_file">Det går inte att dela filen</string>
     <string name="playerscreen_select_artist">Välj artist</string>
     <string name="playerscreen_open_artist">Öppna artist</string>
@@ -1958,7 +1947,6 @@
     <string name="added_to_queue">%1$s har lagts till i kön</string>
     <string name="added_to_queue_simple">Lades till i kön: %1$s</string>
     <string name="playing_next_simple">Spelar nästa: %1$s</string>
-    <string name="failed_to_request_permission">Det gick inte att begära tillstånd: %1$s</string>
     <string name="unexpected_error">Oväntat fel: %1$s</string>
     <string name="album_artwork_description">Albumomslag för %1$s</string>
     <string name="error_fetching_artwork">Fel vid hämtning av konstverk: %1$s</string>

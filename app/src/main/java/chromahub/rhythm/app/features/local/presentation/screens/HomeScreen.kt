@@ -31,8 +31,6 @@ import chromahub.rhythm.app.util.rememberOffMain
 import chromahub.rhythm.app.shared.presentation.viewmodel.rememberMusicViewModel
 
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -352,50 +350,8 @@ fun HomeScreen(
         }
     }
 
-    // Pending write request for metadata editing (Android 11+)
-    val pendingWriteRequest by musicViewModel.pendingWriteRequest.collectAsState()
 
-    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
-    // Write permission launcher for Android 11+ metadata editing
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                musicViewModel.completeBatchMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    }
-                )
-            } else {
-                musicViewModel.completeMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                        pendingMetadataEditCompleteCallback?.invoke(true)
-                        pendingMetadataEditCompleteCallback = null
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                        pendingMetadataEditCompleteCallback?.invoke(false)
-                        pendingMetadataEditCompleteCallback = null
-                    }
-                )
-            }
-        } else {
-            if (musicViewModel.pendingBatchWriteRequest.value != null) {
-                musicViewModel.cancelPendingBatchMetadataWrite()
-            } else {
-                musicViewModel.cancelPendingMetadataWrite()
-                pendingMetadataEditCompleteCallback?.invoke(false)
-                pendingMetadataEditCompleteCallback = null
-            }
-            Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
-        }
-    }
 
     // Select featured content from all albums (enhanced selection)
     val featuredContent = albums
@@ -467,8 +423,7 @@ fun HomeScreen(
                     }
                 }
             }) else null,
-            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                pendingMetadataEditCompleteCallback = onComplete
+            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                 musicViewModel.saveMetadataChanges(
                     song = selectedSongForPlaylist!!,
                     title = title,
@@ -480,37 +435,14 @@ fun HomeScreen(
                     artworkUri = artworkUri,
                     removeArtwork = removeArtwork,
                     albumArtist = albumArtist,
-                    composer = composer,
                     discNumber = discNumber,
-                    onSuccess = { fileWriteSucceeded ->
-                        if (fileWriteSucceeded) {
-                            Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
-                        }
-                        pendingMetadataEditCompleteCallback?.invoke(true)
-                        pendingMetadataEditCompleteCallback = null
+                    onSuccess = {
+                        onComplete(true)
                     },
                     onError = { errorMessage ->
                         Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                        pendingMetadataEditCompleteCallback?.invoke(false)
-                        pendingMetadataEditCompleteCallback = null
+                        onComplete(false)
                     },
-                    onPermissionRequired = { pendingRequest ->
-                        try {
-                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                pendingRequest.intentSender
-                            ).build()
-                            writePermissionLauncher.launch(intentSenderRequest)
-                        } catch (e: Exception) {
-                            Toast.makeText(
-                                context,
-                                "Failed to request permission: ${e.message}",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            musicViewModel.cancelPendingMetadataWrite()
-                            pendingMetadataEditCompleteCallback?.invoke(false)
-                            pendingMetadataEditCompleteCallback = null
-                        }
-                    }
                 )
             }
         )

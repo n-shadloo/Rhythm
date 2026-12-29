@@ -906,9 +906,6 @@
     <string name="bottomsheet_lyrics_later">Später</string>
     <string name="bottomsheet_lyrics_load">Liedtext laden</string>
     <string name="bottomsheet_lyrics_save">Liedtext speichern</string>
-    <string name="bottomsheet_lyrics_embed">In Datei einbetten</string>
-    <string name="lyrics_embed_success">Liedtext erfolgreich in Datei eingebettet</string>
-    <string name="lyrics_embed_failed">Liedtext konnte nicht in die Datei eingebettet werden</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Legen Sie eine bestimmte Zeitdauer fest</string>
     <string name="bottomsheet_timer_custom_title">Benutzerdefinierte Zeit einstellen</string>
@@ -1647,8 +1644,6 @@
     <string name="settings_lyrics_show_translation_desc">Übersetzte Liedtexte anzeigen, sofern verfügbar</string>
     <string name="settings_lyrics_show_romanization">Romanisierung anzeigen</string>
     <string name="settings_lyrics_show_romanization_desc">Romanisierte Liedtexte anzeigen, sofern verfügbar</string>
-    <string name="settings_embed_lyrics_in_file">Liedtext in Datei einbetten</string>
-    <string name="settings_embed_lyrics_in_file_desc">Schreiben Sie Liedtexte direkt in die Metadaten der Audiodatei</string>
     <string name="settings_playback_pitch">Wiedergabe-Tonhöhe</string>
     <string name="settings_player_gradient">Verlaufsüberlagerung</string>
     <string name="settings_player_gradient_desc">Verlaufsüberlagerung auf Albumcover anzeigen</string>
@@ -1758,10 +1753,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Abschnittsreihenfolge und Sichtbarkeit auf Standard zurückgesetzt</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Reihenfolge und Sichtbarkeit des Startbereichs gespeichert</string>
     <string name="languageswitcher_select_language">Sprache auswählen</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadaten erfolgreich gespeichert!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Genehmigung verweigert. Änderungen werden nur in der Bibliothek gespeichert.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadaten erfolgreich in Datei gespeichert!</string>
-    <string name="localnavigation_permission_required_to_modify">Zum Ändern von Dateimetadaten ist eine Berechtigung erforderlich</string>
     <string name="localnavigation_stats">Statistiken</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Wählen Sie eine Melodie zum Hinzufügen …</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Tippen Sie auf Songs, um mehrere auszuwählen, und fügen Sie sie dann alle auf einmal hinzu</string>
@@ -1825,7 +1816,6 @@
     <string name="songinfobottomsheet_song_artwork">Song-Artwork</string>
     <string name="songinfobottomsheet_details">Einzelheiten</string>
     <string name="songinfobottomsheet_change_artwork">Bildmaterial ändern</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Bildmaterial erfolgreich abgerufen! Klicken Sie zum Einbetten auf Speichern.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Das Herunterladen des Bildmaterials von der URL ist fehlgeschlagen</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Für dieses Lied wurde kein Artwork online gefunden</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Online-API-Dienst nicht verfügbar</string>
@@ -1880,7 +1870,6 @@
     <string name="universalsearchscreen_artist_not_found">Künstler nicht gefunden</string>
     <string name="expressiveplayerscreen_more">Mehr</string>
     <string name="expressiveplayerscreen_device">Gerät</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Genehmigung verweigert. Liedtext konnte nicht eingebettet werden.</string>
     <string name="materialplayerscreen_unable_to_share_file">Datei kann nicht freigegeben werden</string>
     <string name="playerscreen_select_artist">Künstler auswählen</string>
     <string name="playerscreen_open_artist">Offener Künstler</string>
@@ -1958,7 +1947,6 @@
     <string name="added_to_queue">%1$s zur Warteschlange hinzugefügt</string>
     <string name="added_to_queue_simple">Zur Warteschlange hinzugefügt: %1$s</string>
     <string name="playing_next_simple">Nächstes Spiel: %1$s</string>
-    <string name="failed_to_request_permission">Berechtigung konnte nicht angefordert werden: %1$s</string>
     <string name="unexpected_error">Unerwarteter Fehler: %1$s</string>
     <string name="album_artwork_description">Albumcover für %1$s</string>
     <string name="error_fetching_artwork">Fehler beim Abrufen des Bildmaterials: %1$s</string>

@@ -129,9 +129,6 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import chromahub.rhythm.app.shared.data.model.LyricOutcome
 import chromahub.rhythm.app.shared.data.model.LyricsData
-import chromahub.rhythm.app.util.PendingWriteRequest
-import chromahub.rhythm.app.util.PendingBatchWriteRequest
-import chromahub.rhythm.app.util.PendingLyricsWriteRequest
 import chromahub.rhythm.app.util.PendingDeleteRequest
 import chromahub.rhythm.app.util.GenreUtils
 import chromahub.rhythm.app.util.NaturalSortComparator
@@ -204,41 +201,15 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val metadataManagerHelper = LibraryMetadataManager(
         context = application,
         scope = viewModelScope,
-        getCurrentSong = { _currentSong.value },
-        updateCurrentSongMetadata = { updatedSong -> updateCurrentSongMetadata(updatedSong) },
-        bulkUpdateSongs = { updatedSongsMap ->
-            val newSongs = _songs.value.map { song ->
-                updatedSongsMap[song.id] ?: song
-            }
-            _songs.value = newSongs
-            repository.updateAndPersistSongs(newSongs, manual = true)
+        updateCurrentSongMetadata = { updateCurrentSongMetadata(it, persisted = true) },
+        bulkUpdateSongs = { changes ->
+            repository.clearInMemoryCaches()
+            _songs.value = _songs.value.map { changes[it.id] ?: it }
+            _currentQueue.value = _currentQueue.value.copy(songs = _currentQueue.value.songs.map { changes[it.id] ?: it })
+            changes[_currentSong.value?.id]?.let { updateCurrentSongMetadata(it, persisted = true) }
             viewModelScope.launch {
                 _albums.value = repository.loadAlbums()
                 _artists.value = repository.loadArtists()
-            }
-        },
-        pausePlaybackForWrite = { songId ->
-            val controller = mediaController
-            val token = controller?.currentMediaItem?.occurrence
-            if (token != null && controller.currentMediaItem?.mediaId == songId) {
-                val wasPlaying = controller.isPlaying
-                val pos = controller.currentPosition
-                if (wasPlaying) {
-                    controller.pause()
-                }
-                Triple(token, pos, wasPlaying)
-            } else {
-                null
-            }
-        },
-        resumePlaybackAfterWrite = { songId, playbackState ->
-            val controller = mediaController
-            if (playbackState != null && controller != null) {
-                val (token, seekPos, shouldPlay) = playbackState
-                if (controller.currentMediaItem?.mediaId == songId && controller.currentMediaItem?.occurrence == token &&
-                    controller.currentPosition == seekPos && !controller.playWhenReady) {
-                    refreshPlayingMediaItem(seekPos, shouldPlay)
-                }
             }
         }
     )
@@ -982,18 +953,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val _targetPlaylistId = MutableStateFlow<String?>(null)
     val targetPlaylistId: StateFlow<String?> = _targetPlaylistId.asStateFlow()
     
-    // Pending lyrics write request for Android 11+ permission flow
-    val pendingLyricsWriteRequest: StateFlow<PendingLyricsWriteRequest?>
-        get() = metadataManagerHelper.pendingLyricsWriteRequest
-
-    // Pending write request for metadata editing (Android 11+ permission flow)
-    val pendingWriteRequest: StateFlow<PendingWriteRequest?>
-        get() = metadataManagerHelper.pendingWriteRequest
-
-    // Pending batch write request for metadata editing (Android 11+ permission flow)
-    val pendingBatchWriteRequest: StateFlow<PendingBatchWriteRequest?>
-        get() = metadataManagerHelper.pendingBatchWriteRequest
-
     // Pending delete request for Android 10/11+ permission flow
     private val _pendingDeleteRequest = MutableStateFlow<PendingDeleteRequest?>(null)
     val pendingDeleteRequest: StateFlow<PendingDeleteRequest?> = _pendingDeleteRequest.asStateFlow()
@@ -2504,7 +2463,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Updates the current song metadata in the UI and library
      * @param updatedSong The song with updated metadata
      */
-    fun updateCurrentSongMetadata(updatedSong: Song) {
+    fun updateCurrentSongMetadata(updatedSong: Song, persisted: Boolean = false) {
+        if (persisted) repository.clearInMemoryCaches()
         viewModelScope.launch {
             // Update the song in the main songs list
             val updatedSongs = _songs.value.map { song ->
@@ -2546,7 +2506,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _artists.value = repository.loadArtists()
             
             // Persist the updated songs list so metadata/artwork edits survive restarts.
-            repository.updateAndPersistSongs(updatedSongs, manual = true)
+            if (!persisted) repository.updateAndPersistSongs(updatedSongs, manual = true)
             Log.d(TAG, "Updated song metadata: ${updatedSong.title} by ${updatedSong.artist}")
         }
     }
@@ -2595,8 +2555,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Saves metadata changes to the audio file and updates the UI
-     * On Android 11+, if permission is needed, it will trigger a permission request flow
+     * Save an exact catalog edit. Physical publication requires a separate review.
      */
     fun saveMetadataChanges(
         song: Song,
@@ -2609,11 +2568,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         artworkUri: Uri? = null,
         removeArtwork: Boolean = false,
         albumArtist: String? = null,
-        composer: String? = null,
         discNumber: Int = 1,
-        onSuccess: (fileWriteSucceeded: Boolean) -> Unit,
+        onSuccess: () -> Unit,
         onError: (String) -> Unit,
-        onPermissionRequired: ((PendingWriteRequest) -> Unit)? = null
     ) {
         metadataManagerHelper.saveMetadataChanges(
             song = song,
@@ -2626,33 +2583,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             artworkUri = artworkUri,
             removeArtwork = removeArtwork,
             albumArtist = albumArtist,
-            composer = composer,
             discNumber = discNumber,
             onSuccess = onSuccess,
             onError = onError,
-            onPermissionRequired = onPermissionRequired
         )
     }
     
-    /**
-     * Called after user grants permission via the system dialog triggered by createWriteRequest
-     * Completes the pending metadata write operation
-     */
-    fun completeMetadataWriteAfterPermission(
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        metadataManagerHelper.completeMetadataWriteAfterPermission(onSuccess, onError)
-    }
-    
-    /**
-     * Called when user denies the permission request
-     * Cleans up the pending request
-     */
-    fun cancelPendingMetadataWrite() {
-        metadataManagerHelper.cancelPendingMetadataWrite()
-    }
-
     /**
      * Attempts to delete a song physically and from local databases.
      * Uses MediaStore.createDeleteRequest on Android 11+ and RecoverableSecurityException handling on Android 10.
@@ -2712,7 +2648,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         removeArtwork: Boolean = false,
         onProgress: (Int, Int) -> Unit,
         onComplete: (successCount: Int, failCount: Int) -> Unit,
-        onPermissionRequired: ((PendingBatchWriteRequest) -> Unit)? = null
     ) {
         metadataManagerHelper.batchEditMetadata(
             songs = songs,
@@ -2724,27 +2659,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             removeArtwork = removeArtwork,
             onProgress = onProgress,
             onComplete = onComplete,
-            onPermissionRequired = onPermissionRequired
         )
     }
 
-    /**
-     * Completes pending batch metadata write after user grants permission.
-     */
-    fun completeBatchMetadataWriteAfterPermission(
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        metadataManagerHelper.completeBatchMetadataWriteAfterPermission(onSuccess, onError)
-    }
-
-    /**
-     * Cancels pending batch metadata write request.
-     */
-    fun cancelPendingBatchMetadataWrite() {
-        metadataManagerHelper.cancelPendingBatchMetadataWrite()
-    }
-    
     suspend fun exportSnapshot(destination: Uri, passphrase: String) = withContext(Dispatchers.IO) {
         ensurePlaylistsSaved()
         repository.backupRestoreManager.exportSnapshot(destination, passphrase, playbackStatsRepository) {
@@ -6249,49 +6166,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             ),
             errorLogMessage = "Failed to refresh playing media item"
         )
-    }
-
-    /**
-     * Embed lyrics into the current song's audio file metadata
-     */
-    fun embedLyricsInFile(
-        lyrics: String,
-        onSuccess: (() -> Unit)? = null,
-        onError: ((String) -> Unit)? = null,
-        onPermissionRequired: ((PendingLyricsWriteRequest) -> Unit)? = null
-    ) {
-        metadataManagerHelper.embedLyricsInFile(
-            lyrics = lyrics,
-            onSuccess = {
-                clearLyricsCacheAndRefetch()
-                onSuccess?.invoke()
-            },
-            onError = onError,
-            onPermissionRequired = onPermissionRequired
-        )
-    }
-
-    /**
-     * Complete lyrics embedding after user grants permission via createWriteRequest
-     */
-    fun completeLyricsWriteAfterPermission(
-        onSuccess: () -> Unit,
-        onError: (String) -> Unit
-    ) {
-        metadataManagerHelper.completeLyricsWriteAfterPermission(
-            onSuccess = {
-                clearLyricsCacheAndRefetch()
-                onSuccess()
-            },
-            onError = onError
-        )
-    }
-
-    /**
-     * Cancel pending lyrics write request
-     */
-    fun cancelPendingLyricsWrite() {
-        metadataManagerHelper.cancelPendingLyricsWrite()
     }
 
     fun saveEditedLyrics(id: String, editedLyrics: String, timeOffset: Int, format: String) {

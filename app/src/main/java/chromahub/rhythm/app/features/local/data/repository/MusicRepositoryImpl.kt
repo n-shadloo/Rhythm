@@ -368,9 +368,9 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     }
 
                     val resolvedArtworkUri = when {
+                        entity.id in reviewed && Field.FRONT in roomDb.lockedFields(entity.id) -> entityArtUri
                         artworkRemovedOverride -> null
                         artworkUriOverride != null -> artworkUriOverride
-                        entity.id in reviewed && Field.FRONT in roomDb.lockedFields(entity.id) -> entityArtUri
                         entityArtUri?.pathSegments?.firstOrNull() == "front" -> entityArtUri
                         else -> effectiveArtUri
                     }

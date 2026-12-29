@@ -271,6 +271,7 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
         }
         read { room ->
             val db = room.openHelper.readableDatabase
+            stores.verifyTagRescues(db) { report.entries[it]?.sha256 }
             db.query("""SELECT e.expected FROM personal_effects e JOIN personal_operations o
                 ON o.id=e.operation WHERE o.kind='review' AND e.state='verified'""").use { rows ->
                 while (rows.moveToNext()) {
@@ -340,7 +341,8 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                 db.execSQL("""UPDATE personal_effects SET state='held'
                     WHERE state IN ('queued','intent')""")
                 db.execSQL("""UPDATE personal_operations SET state='held', consent=NULL
-                    WHERE state IN ('queued','running','consent')""")
+                    WHERE state IN ('queued','running','consent') OR
+                        (kind='flac-v1' AND state NOT IN ('disposed','cancelled'))""")
                 integrity(db)
             }
         }

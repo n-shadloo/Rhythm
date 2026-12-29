@@ -99,7 +99,9 @@ internal suspend fun RhythmDatabase.publishInventory(
         }
         val song = last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
             dateAdded = old?.originalMs ?: 0L,
-            albumId = last.albumId.takeIf { it.startsWith("mb_") } ?: fresh.albumId,
+            albumId = last.albumId.takeIf {
+                it == fresh.albumId || it.startsWith("mb_") || Field.ALBUM in lockedFields(id)
+            } ?: fresh.albumId,
             artworkUri = when {
                 last.artworkUri?.contains(".albumart/front/") == true -> last.artworkUri
                 last.artworkUri == null && Field.FRONT in lockedFields(id) -> null

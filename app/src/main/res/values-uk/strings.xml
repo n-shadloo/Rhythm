@@ -928,9 +928,6 @@
     <string name="bottomsheet_lyrics_later">Пізніше</string>
     <string name="bottomsheet_lyrics_load">Завантажити текст пісні</string>
     <string name="bottomsheet_lyrics_save">Зберегти текст</string>
-    <string name="bottomsheet_lyrics_embed">Вставити у файл</string>
-    <string name="lyrics_embed_success">Тексти пісень успішно вбудовано у файл</string>
-    <string name="lyrics_embed_failed">Не вдалося вставити текст пісні у файл</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Встановіть певну тривалість часу</string>
     <string name="bottomsheet_timer_custom_title">Встановити власний час</string>
@@ -1677,8 +1674,6 @@
     <string name="settings_lyrics_show_translation_desc">Відображати перекладені тексти пісень, якщо вони є</string>
     <string name="settings_lyrics_show_romanization">Показати романізацію</string>
     <string name="settings_lyrics_show_romanization_desc">Відображати латинізовані тексти, якщо вони доступні</string>
-    <string name="settings_embed_lyrics_in_file">Вставити тексти пісень у файл</string>
-    <string name="settings_embed_lyrics_in_file_desc">Запис тексту прямо в метадані аудіофайлу</string>
     <string name="settings_playback_pitch">Крок відтворення</string>
     <string name="settings_player_gradient">Градієнтне накладання</string>
     <string name="settings_player_gradient_desc">Показати накладання градієнта на обкладинці альбому</string>
@@ -1788,10 +1783,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Порядок розділів і видимість скидаються до стандартних</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Порядок і видимість домашнього розділу збережено</string>
     <string name="languageswitcher_select_language">Виберіть мову</string>
-    <string name="localnavigation_metadata_saved_successfully">Метадані успішно збережено!</string>
-    <string name="localnavigation_permission_denied_changes_saved">У дозволі відмовлено. Зміни збережено лише в бібліотеці.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Метадані успішно збережено у файл!</string>
-    <string name="localnavigation_permission_required_to_modify">Для зміни метаданих файлу потрібен дозвіл</string>
     <string name="localnavigation_stats">Статистика</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Виберіть мелодію, щоб додати…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Торкніться пісень, щоб вибрати кілька, а потім додайте їх усі одночасно</string>
@@ -1855,7 +1846,6 @@
     <string name="songinfobottomsheet_song_artwork">Пісенний твір</string>
     <string name="songinfobottomsheet_details">Подробиці</string>
     <string name="songinfobottomsheet_change_artwork">Змінити обкладинку</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Ілюстрацію успішно отримано! Натисніть «Зберегти», щоб вставити.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Не вдалося завантажити ілюстрацію з URL-адреси</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Для цієї пісні в Інтернеті не знайдено обкладинки</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Онлайн-служба API недоступна</string>
@@ -1910,7 +1900,6 @@
     <string name="universalsearchscreen_artist_not_found">Виконавець не знайдений</string>
     <string name="expressiveplayerscreen_more">Більше</string>
     <string name="expressiveplayerscreen_device">Пристрій</string>
-    <string name="materialplayerscreen_permission_denied_could_not">У дозволі відмовлено. Не вдалося вставити текст.</string>
     <string name="materialplayerscreen_unable_to_share_file">Не вдається поділитися файлом</string>
     <string name="playerscreen_select_artist">Виберіть виконавця</string>
     <string name="playerscreen_open_artist">Відкритий художник</string>
@@ -1990,7 +1979,6 @@
     <string name="added_to_queue">%1$s додано до черги</string>
     <string name="added_to_queue_simple">Додано до черги: %1$s</string>
     <string name="playing_next_simple">Далі грає: %1$s</string>
-    <string name="failed_to_request_permission">Не вдалося запитати дозвіл: %1$s</string>
     <string name="unexpected_error">Неочікувана помилка: %1$s</string>
     <string name="album_artwork_description">Обкладинка альбому %1$s</string>
     <string name="error_fetching_artwork">Помилка отримання ілюстрації: %1$s</string>

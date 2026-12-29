@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">나중에</string>
     <string name="bottomsheet_lyrics_load">가사 불러오기</string>
     <string name="bottomsheet_lyrics_save">가사 저장</string>
-    <string name="bottomsheet_lyrics_embed">파일에 포함</string>
-    <string name="lyrics_embed_success">파일에 가사가 성공적으로 삽입되었습니다.</string>
-    <string name="lyrics_embed_failed">파일에 가사를 삽입하지 못했습니다.</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">특정 기간 설정</string>
     <string name="bottomsheet_timer_custom_title">맞춤 시간 설정</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">가능한 경우 번역된 가사 표시</string>
     <string name="settings_lyrics_show_romanization">로마자 표시</string>
     <string name="settings_lyrics_show_romanization_desc">가능한 경우 로마자 가사 표시</string>
-    <string name="settings_embed_lyrics_in_file">파일에 가사 포함</string>
-    <string name="settings_embed_lyrics_in_file_desc">오디오 파일 메타데이터에 직접 가사 쓰기</string>
     <string name="settings_playback_pitch">재생 피치</string>
     <string name="settings_player_gradient">그라데이션 오버레이</string>
     <string name="settings_player_gradient_desc">앨범 아트워크에 그라데이션 오버레이 표시</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">섹션 순서 및 가시성이 기본값으로 재설정됨</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">홈 섹션 순서 및 공개 상태가 저장되었습니다.</string>
     <string name="languageswitcher_select_language">언어 선택</string>
-    <string name="localnavigation_metadata_saved_successfully">메타데이터가 성공적으로 저장되었습니다!</string>
-    <string name="localnavigation_permission_denied_changes_saved">권한이 거부되었습니다. 변경 사항은 라이브러리에만 저장됩니다.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">메타데이터가 파일에 성공적으로 저장되었습니다!</string>
-    <string name="localnavigation_permission_required_to_modify">파일 메타데이터를 수정하려면 권한이 필요합니다.</string>
     <string name="localnavigation_stats">통계</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">추가할 곡을 선택하세요…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">노래를 탭하여 여러 곡을 선택한 다음 한 번에 모두 추가하세요.</string>
@@ -1810,7 +1801,6 @@
     <string name="songinfobottomsheet_song_artwork">노래 작품</string>
     <string name="songinfobottomsheet_details">세부사항</string>
     <string name="songinfobottomsheet_change_artwork">작품 변경</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">작품을 성공적으로 가져왔습니다! 삽입하려면 저장을 클릭하세요.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">URL에서 작품을 다운로드하지 못했습니다.</string>
     <string name="songinfobottomsheet_no_artwork_found_for">온라인에서 이 노래에 대한 작품을 찾을 수 없습니다.</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">온라인 API 서비스를 이용할 수 없습니다.</string>
@@ -1865,7 +1855,6 @@
     <string name="universalsearchscreen_artist_not_found">아티스트를 찾을 수 없습니다</string>
     <string name="expressiveplayerscreen_more">더보기</string>
     <string name="expressiveplayerscreen_device">장치</string>
-    <string name="materialplayerscreen_permission_denied_could_not">권한이 거부되었습니다. 가사를 삽입할 수 없습니다.</string>
     <string name="materialplayerscreen_unable_to_share_file">파일을 공유할 수 없습니다</string>
     <string name="playerscreen_select_artist">아티스트 선택</string>
     <string name="playerscreen_open_artist">오픈 아티스트</string>
@@ -1942,7 +1931,6 @@
     <string name="added_to_queue">%1$s이(가) 대기열에 추가되었습니다</string>
     <string name="added_to_queue_simple">대기열에 추가됨: %1$s</string>
     <string name="playing_next_simple">다음 재생: %1$s</string>
-    <string name="failed_to_request_permission">권한 요청 실패: %1$s</string>
     <string name="unexpected_error">예상치 못한 오류: %1$s</string>
     <string name="album_artwork_description">%1$s의 앨범 아트워크</string>
     <string name="error_fetching_artwork">작품을 가져오는 중 오류 발생: %1$s</string>

@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.core.domain.scan
 
+import chromahub.rhythm.app.util.SongMetadataWriteBack
 import android.content.Context
 import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.util.OrphanedLyricsCleaner
@@ -79,6 +80,7 @@ class MediaScanEngine internal constructor(
             _scanProgress.value = ScanProgress(0, 0, ScanPhase.Songs, 0)
             try {
                 val source = snapshotSourceId(context)
+                if (!setup) SongMetadataWriteBack(context, database, appSettings).recover()
                 OrphanedLyricsCleaner.preserve(context.filesDir.resolve("lyrics"),
                     database, source, generation)
                 RecordingWorker.drain(context, database, inventory)

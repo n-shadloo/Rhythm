@@ -950,9 +950,6 @@
     <string name="bottomsheet_lyrics_later">فيما بعد</string>
     <string name="bottomsheet_lyrics_load">تحميل الأغاني</string>
     <string name="bottomsheet_lyrics_save">حفظ كلمات الأغاني</string>
-    <string name="bottomsheet_lyrics_embed">تضمين في الملف</string>
-    <string name="lyrics_embed_success">تم تضمين الكلمات في الملف بنجاح</string>
-    <string name="lyrics_embed_failed">فشل في تضمين كلمات الأغاني في الملف</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">تحديد مدة زمنية محددة</string>
     <string name="bottomsheet_timer_custom_title">ضبط الوقت المخصص</string>
@@ -1707,8 +1704,6 @@
     <string name="settings_lyrics_show_translation_desc">عرض كلمات الأغاني المترجمة عندما تكون متاحة</string>
     <string name="settings_lyrics_show_romanization">عرض الكتابة بالحروف اللاتينية</string>
     <string name="settings_lyrics_show_romanization_desc">عرض كلمات الأغاني بالحروف اللاتينية عند توفرها</string>
-    <string name="settings_embed_lyrics_in_file">تضمين كلمات الأغاني في الملف</string>
-    <string name="settings_embed_lyrics_in_file_desc">اكتب كلمات الأغاني مباشرةً في البيانات الوصفية للملفات الصوتية</string>
     <string name="settings_playback_pitch">درجة التشغيل</string>
     <string name="settings_player_gradient">تراكب متدرج</string>
     <string name="settings_player_gradient_desc">إظهار تراكب متدرج على العمل الفني للألبوم</string>
@@ -1818,10 +1813,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">تم إعادة تعيين ترتيب القسم والرؤية إلى الوضع الافتراضي</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">تم حفظ ترتيب القسم الرئيسي وإمكانية الرؤية</string>
     <string name="languageswitcher_select_language">اختر اللغة</string>
-    <string name="localnavigation_metadata_saved_successfully">تم حفظ البيانات الوصفية بنجاح!</string>
-    <string name="localnavigation_permission_denied_changes_saved">تم رفض الإذن. تم حفظ التغييرات في المكتبة فقط.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">تم حفظ البيانات الوصفية بنجاح في الملف!</string>
-    <string name="localnavigation_permission_required_to_modify">الإذن مطلوب لتعديل بيانات تعريف الملف</string>
     <string name="localnavigation_stats">إحصائيات</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">اختر نغمة لإضافتها…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">اضغط على الأغاني لتحديد عدة أغاني، ثم قم بإضافتها جميعًا مرة واحدة</string>
@@ -1885,7 +1876,6 @@
     <string name="songinfobottomsheet_song_artwork">أعمال فنية غنائية</string>
     <string name="songinfobottomsheet_details">التفاصيل</string>
     <string name="songinfobottomsheet_change_artwork">تغيير العمل الفني</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">تم جلب العمل الفني بنجاح! انقر فوق حفظ للتضمين.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">فشل تنزيل العمل الفني من URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">لم يتم العثور على عمل فني لهذه الأغنية عبر الإنترنت</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">خدمة API عبر الإنترنت غير متاحة</string>
@@ -1940,7 +1930,6 @@
     <string name="universalsearchscreen_artist_not_found">لم يتم العثور على الفنان</string>
     <string name="expressiveplayerscreen_more">المزيد</string>
     <string name="expressiveplayerscreen_device">الجهاز</string>
-    <string name="materialplayerscreen_permission_denied_could_not">تم رفض الإذن. لا يمكن تضمين كلمات الأغاني.</string>
     <string name="materialplayerscreen_unable_to_share_file">غير قادر على مشاركة الملف</string>
     <string name="playerscreen_select_artist">حدد الفنان</string>
     <string name="playerscreen_open_artist">فتح الفنان</string>
@@ -2022,7 +2011,6 @@
     <string name="added_to_queue">تمت إضافة %1$s إلى قائمة الانتظار</string>
     <string name="added_to_queue_simple">تمت الإضافة إلى قائمة الانتظار: %1$s</string>
     <string name="playing_next_simple">التشغيل التالي: %1$s</string>
-    <string name="failed_to_request_permission">فشل طلب الإذن: %1$s</string>
     <string name="unexpected_error">خطأ غير متوقع: %1$s</string>
     <string name="album_artwork_description">العمل الفني للألبوم لـ %1$s</string>
     <string name="error_fetching_artwork">خطأ في جلب العمل الفني: %1$s</string>

@@ -6,9 +6,6 @@
 package chromahub.rhythm.app.shared.presentation.screens.player
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.result.IntentSenderRequest
 import androidx.media3.common.Player
 import androidx.core.view.WindowCompat
 import androidx.compose.animation.core.Spring
@@ -46,7 +43,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.TextButton
@@ -390,39 +386,6 @@ fun ExpressivePlayerScreen(
         }
     }
 
-    // Write permission launcher for Android 11+ metadata editing (e.g. auto-fetched artwork embedding)
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            if (musicViewModel?.pendingBatchWriteRequest?.value != null) {
-                musicViewModel.completeBatchMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    }
-                )
-            } else {
-                musicViewModel?.completeMetadataWriteAfterPermission(
-                    onSuccess = {
-                        Toast.makeText(context, R.string.expressiveplayerscreen_artwork_embedded_toast, Toast.LENGTH_SHORT).show()
-                    },
-                    onError = { errorMessage ->
-                        Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    }
-                )
-            }
-        } else {
-            if (musicViewModel?.pendingBatchWriteRequest?.value != null) {
-                musicViewModel.cancelPendingBatchMetadataWrite()
-            } else {
-                musicViewModel?.cancelPendingMetadataWrite()
-            }
-            Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
-        }
-    }
 
     var lyricsControlsVisible by remember { mutableStateOf(true) }
     var lastLyricsInteractionTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -927,7 +890,7 @@ fun ExpressivePlayerScreen(
             },
             text = {
                 Text(
-                    text = stringResource(R.string.expressiveplayerscreen_artwork_auto_fetched_msg, dialogSong?.title ?: ""),
+                    text = stringResource(R.string.tag_catalog_only),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -940,66 +903,6 @@ fun ExpressivePlayerScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = {
-                            HapticUtils.performHapticFeedback(context, haptic, HapticType.HEAVY)
-                            showAutoFetchEmbedDialog = false
-                            val uriStr = fetchedAutoArtworkUriStr
-                            val currentSong = dialogSong
-                            pendingAutoFetchSong = null
-                            fetchedAutoArtworkUriStr = null
-                            if (currentSong != null) {
-                                val artUri = uriStr?.let { (it).toUri() }
-                                musicViewModel?.saveMetadataChanges(
-                                    song = currentSong,
-                                    title = currentSong.title,
-                                    artist = currentSong.artist,
-                                    album = currentSong.album,
-                                    genre = currentSong.genre ?: "",
-                                    year = currentSong.year,
-                                    trackNumber = currentSong.trackNumber,
-                                    artworkUri = artUri,
-                                    onSuccess = { fileWritten ->
-                                        if (fileWritten) {
-                                            Toast.makeText(context, context.getString(R.string.expressiveplayerscreen_artwork_embedded_toast), Toast.LENGTH_SHORT).show()
-                                        } else {
-                                            Toast.makeText(context, context.getString(R.string.expressiveplayerscreen_artwork_applied_toast), Toast.LENGTH_SHORT).show()
-                                        }
-                                    },
-                                    onError = { err ->
-                                        Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
-                                    },
-                                    onPermissionRequired = { pendingRequest ->
-                                        try {
-                                            val intentSenderRequest = IntentSenderRequest.Builder(
-                                                pendingRequest.intentSender
-                                            ).build()
-                                            writePermissionLauncher.launch(intentSenderRequest)
-                                        } catch (e: Exception) {
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.failed_to_request_permission, e.message ?: ""),
-                                                Toast.LENGTH_LONG
-                                            ).show()
-                                            musicViewModel.cancelPendingMetadataWrite()
-                                        }
-                                    }
-                                )
-                            }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                    ) {
-                        Icon(
-                            imageVector = MaterialSymbolIcon("cloud_download", filled = true),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.expressiveplayerscreen_embed_in_file))
-                    }
-
                     OutlinedButton(
                         onClick = {
                             HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)

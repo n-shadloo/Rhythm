@@ -906,9 +906,6 @@
     <string name="bottomsheet_lyrics_later">Daha sonra</string>
     <string name="bottomsheet_lyrics_load">Şarkı Sözlerini Yükle</string>
     <string name="bottomsheet_lyrics_save">Şarkı Sözlerini Kaydet</string>
-    <string name="bottomsheet_lyrics_embed">Dosyaya Göm</string>
-    <string name="lyrics_embed_success">Şarkı sözleri dosyaya başarıyla yerleştirildi</string>
-    <string name="lyrics_embed_failed">Şarkı sözleri dosyaya yerleştirilemedi</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Belirli bir süre belirleyin</string>
     <string name="bottomsheet_timer_custom_title">Özel Zamanı Ayarla</string>
@@ -1647,8 +1644,6 @@
     <string name="settings_lyrics_show_translation_desc">Mevcut olduğunda çevrilmiş şarkı sözlerini görüntüle</string>
     <string name="settings_lyrics_show_romanization">Romanizasyonu göster</string>
     <string name="settings_lyrics_show_romanization_desc">Mevcut olduğunda romanlaştırılmış şarkı sözlerini görüntüle</string>
-    <string name="settings_embed_lyrics_in_file">Şarkı Sözlerini Dosyaya Göm</string>
-    <string name="settings_embed_lyrics_in_file_desc">Şarkı sözlerini doğrudan ses dosyası meta verilerine yazın</string>
     <string name="settings_playback_pitch">Oynatma Aralığı</string>
     <string name="settings_player_gradient">Degrade Yerleşimi</string>
     <string name="settings_player_gradient_desc">Albüm resminde degrade kaplamayı göster</string>
@@ -1758,10 +1753,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Bölüm sırası ve görünürlük varsayılana sıfırlandı</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Ana bölüm sırası ve görünürlüğü kaydedildi</string>
     <string name="languageswitcher_select_language">Dil Seçin</string>
-    <string name="localnavigation_metadata_saved_successfully">Meta veriler başarıyla kaydedildi!</string>
-    <string name="localnavigation_permission_denied_changes_saved">İzin reddedildi. Değişiklikler yalnızca kitaplığa kaydedildi.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Meta veriler başarıyla dosyaya kaydedildi!</string>
-    <string name="localnavigation_permission_required_to_modify">Dosya meta verilerini değiştirmek için izin gerekiyor</string>
     <string name="localnavigation_stats">İstatistikler</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Eklemek için bir melodi seçin…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Birden fazla şarkı seçmek için şarkılara dokunun ve ardından hepsini bir kerede ekleyin</string>
@@ -1825,7 +1816,6 @@
     <string name="songinfobottomsheet_song_artwork">Şarkı resmi</string>
     <string name="songinfobottomsheet_details">Ayrıntılar</string>
     <string name="songinfobottomsheet_change_artwork">Resmi değiştir</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Çizimler başarıyla getirildi! Katıştırmak için Kaydet\'i tıklayın.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">URL\'den resim indirilemedi</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Bu şarkı için çevrimiçi sanat eseri bulunamadı</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Çevrimiçi API hizmeti kullanılamıyor</string>
@@ -1880,7 +1870,6 @@
     <string name="universalsearchscreen_artist_not_found">Sanatçı bulunamadı</string>
     <string name="expressiveplayerscreen_more">Daha Fazla</string>
     <string name="expressiveplayerscreen_device">Cihaz</string>
-    <string name="materialplayerscreen_permission_denied_could_not">İzin reddedildi. Şarkı sözleri eklenemedi.</string>
     <string name="materialplayerscreen_unable_to_share_file">Dosya paylaşılamıyor</string>
     <string name="playerscreen_select_artist">Sanatçı Seç</string>
     <string name="playerscreen_open_artist">Sanatçıyı Aç</string>
@@ -1958,7 +1947,6 @@
     <string name="added_to_queue">%1$s sıraya eklendi</string>
     <string name="added_to_queue_simple">Sıraya eklendi: %1$s</string>
     <string name="playing_next_simple">Sıradaki oyun: %1$s</string>
-    <string name="failed_to_request_permission">İzin istenemedi: %1$s</string>
     <string name="unexpected_error">Beklenmeyen hata: %1$s</string>
     <string name="album_artwork_description">%1$s için albüm kapağı</string>
     <string name="error_fetching_artwork">Resim getirilirken hata oluştu: %1$s</string>
