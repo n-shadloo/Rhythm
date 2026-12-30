@@ -148,10 +148,8 @@ class AudioUpgradeAndroidTest {
             val low = full.clone()
             for (i in 44 until low.size step 2) low[i] = (low[i].toInt() and 0xf0).toByte()
             val first = insert("a", low)
-            if (importFirst) {
-                settings.setMediaScanMode(chromahub.rhythm.app.shared.data.model.MediaScanMode.WHITELIST)
-                settings.addFolderToWhitelist(android.os.Environment.getExternalStorageDirectory().resolve("Music/$folder").path)
-            }
+            settings.setMediaScanMode(chromahub.rhythm.app.shared.data.model.MediaScanMode.WHITELIST)
+            settings.addFolderToWhitelist(android.os.Environment.getExternalStorageDirectory().resolve("Music/$folder").path)
             MediaScanEngine(context, db, settings).performScan()
             if (importFirst) {
                 val target = importCopy("first")
