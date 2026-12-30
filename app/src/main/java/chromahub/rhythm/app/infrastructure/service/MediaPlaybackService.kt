@@ -568,6 +568,9 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        // Earlier builds granted artwork access to every connecting controller.
+        revokeUriPermission("content://${RhythmAlbumArtProvider.PROVIDER_AUTHORITY}".toUri(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (setupBlocked) return
         instanceForWidgetAndLyricsOnly = this
         Log.d(TAG, "Service created")
@@ -2820,7 +2823,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         ): MediaSession.ConnectionResult {
             Log.d(TAG, "onConnect: ${controller.packageName}")
             val controllerPkg = controller.packageName
-            if (controllerPkg.isNotBlank() && controllerPkg != packageName) {
+            val sameApp = controller.uid == android.os.Process.myUid()
+            if (!sameApp && controller.isTrusted && controller.isPackageNameVerified && controllerPkg.isNotBlank()) {
                 grantArtworkProviderAccess(controllerPkg)
             }
             val availableCommands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
@@ -2833,10 +2837,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     commandButton.sessionCommand?.let { availableCommands.add(it) }
                 }
             }
-            availableCommands.add(SessionCommand("UPDATE_ACTIVE_LYRIC", Bundle.EMPTY))
-            availableCommands.add(SessionCommand("UPDATE_LYRICS_DATA", Bundle.EMPTY))
-            availableCommands.add(SessionCommand(UPDATE_CURRENT_ITEM_METADATA, Bundle.EMPTY))
-            if (controllerPkg == packageName) {
+            if (sameApp) {
+                availableCommands.add(SessionCommand("UPDATE_ACTIVE_LYRIC", Bundle.EMPTY))
+                availableCommands.add(SessionCommand("UPDATE_LYRICS_DATA", Bundle.EMPTY))
+                availableCommands.add(SessionCommand(UPDATE_CURRENT_ITEM_METADATA, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(TemporaryQueue.COMMAND, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(RESTORE_QUEUE, Bundle.EMPTY))
                 availableCommands.add(SessionCommand(QueueTimelinePolicy.MANUAL_SHUFFLE, Bundle.EMPTY))
@@ -2860,17 +2864,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 return Futures.immediateFuture(SessionResult(SessionError.ERROR_SESSION_DISCONNECTED))
             }
             
-            if (customCommand.customAction == QueueTimelinePolicy.MANUAL_SHUFFLE && controller.packageName == packageName) {
+            if (customCommand.customAction == QueueTimelinePolicy.MANUAL_SHUFFLE && controller.uid == android.os.Process.myUid()) {
                 val applied = serviceQueue.manualShuffle(args.getString("token"), args.getBoolean("enabled"),
                     args.getBoolean("reorder"))
                 return Futures.immediateFuture(SessionResult(
                     if (applied) SessionResult.RESULT_SUCCESS else SessionError.ERROR_INVALID_STATE
                 ))
             }
-            if (customCommand.customAction == TemporaryQueue.COMMAND && controller.packageName == packageName) {
+            if (customCommand.customAction == TemporaryQueue.COMMAND && controller.uid == android.os.Process.myUid()) {
                 return serviceQueue.request(args.getString("key"))
             }
-            if (customCommand.customAction == RESTORE_QUEUE && controller.packageName == packageName) {
+            if (customCommand.customAction == RESTORE_QUEUE && controller.uid == android.os.Process.myUid()) {
                 return serviceQueue.restoreReply()
             }
             return Futures.immediateFuture(
