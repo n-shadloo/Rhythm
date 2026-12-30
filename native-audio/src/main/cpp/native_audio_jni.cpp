@@ -37,7 +37,13 @@ Java_chromahub_rhythm_nativeaudio_NativeAudioBridge_nativeProcessDsd(
     if (!dec || !input || !outputPcm || length <= 0 || offset < 0) return 0;
 
     const jint inLen = env->GetArrayLength(input);
-    if (offset + length > inLen) return 0;
+    if (offset > inLen || length > inLen - offset) return 0;
+    const auto channels = static_cast<std::size_t>(dec->channelCount());
+    const auto inputBytesPerChannel = static_cast<std::size_t>(length) / channels;
+    const bool planarInput = planar == JNI_TRUE && blockBytesPerChannel > 0;
+    const auto byteFrames = planarInput ? static_cast<std::size_t>(blockBytesPerChannel) : inputBytesPerChannel;
+    const auto availableFrames = static_cast<std::size_t>(env->GetArrayLength(outputPcm)) / channels;
+    if (byteFrames > inputBytesPerChannel || dec->outputFrames(byteFrames) > availableFrames) return 0;
 
     jbyte* inPtr = env->GetByteArrayElements(input, nullptr);
     jfloat* outPtr = env->GetFloatArrayElements(outputPcm, nullptr);
@@ -48,17 +54,13 @@ Java_chromahub_rhythm_nativeaudio_NativeAudioBridge_nativeProcessDsd(
     }
 
     const auto* unsignedBytes = reinterpret_cast<const std::uint8_t*>(inPtr + offset);
-    std::size_t producedFrames = 0;
-    if (planar == JNI_TRUE && blockBytesPerChannel > 0) {
-        producedFrames = dec->processPlanar(unsignedBytes, static_cast<std::size_t>(blockBytesPerChannel), outPtr);
-    } else {
-        const std::size_t ch = static_cast<std::size_t>(std::max(1, dec->channelCount()));
-        producedFrames = dec->processInterleaved(unsignedBytes, static_cast<std::size_t>(length) / ch, outPtr);
-    }
+    const auto producedFrames = planarInput
+        ? dec->processPlanar(unsignedBytes, byteFrames, outPtr)
+        : dec->processInterleaved(unsignedBytes, byteFrames, outPtr);
 
     env->ReleaseByteArrayElements(input, inPtr, JNI_ABORT);
     env->ReleaseFloatArrayElements(outputPcm, outPtr, 0);
-    return static_cast<jint>(producedFrames * static_cast<std::size_t>(dec->channelCount()));
+    return static_cast<jint>(producedFrames * channels);
 }
 
 JNIEXPORT void JNICALL

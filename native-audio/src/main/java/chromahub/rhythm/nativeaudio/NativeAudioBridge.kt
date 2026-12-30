@@ -93,7 +93,9 @@ object NativeAudioBridge {
         )
     }
 
+    @JvmName("nativeCreateDsdDecimator")
     internal external fun nativeCreateDsdDecimator(channelCount: Int, decimationFactor: Int, lsbFirst: Boolean): Long
+    @JvmName("nativeProcessDsd")
     internal external fun nativeProcessDsd(
         handle: Long,
         input: ByteArray,
@@ -103,7 +105,9 @@ object NativeAudioBridge {
         blockBytesPerChannel: Int,
         outputPcm: FloatArray
     ): Int
+    @JvmName("nativeResetDsdDecimator")
     internal external fun nativeResetDsdDecimator(handle: Long)
+    @JvmName("nativeDestroyDsdDecimator")
     internal external fun nativeDestroyDsdDecimator(handle: Long)
 
     internal external fun nativeCreateSincResampler(channelCount: Int, inputRateHz: Int, outputRateHz: Int): Long

@@ -139,13 +139,13 @@ class DsdMedia3Extractor : Extractor {
         val validFramesInBlock = min(s.blockSizePerChannel, remainingFrames)
         if (validFramesInBlock <= 0) return Extractor.RESULT_END_OF_INPUT
 
-        val neededOut = dec.maxOutputBytes(fullBlockBytes, planar = true, blockSizePerChannel = validFramesInBlock)
+        val neededOut = dec.maxOutputBytes(fullBlockBytes, planar = true, blockSizePerChannel = s.blockSizePerChannel)
         if (outputBuffer.size < neededOut) outputBuffer = ByteArray(neededOut)
 
         val outBytes = dec.process(
             input = inputBuffer,
             offset = 0,
-            length = s.channels * validFramesInBlock,
+            length = fullBlockBytes,
             planar = true,
             blockSizePerChannel = s.blockSizePerChannel,
             outputPcmBytes = outputBuffer

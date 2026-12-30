@@ -8,6 +8,7 @@ import chromahub.rhythm.app.core.domain.scan.decodeFingerprint
 import chromahub.rhythm.app.core.domain.scan.LocalFingerprints
 import chromahub.rhythm.app.network.BilingualBenchmarkTest
 import chromahub.rhythm.nativeaudio.NativeAudioBridge
+import chromahub.rhythm.nativeaudio.NativeDsdDecimator
 import chromahub.rhythm.nativeaudio.NativeFingerprint
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.runBlocking
@@ -52,6 +53,22 @@ class FingerprintAndroidTest {
             val result = checkNotNull(decodeFingerprint(app, wav(rate, channels))) { "WAV $rate" }
             assertEquals(12000L, result.durationMs)
             assertEquals("WAV $rate", if (channels == 1) mono else stereo, result.encoded.digest())
+        }
+    }
+
+    @Test fun nativeDsdDecimatorProcessesAndResetsSilence() {
+        NativeDsdDecimator(channelCount = 2, decimationFactor = 16, lsbFirst = true).use { decoder ->
+            assertTrue(decoder.isUsingNative)
+            val input = ByteArray(128) { 0x55.toByte() }
+            val pcm = FloatArray(64)
+            assertEquals(0, decoder.processToFloats(input, 0, 64, true, 64, pcm))
+            assertEquals(0, decoder.processToFloats(input, 0, input.size, true, 64, FloatArray(63)))
+            repeat(2) {
+                val samples = decoder.processToFloats(input, 0, input.size, true, 64, pcm)
+                assertEquals(pcm.size, samples)
+                assertTrue(pcm.all { kotlin.math.abs(it) < 0.05f })
+                decoder.reset()
+            }
         }
     }
 
