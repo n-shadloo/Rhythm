@@ -1149,7 +1149,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         listening.attach(rhythmPlayerEngine.masterPlayer)
         rhythmPlayerEngine.beforeHandoff = { listening.cutoff() }
         serviceQueue = ServiceQueue(this, serviceScope, { rhythmPlayerEngine.masterPlayer as ExoPlayer },
-            listening = listening) {
+            listening = listening, fading = { rhythmPlayerEngine.isTransitionRunning() },
+            drainPreloads = { preloadController.addOrUpdateQueue(emptyList()) }) {
             if (::transitionController.isInitialized) transitionController.cancelPendingTransition()
             rhythmPlayerEngine.cancelNext()
             lastPreloadedQueueSnapshot = null

@@ -917,9 +917,6 @@
     <string name="bottomsheet_lyrics_later">Plus tard</string>
     <string name="bottomsheet_lyrics_load">Charger les paroles</string>
     <string name="bottomsheet_lyrics_save">Enregistrer les paroles</string>
-    <string name="bottomsheet_lyrics_embed">Intégrer dans un fichier</string>
-    <string name="lyrics_embed_success">Paroles intégrées avec succès dans le fichier</string>
-    <string name="lyrics_embed_failed">Échec de l\'intégration des paroles dans le fichier</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Définir une durée spécifique</string>
     <string name="bottomsheet_timer_custom_title">Définir l\'heure personnalisée</string>
@@ -1662,8 +1659,6 @@
     <string name="settings_lyrics_show_translation_desc">Afficher les paroles traduites lorsqu\'elles sont disponibles</string>
     <string name="settings_lyrics_show_romanization">Afficher la romanisation</string>
     <string name="settings_lyrics_show_romanization_desc">Afficher les paroles romanisées lorsqu\'elles sont disponibles</string>
-    <string name="settings_embed_lyrics_in_file">Intégrer les paroles dans un fichier</string>
-    <string name="settings_embed_lyrics_in_file_desc">Écrivez les paroles directement dans les métadonnées du fichier audio</string>
     <string name="settings_playback_pitch">Pas de lecture</string>
     <string name="settings_player_gradient">Superposition de dégradé</string>
     <string name="settings_player_gradient_desc">Afficher la superposition de dégradé sur les pochettes d\'album</string>
@@ -1773,10 +1768,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Ordre des sections et visibilité réinitialisés par défaut</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Ordre et visibilité de la section d\'accueil enregistrés</string>
     <string name="languageswitcher_select_language">Sélectionner la langue</string>
-    <string name="localnavigation_metadata_saved_successfully">Métadonnées enregistrées avec succès !</string>
-    <string name="localnavigation_permission_denied_changes_saved">Autorisation refusée. Modifications enregistrées dans la bibliothèque uniquement.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Métadonnées enregistrées avec succès dans un fichier !</string>
-    <string name="localnavigation_permission_required_to_modify">Autorisation requise pour modifier les métadonnées du fichier</string>
     <string name="localnavigation_stats">Statistiques</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Choisissez une mélodie à ajouter…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Appuyez sur des chansons pour en sélectionner plusieurs, puis ajoutez-les toutes en même temps</string>
@@ -1840,7 +1831,6 @@
     <string name="songinfobottomsheet_song_artwork">Illustration de la chanson</string>
     <string name="songinfobottomsheet_details">Détails</string>
     <string name="songinfobottomsheet_change_artwork">Changer l\'illustration</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Oeuvre récupérée avec succès ! Cliquez sur Enregistrer pour intégrer.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Échec du téléchargement de l\'illustration à partir de l\'URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Aucune illustration trouvée pour cette chanson en ligne</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Service en ligne API indisponible</string>
@@ -1895,7 +1885,6 @@
     <string name="universalsearchscreen_artist_not_found">Artiste introuvable</string>
     <string name="expressiveplayerscreen_more">Plus</string>
     <string name="expressiveplayerscreen_device">Appareil</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Autorisation refusée. Impossible d\'intégrer les paroles.</string>
     <string name="materialplayerscreen_unable_to_share_file">Impossible de partager le fichier</string>
     <string name="playerscreen_select_artist">Sélectionner un artiste</string>
     <string name="playerscreen_open_artist">Artiste ouvert</string>
@@ -1974,7 +1963,6 @@
     <string name="added_to_queue">%1$s ajouté à la file d\'attente</string>
     <string name="added_to_queue_simple">Ajouté à la file d\'attente : %1$s</string>
     <string name="playing_next_simple">Lecture suivante : %1$s</string>
-    <string name="failed_to_request_permission">Échec de la demande d\'autorisation : %1$s</string>
     <string name="unexpected_error">Erreur inattendue : %1$s</string>
     <string name="album_artwork_description">Pochette d\'album pour %1$s</string>
     <string name="error_fetching_artwork">Erreur lors de la récupération de l\'illustration : %1$s</string>

@@ -906,9 +906,6 @@
     <string name="bottomsheet_lyrics_later">Later</string>
     <string name="bottomsheet_lyrics_load">Teksten laden</string>
     <string name="bottomsheet_lyrics_save">Songteksten opslaan</string>
-    <string name="bottomsheet_lyrics_embed">Insluiten in bestand</string>
-    <string name="lyrics_embed_success">Songteksten zijn succesvol in het bestand ingesloten</string>
-    <string name="lyrics_embed_failed">Het insluiten van songteksten in het bestand is mislukt</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Stel een specifieke tijdsduur in</string>
     <string name="bottomsheet_timer_custom_title">Aangepaste tijd instellen</string>
@@ -1647,8 +1644,6 @@
     <string name="settings_lyrics_show_translation_desc">Geef vertaalde songteksten weer, indien beschikbaar</string>
     <string name="settings_lyrics_show_romanization">Toon romanisering</string>
     <string name="settings_lyrics_show_romanization_desc">Geef geromaniseerde songteksten weer, indien beschikbaar</string>
-    <string name="settings_embed_lyrics_in_file">Songteksten insluiten in bestand</string>
-    <string name="settings_embed_lyrics_in_file_desc">Schrijf songteksten rechtstreeks in de metagegevens van audiobestanden</string>
     <string name="settings_playback_pitch">Afspeeltoonhoogte</string>
     <string name="settings_player_gradient">Verloopoverlay</string>
     <string name="settings_player_gradient_desc">Verloopoverlay weergeven op albumhoezen</string>
@@ -1758,10 +1753,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Sectievolgorde en zichtbaarheid worden teruggezet naar de standaardwaarde</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Volgorde en zichtbaarheid van het startgedeelte zijn opgeslagen</string>
     <string name="languageswitcher_select_language">Selecteer Taal</string>
-    <string name="localnavigation_metadata_saved_successfully">Metagegevens succesvol opgeslagen!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Toestemming geweigerd. Wijzigingen worden alleen in de bibliotheek opgeslagen.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metagegevens succesvol opgeslagen in bestand!</string>
-    <string name="localnavigation_permission_required_to_modify">Toestemming vereist om bestandsmetagegevens te wijzigen</string>
     <string name="localnavigation_stats">Statistieken</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Kies een deuntje om toe te voegen…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Tik op nummers om er meerdere te selecteren en voeg ze vervolgens allemaal tegelijk toe</string>
@@ -1825,7 +1816,6 @@
     <string name="songinfobottomsheet_song_artwork">Liedkunstwerk</string>
     <string name="songinfobottomsheet_details">Bijzonderheden</string>
     <string name="songinfobottomsheet_change_artwork">Wijzig het artwork</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Kunstwerk succesvol opgehaald! Klik op Opslaan om in te sluiten.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Kan illustraties niet downloaden van URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Er is geen artwork online gevonden voor dit nummer</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Online API-service niet beschikbaar</string>
@@ -1880,7 +1870,6 @@
     <string name="universalsearchscreen_artist_not_found">Artiest niet gevonden</string>
     <string name="expressiveplayerscreen_more">Meer</string>
     <string name="expressiveplayerscreen_device">Apparaat</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Toestemming geweigerd. Kon de songtekst niet insluiten.</string>
     <string name="materialplayerscreen_unable_to_share_file">Kan bestand niet delen</string>
     <string name="playerscreen_select_artist">Selecteer Artiest</string>
     <string name="playerscreen_open_artist">Open artiest</string>
@@ -1958,7 +1947,6 @@
     <string name="added_to_queue">%1$s toegevoegd aan wachtrij</string>
     <string name="added_to_queue_simple">Toegevoegd aan wachtrij: %1$s</string>
     <string name="playing_next_simple">Volgende afspelen: %1$s</string>
-    <string name="failed_to_request_permission">Kan geen toestemming vragen: %1$s</string>
     <string name="unexpected_error">Onverwachte fout: %1$s</string>
     <string name="album_artwork_description">Albumillustraties voor %1$s</string>
     <string name="error_fetching_artwork">Fout bij ophalen van artwork: %1$s</string>

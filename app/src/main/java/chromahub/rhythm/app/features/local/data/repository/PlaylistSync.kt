@@ -56,12 +56,17 @@ internal class PlaylistSync(private val db: RhythmDatabase, private val assets: 
         val songs = PlaylistSerializer.resolveEntries(entries, available, directory)
         require(songs.size == entries.size) { "Unresolved or repeated playlist location" }
         verify(songs)
-        val history = db.recordingDao().history().filter { it.active != true }
+        val aliases = db.recordingDao().protectedAliases().toSet()
+        val bindings = db.recordingDao().history()
+        val active = bindings.filter { it.active == true }.associateBy { it.recordingId }
+        val history = bindings.filter { it.active != true }
         val paths = history.groupBy { it.asset.path }
         val locators = history.groupBy { it.asset.locator }
         check(songs.none { song ->
-            locators[song.uri.toString()].orEmpty().any { it.recordingId != song.id } ||
-                (song.path != null && paths[song.path].orEmpty().any { it.recordingId != song.id })
+            val current = active[song.id]?.asset
+            (locators[song.uri.toString()].orEmpty() + song.path?.let { paths[it] }.orEmpty()).any {
+                it.recordingId != song.id && (it !in aliases || it.asset != current)
+            }
         })
         return songs
     }
@@ -82,11 +87,12 @@ internal class PlaylistSync(private val db: RhythmDatabase, private val assets: 
         return true
     }
 
-    suspend fun sync(doc: PlaylistDocument, id: String, created: Boolean) = lock.withLock {
+    suspend fun sync(doc: PlaylistDocument, id: String, created: Boolean, exportOnly: Boolean = false) = lock.withLock {
         check(doc.granted())
         val prior = state.document(doc.uri)
         if (prior == null && !created) return@withLock false
-        if (prior != null && (prior.playlistId != id || prior.state != "ready")) return@withLock false
+        if (prior != null && (prior.playlistId != id || prior.state != "ready" &&
+                !(exportOnly && prior.state == "writing"))) return@withLock false
         val local = store.read(id).singleOrNull() ?: return@withLock false
         if (local.unavailableCount != 0) return@withLock false
         val bytes = doc.read()
@@ -101,6 +107,22 @@ internal class PlaylistSync(private val db: RhythmDatabase, private val assets: 
         suspend fun unchanged() = doc.granted() && state.document(doc.uri) == prior &&
             store.read(id).singleOrNull() == local && digest(doc.read()) == sha
 
+        fun decode(value: String?) = value?.let { gson.fromJson(it, Array<String>::class.java).toList() }.orEmpty()
+        if (exportOnly && remoteChanged) {
+            // After death only acknowledge a byte-exact result rendered from the durable backup.
+            if (prior.state != "writing") return@withLock false
+            val saved = db.savedStateDao().parts("m3u/${digest(doc.uri.toByteArray())}/${prior.digest}")
+            val old = Base64.getDecoder().decode(saved.joinToString(""))
+            check(digest(old) == prior.digest)
+            check(bytes.contentEquals(M3uDocument(old).render(decode(prior.members), decode(prior.locations), local)))
+            verify(local.songs)
+            db.withTransaction {
+                check(unchanged())
+                backup(bytes, key, sha)
+                state.save(current)
+            }
+            return@withLock true
+        }
         val document = M3uDocument(bytes)
         check(!containsCredentials(document.text))
         verify(local.songs)
@@ -119,7 +141,6 @@ internal class PlaylistSync(private val db: RhythmDatabase, private val assets: 
                 state.save(baseline(doc.uri, after, sha))
             }
         } else {
-            fun decode(value: String?) = value?.let { gson.fromJson(it, Array<String>::class.java).toList() }.orEmpty()
             val output = document.render(decode(prior?.members), decode(prior?.locations), local)
             check(!containsCredentials(M3uDocument(output).text))
             // Commit a verified recovery copy before truncation. An interrupted or

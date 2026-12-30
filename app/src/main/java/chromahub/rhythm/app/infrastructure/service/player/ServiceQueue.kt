@@ -33,6 +33,8 @@ internal class ServiceQueue(
     private val db: RhythmDatabase = RhythmDatabase.getInstance(context),
     private val settings: AppSettings = AppSettings.getInstance(context),
     private val listening: ListeningRecorder,
+    private val fading: () -> Boolean = { false },
+    private val drainPreloads: () -> Unit = {},
     private val cancelPreload: () -> Unit
 ) {
     private val assets = CurrentAsset(context, db)
@@ -46,6 +48,105 @@ internal class ServiceQueue(
     private var missing = emptySet<String>()
     private var wasLive = false
     private var applying = false
+    private var saving: kotlinx.coroutines.Job? = null
+    private var saveFailed = false
+
+    init { listening.queue = this }
+
+    companion object {
+        private val publication = Mutex()
+
+        suspend fun refresh(db: RhythmDatabase) = withContext(Dispatchers.Main.immediate) {
+            publication.withLock {
+                val session = ListeningRecorder.current(db)?.queue ?: return@withLock
+                check(session.rebind())
+                val save = session.saving
+                save?.join()
+                check(save?.isCancelled != true && !session.saveFailed && session.saving === save)
+            }
+        }
+
+        // The writer fence surrounds the Room change, never the service acknowledgement.
+        // A session that appears or exits mid-operation cannot acknowledge another player's queue.
+        suspend fun switchAudio(
+            db: RhythmDatabase, operation: String, locators: Map<String, String>, publish: suspend () -> Unit
+        ) = withContext(Dispatchers.Main.immediate) {
+            publication.withLock {
+                val recorder = ListeningRecorder.current(db)
+                val session = recorder?.let { checkNotNull(it.queue) }
+                suspend fun commit() {
+                    AudioLeases.exclusive(locators, awaitReaders = true) {
+                        ListeningRecorder.withCutoff(db) {
+                            check(recorder === ListeningRecorder.current(db))
+                            withContext(Dispatchers.IO) { publish() }
+                        }
+                    }
+                    check(recorder === ListeningRecorder.current(db))
+                }
+                if (session == null) commit() else session.lock.withLock {
+                    session.transfer(operation, locators, ::commit)
+                }
+            }
+        }
+    }
+
+    private suspend fun transfer(operation: String, locators: Map<String, String>, publish: suspend () -> Unit) {
+        check(kotlinx.coroutines.withTimeoutOrNull(5000) {
+            while (fading()) kotlinx.coroutines.delay(25)
+            true
+        } == true)
+        val master = player
+        val before = items()
+        val index = master.currentMediaItemIndex
+        val filters = TemporaryQueue.active.value
+        val order = master.shuffleIndices()
+        val resume = master.playWhenReady
+        val affected = before.any { it.mediaId in locators }
+        cancelPreload()
+        drainPreloads()
+        if (!affected) {
+            check(listening.cutoff(operation))
+            publish()
+            check(master === player && unchanged(before) && !fading())
+            return
+        }
+        check(before.all { it.occurrence != null })
+        applying = true
+        master.pause()
+        val position = master.currentPosition
+        val token = listening.token
+        var detached = false
+        try {
+            check(listening.cutoff(operation) && master === player && unchanged(before) &&
+                index == player.currentMediaItemIndex && !fading())
+            listening.beforeRebind(operation)
+            detached = true
+            master.stop()
+            AudioLeases.stoppedMaster = master
+            publish()
+        } finally {
+            AudioLeases.stoppedMaster = null
+            applying = false
+            withContext(kotlinx.coroutines.NonCancellable) {
+                if (detached && ListeningRecorder.current(db) === listening && master === player) {
+                    try {
+                        val next = db.resolveQueue(before)
+                        check(unchanged(before) && index == master.currentMediaItemIndex &&
+                            filters == TemporaryQueue.active.value && !fading())
+                        apply(next, index, position, order)
+                        check(unchanged(before) && master.currentMediaItem?.occurrence == before[index].occurrence &&
+                            items().zip(next).all { (a, b) -> a.localConfiguration == b.localConfiguration })
+                    } finally {
+                        listening.attach(master, operation)
+                    }
+                    check(listening.token == token && listening.cutoff(operation))
+                    checkpoint = library.load()
+                    capture()
+                }
+                if (resume && ListeningRecorder.current(db) === listening && master === player && unchanged(before)) master.play()
+            }
+        }
+    }
 
     fun observe() {
         scope.launch {
@@ -62,7 +163,7 @@ internal class ServiceQueue(
         scope.launch {
             db.invalidationTracker.createFlow(*queueTables).collect { tables ->
                 if (!exclusive && tables.none { it == "personal_bindings" || it == "personal_recordings" }) return@collect
-                runCatching { rebind() }.onFailure { Log.w("ServiceQueue", "Cannot refresh queue", it) }
+                runCatching { publication.withLock { rebind() } }.onFailure { Log.w("ServiceQueue", "Cannot refresh queue", it) }
             }
         }
     }
@@ -155,24 +256,24 @@ internal class ServiceQueue(
         }
     }
 
-    private suspend fun rebind() {
+    private suspend fun rebind(): Boolean {
         val filters = TemporaryQueue.active.value
         if (filters != null) {
             lock.withLock {
-                if (filters != TemporaryQueue.active.value) return
+                if (filters != TemporaryQueue.active.value) return false
                 checkpoint = library.load()
                 val allowed = eligible(filters, items().map { it.mediaId })
                 // Only a generation request under this lock can add slots. Re-read live
                 // indices after IO so concurrent removal and shuffle cannot skip pruning.
                 val before = items()
-                if (filters != TemporaryQueue.active.value) return
+                if (filters != TemporaryQueue.active.value) return false
                 if (before.none { it.mediaId in allowed }) {
                     cancelPreload()
                     player.pause()
                     player.stop()
                     player.clearMediaItems()
                     capture()
-                    return
+                    return true
                 }
                 if (before.any { it.mediaId !in allowed }) {
                     cancelPreload()
@@ -187,7 +288,8 @@ internal class ServiceQueue(
             }
         }
         val retired = db.playlistState().deleted().toSet()
-        if (retired.isNotEmpty()) {
+        // A history merge or reversal can remap saved slots without deleting a file.
+        if (retired.isNotEmpty() || db.savedStateDao().checkpoint() != checkpoint) {
             lock.withLock {
                 val row = library.load()
                 if (row != checkpoint) {
@@ -206,24 +308,24 @@ internal class ServiceQueue(
             }
         }
         val before = items()
-        if (before.isEmpty()) return
+        if (before.isEmpty()) return true
         val catalog = db.recordingDao().revision()
         val next = db.resolveQueue(before)
         val live = items()
-        if (before != live || before.indices.any { before[it].occurrence != live[it].occurrence }) return
+        if (before != live || before.indices.any { before[it].occurrence != live[it].occurrence }) return false
         if (before.indices.all { before[it].localConfiguration == next[it].localConfiguration }) {
             // Same occurrence and audio. Replace labels in place without seeking or restarting a listen.
             for (i in before.indices) {
                 if (before[i].mediaMetadata != next[i].mediaMetadata) player.replaceMediaItem(i, next[i])
             }
-            return
+            return db.recordingDao().revision() == catalog
         }
         val master = player
         val index = master.currentMediaItemIndex
         val operation = java.util.UUID.randomUUID().toString()
-        if (!listening.cutoff(operation) || db.recordingDao().revision() != catalog) return
+        if (!listening.cutoff(operation) || db.recordingDao().revision() != catalog) return false
         if (master !== player || index != player.currentMediaItemIndex || items() != before ||
-            before.indices.any { before[it].occurrence != player.getMediaItemAt(it).occurrence }) return
+            before.indices.any { before[it].occurrence != player.getMediaItemAt(it).occurrence }) return false
         listening.beforeRebind(operation)
         try {
             apply(next, index, player.currentPosition, player.shuffleIndices())
@@ -231,6 +333,7 @@ internal class ServiceQueue(
             listening.attach(master, operation)
         }
         capture()
+        return db.recordingDao().revision() == catalog
     }
 
     fun restoreReply(): ListenableFuture<SessionResult> {
@@ -368,16 +471,21 @@ internal class ServiceQueue(
                 artworkUri = meta.artworkUri)
         }
         // A final capture only carries immutable values. Let it finish after serviceScope is cancelled.
-        scope.launch(if (final) kotlinx.coroutines.NonCancellable else kotlin.coroutines.EmptyCoroutineContext) {
+        saving = scope.launch(if (final) kotlinx.coroutines.NonCancellable else kotlin.coroutines.EmptyCoroutineContext) {
             try {
                 lock.withLock {
                     val row = checkpoint?.takeIf { it.epoch == epoch } ?: library.load()
                     if (serial != revision || epoch != row.epoch) return@withLock
                     val merged = queue?.retainMissing(restored, missing)
-                    checkpoint = library.save(row, merged, streams) ?: return@withLock
+                    checkpoint = library.save(row, merged, streams) ?: run {
+                        saveFailed = true
+                        return@withLock
+                    }
                     restored = merged
+                    saveFailed = false
                 }
             } catch (e: Exception) {
+                saveFailed = true
                 Log.e("ServiceQueue", "Cannot save playback checkpoint", e)
             }
         }

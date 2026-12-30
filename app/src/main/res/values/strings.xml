@@ -969,9 +969,6 @@
     <string name="bottomsheet_lyrics_later">Later</string>
     <string name="bottomsheet_lyrics_load">Load Lyrics</string>
     <string name="bottomsheet_lyrics_save">Save Lyrics</string>
-    <string name="bottomsheet_lyrics_embed">Embed in File</string>
-    <string name="lyrics_embed_success">Lyrics embedded in file successfully</string>
-    <string name="lyrics_embed_failed">Failed to embed lyrics in file</string>
     <string name="bottomsheet_timer_custom_desc">Set a specific time duration</string>
     <string name="bottomsheet_timer_custom_title">Set Custom Time</string>
     <string name="bottomsheet_timer_set">Set Timer</string>
@@ -1671,8 +1668,6 @@
     <string name="settings_lyrics_show_romanization">Show Romanization</string>
     <string name="settings_lyrics_show_romanization_desc">Display romanized lyrics when available</string>
 
-    <string name="settings_embed_lyrics_in_file">Embed Lyrics in File</string>
-    <string name="settings_embed_lyrics_in_file_desc">Write lyrics directly into audio file metadata</string>
     <string name="settings_playback_pitch">Playback Pitch</string>
 
     <string name="settings_player_gradient">Gradient Overlay</string>
@@ -1804,10 +1799,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Section order and visibility reset to default</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Home section order and visibility saved</string>
     <string name="languageswitcher_select_language">Select Language</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadata saved successfully!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Permission denied. Changes saved to library only.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadata saved successfully to file!</string>
-    <string name="localnavigation_permission_required_to_modify">Permission required to modify file metadata</string>
     <string name="localnavigation_stats">Stats</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Pick a tune to add…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Tap songs to select multiple, then add them all at once</string>
@@ -1887,7 +1878,7 @@
     <string name="songinfobottomsheet_song_artwork">Song artwork</string>
     <string name="songinfobottomsheet_details">Details</string>
     <string name="songinfobottomsheet_change_artwork">Change artwork</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Artwork fetched successfully! Click Save to embed.</string>
+    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Artwork ready. Save to update your library.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Failed to download artwork from URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">No artwork found for this song online</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Online API service unavailable</string>
@@ -1942,7 +1933,6 @@
     <string name="universalsearchscreen_artist_not_found">Artist not found</string>
     <string name="expressiveplayerscreen_more">More</string>
     <string name="expressiveplayerscreen_device">Device</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Permission denied. Could not embed lyrics.</string>
     <string name="materialplayerscreen_unable_to_share_file">Unable to share file</string>
     <string name="playerscreen_select_artist">Select Artist</string>
     <string name="playerscreen_open_artist">Open Artist</string>
@@ -2020,7 +2010,6 @@
     <string name="added_to_queue">%1$s added to queue</string>
     <string name="added_to_queue_simple">Added to queue: %1$s</string>
     <string name="playing_next_simple">Playing next: %1$s</string>
-    <string name="failed_to_request_permission">Failed to request permission: %1$s</string>
     <string name="unexpected_error">Unexpected error: %1$s</string>
     <string name="album_artwork_description">Album artwork for %1$s</string>
     <string name="error_fetching_artwork">Error fetching artwork: %1$s</string>
@@ -2574,10 +2563,7 @@
     <string name="content_desc_artwork_preview">Artwork Preview</string>
     <string name="materialplayerscreen_canvas">Canvas</string>
     <string name="expressiveplayerscreen_artwork_auto_fetched">Artwork Auto-Fetched</string>
-    <string name="expressiveplayerscreen_artwork_auto_fetched_msg">Online artwork has been automatically applied to your library for \'%1$s\'. Would you like to embed this artwork into the audio file on disk?</string>
-    <string name="expressiveplayerscreen_embed_in_file">Embed in File</string>
     <string name="expressiveplayerscreen_keep_library_only">Keep Library Only</string>
-    <string name="expressiveplayerscreen_artwork_embedded_toast">Artwork embedded into file on disk!</string>
     <string name="expressiveplayerscreen_artwork_applied_toast">Artwork applied to library!</string>
     <string name="expressiveplayerscreen_artwork_applied">Artwork applied!</string>
     <string name="expressiveplayerscreen_no_artwork_found">No artwork found for this song</string>
@@ -3016,15 +3002,6 @@
     <string name="share_lyrics_randomize">Randomize card style</string>
     <string name="share_lyrics_unavailable">No lyrics found for this track</string>
     <string name="duplicate_tracks_title">Duplicate Tracks</string>
-    <string name="duplicate_tracks_no_duplicates">No duplicates found</string>
-    <plurals name="duplicate_tracks_no_duplicates_desc">
-        <item quantity="one">The %1$d track in your library is a unique copy.</item>
-        <item quantity="other">All %1$d tracks in your library are unique copies.</item>
-    </plurals>
-    <string name="duplicate_tracks_delete_title">Delete duplicate copy?</string>
-    <string name="duplicate_tracks_delete_message">Remove \"%1$s\" (%2$s) from your device?</string>
-    <string name="duplicate_tracks_cd_delete">Delete duplicate</string>
-    <string name="duplicate_tracks_cd_best_copy">Highest quality copy</string>
     <string name="audio_bookmarks_title">Bookmarks</string>
     <string name="audio_bookmarks_cd_delete">Delete bookmark</string>
     <string name="signal_path_title">Signal path</string>
@@ -3119,7 +3096,7 @@
     <string name="cd_share">Share</string>
     <string name="cd_close">Close</string>
     <string name="stats_find_duplicates">Find Duplicate Tracks</string>
-    <string name="stats_find_duplicates_desc">Compare codecs and clean up lower-quality duplicates</string>
+    <string name="stats_find_duplicates_desc">Compare local audio and review listening histories</string>
     <string name="playlist_action_export">Export playlist</string>
     <string name="playlist_action_import">Import playlist</string>
     <string name="playlist_action_customize_image">Customize image</string>
@@ -3552,4 +3529,17 @@
     <string name="temporary_queue_changed">The queue or library changed. Check your selection and try again.</string>
     <string name="temporary_queue_literal">Artist splitting is off. Combined credits count as one name.</string>
     <string name="temporary_queue_review">Review release</string>
+    <string name="tag_save_library">Save library corrections?</string>
+    <string name="tag_catalog_only">Audio files stay unchanged. Eligible FLAC titles and albums can be written separately in Song info.</string>
+    <string name="tag_review">File tags and recovery</string>
+    <string name="tag_no_fields">Library only. No eligible title or album change for this file.</string>
+    <string name="tag_opt_in">Write selected changes once to this padded FLAC in primary MediaStore on Android 15. Remove it from playback first. Select its exact folder to verify sidecars. A full private copy stays until you restore and discard it.</string>
+    <string name="tag_recovery">Restore the original FLAC bytes from the private copy. Select the same folder. Your library corrections stay in place.</string>
+    <string name="tag_disposal">Restoration verified. Discard this private audio and sidecar copy permanently?</string>
+    <string name="tag_write">Write selected tags</string>
+    <string name="tag_restore">Restore file</string>
+    <string name="tag_dispose">Discard recovery copy</string>
+    <string name="tag_verified">File operation verified.</string>
+    <string name="tag_denied">Access cancelled. Your library corrections are unchanged.</string>
+    <string name="tag_unavailable">Could not verify the operation. Check the file, folder access, free space and playback queue. Reopen File tags and recovery to review pending work.</string>
 </resources>

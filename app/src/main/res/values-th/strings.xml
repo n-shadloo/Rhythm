@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">ภายหลัง</string>
     <string name="bottomsheet_lyrics_load">โหลดเนื้อเพลง</string>
     <string name="bottomsheet_lyrics_save">บันทึกเนื้อเพลง</string>
-    <string name="bottomsheet_lyrics_embed">ฝังในไฟล์</string>
-    <string name="lyrics_embed_success">ฝังเนื้อเพลงในไฟล์เรียบร้อยแล้ว</string>
-    <string name="lyrics_embed_failed">ไม่สามารถฝังเนื้อเพลงในไฟล์ได้</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">กำหนดระยะเวลาที่เฉพาะเจาะจง</string>
     <string name="bottomsheet_timer_custom_title">ตั้งเวลาแบบกำหนดเอง</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">แสดงเนื้อเพลงที่แปลเมื่อมี</string>
     <string name="settings_lyrics_show_romanization">แสดงสุริยวรมัน</string>
     <string name="settings_lyrics_show_romanization_desc">แสดงเนื้อเพลงแบบโรมันเมื่อมี</string>
-    <string name="settings_embed_lyrics_in_file">ฝังเนื้อเพลงในไฟล์</string>
-    <string name="settings_embed_lyrics_in_file_desc">เขียนเนื้อเพลงลงในข้อมูลเมตาของไฟล์เสียงโดยตรง</string>
     <string name="settings_playback_pitch">สนามการเล่น</string>
     <string name="settings_player_gradient">การซ้อนทับแบบไล่ระดับสี</string>
     <string name="settings_player_gradient_desc">แสดงการซ้อนทับแบบไล่ระดับสีบนปกอัลบั้ม</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">ลำดับส่วนและการมองเห็นรีเซ็ตเป็นค่าเริ่มต้น</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">บันทึกลำดับส่วนของหน้าแรกและการมองเห็นแล้ว</string>
     <string name="languageswitcher_select_language">เลือกภาษา</string>
-    <string name="localnavigation_metadata_saved_successfully">บันทึกข้อมูลเมตาเรียบร้อยแล้ว!</string>
-    <string name="localnavigation_permission_denied_changes_saved">การอนุญาตถูกปฏิเสธ บันทึกการเปลี่ยนแปลงลงในห้องสมุดเท่านั้น</string>
-    <string name="localnavigation_metadata_saved_successfully_to">บันทึกข้อมูลเมตาลงไฟล์เรียบร้อยแล้ว!</string>
-    <string name="localnavigation_permission_required_to_modify">ต้องได้รับอนุญาตเพื่อแก้ไขข้อมูลเมตาของไฟล์</string>
     <string name="localnavigation_stats">สถิติ</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">เลือกเพลงที่จะเพิ่ม…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">แตะเพลงเพื่อเลือกหลายเพลง จากนั้นเพิ่มทั้งหมดพร้อมกัน</string>
@@ -1810,7 +1801,6 @@
     <string name="songinfobottomsheet_song_artwork">ผลงานเพลง</string>
     <string name="songinfobottomsheet_details">รายละเอียด</string>
     <string name="songinfobottomsheet_change_artwork">เปลี่ยนงานศิลปะ</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">ดึงอาร์ตเวิร์กสำเร็จแล้ว! คลิกบันทึกเพื่อฝัง</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">ดาวน์โหลดอาร์ตเวิร์คจาก URL ไม่สำเร็จ</string>
     <string name="songinfobottomsheet_no_artwork_found_for">ไม่พบอาร์ตเวิร์กสำหรับเพลงนี้ทางออนไลน์</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">บริการออนไลน์ API ไม่พร้อมใช้งาน</string>
@@ -1865,7 +1855,6 @@
     <string name="universalsearchscreen_artist_not_found">ไม่พบศิลปิน</string>
     <string name="expressiveplayerscreen_more">มากกว่า</string>
     <string name="expressiveplayerscreen_device">อุปกรณ์</string>
-    <string name="materialplayerscreen_permission_denied_could_not">การอนุญาตถูกปฏิเสธ ไม่สามารถฝังเนื้อเพลงได้</string>
     <string name="materialplayerscreen_unable_to_share_file">ไม่สามารถแชร์ไฟล์ได้</string>
     <string name="playerscreen_select_artist">เลือกศิลปิน</string>
     <string name="playerscreen_open_artist">เปิดศิลปิน</string>
@@ -1942,7 +1931,6 @@
     <string name="added_to_queue">เพิ่ม %1$s ลงในคิวแล้ว</string>
     <string name="added_to_queue_simple">เพิ่มลงในคิว: %1$s</string>
     <string name="playing_next_simple">กำลังเล่นถัดไป: %1$s</string>
-    <string name="failed_to_request_permission">ไม่สามารถร้องขอการอนุญาต: %1$s</string>
     <string name="unexpected_error">ข้อผิดพลาดที่ไม่คาดคิด: %1$s</string>
     <string name="album_artwork_description">ปกอัลบั้มสำหรับ %1$s</string>
     <string name="error_fetching_artwork">เกิดข้อผิดพลาดในการเรียกงานศิลปะ: %1$s</string>

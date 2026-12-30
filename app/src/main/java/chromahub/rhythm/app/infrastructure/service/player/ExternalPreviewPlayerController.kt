@@ -122,11 +122,14 @@ class ExternalPreviewPlayerController(
             .build()
 
         return ExoPlayer.Builder(context.applicationContext, renderersFactory)
+            .setMediaSourceFactory(androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
+                AudioLeases.guard(androidx.media3.datasource.DefaultDataSource.Factory(context.applicationContext))))
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .also { player ->
                 player.addListener(playerListener)
+                AudioLeases.register(this) { _, _ -> player.mediaItemCount > 0 }
                 exoPlayer = player
             }
     }
@@ -272,6 +275,7 @@ class ExternalPreviewPlayerController(
                 Log.w(TAG, "Error releasing isolated preview player", e)
             }
         }
+        AudioLeases.release(this)
         exoPlayer = null
     }
 

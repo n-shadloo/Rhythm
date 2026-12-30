@@ -49,6 +49,7 @@ import chromahub.rhythm.app.core.domain.backup.SetupRun
 import chromahub.rhythm.app.core.domain.backup.audioPermission
 import chromahub.rhythm.app.core.domain.backup.installedRun
 import chromahub.rhythm.app.core.domain.backup.finished
+import chromahub.rhythm.app.core.domain.backup.offer
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -65,6 +66,7 @@ internal data class SetupUi(
     val running: Boolean = false,
     val progress: SetupProgress? = null,
     val review: Boolean = false,
+    val accept: Boolean = false,
     val ready: SetupRun? = null
 )
 
@@ -79,13 +81,13 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
     init { operate() }
 
     fun operate(uri: Uri? = null, password: String = "", start: Boolean = false,
-                keep: String? = null, reset: Boolean = false) {
+                keep: String? = null, reset: Boolean = false, metadata: Boolean = false) {
         ui.value = SetupUi()
         viewModelScope.launch(Dispatchers.IO) {
             operations.withLock {
                 try {
                     RestoreSession.directory(app).mkdirs()
-                    RecordingWorker.awaitSetup(app, start, keep) {
+                    RecordingWorker.awaitSetup(app, start, keep, metadata) {
                         ui.value = SetupUi(progress = it, running = true)
                     }
                     val original = RhythmDatabase.openLibrary(app)
@@ -100,11 +102,19 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
                             val jobs = dao.jobs()
                             val held = jobs.firstOrNull { it.outcome in setOf("review", "offline", "rights") }
                             val done = jobs.count { it.finished }
+                            val offer = held?.offer()
                             val message = when {
+                                held?.name == "duplicates" -> app.getString(R.string.setup_duplicates, held.detail)
+                                offer != null -> app.getString(R.string.setup_offers, offer.edition.album,
+                                    offer.offers.joinToString("\n") {
+                                        "${it.field} · ${it.current.orEmpty()} → ${it.proposed}" +
+                                            if (it.preserve) app.getString(R.string.setup_protected) else ""
+                                    })
                                 held?.outcome == "rights" -> app.getString(R.string.lookup_rights)
                                 held != null -> app.getString(if (held.outcome == "review") R.string.setup_review else R.string.setup_offline)
                                 run?.published != null -> app.getString(R.string.setup_complete,
-                                    jobs.count { it.outcome == "no-match" }, jobs.count { it.outcome == "kept" })
+                                    jobs.count { it.outcome == "no-match" }, jobs.count { it.outcome == "kept" },
+                                    jobs.count { it.outcome == "unsupported" })
                                 run != null -> app.getString(R.string.setup_count, done, jobs.size - done)
                                 else -> session.summary(app, R.string.setup_selected).first
                             }
@@ -116,7 +126,8 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
                                         app, RestoreSession.directory(app).resolve(run.id)
                                     ).read { db -> db.songDao().getSongById(id)?.title }
                                     SetupProgress(it.name, done, jobs.size, title)
-                                }, review = held != null, ready = run?.takeIf { it.published != null })
+                                }, review = held != null, accept = offer?.offers?.any { !it.preserve } == true,
+                                ready = run?.takeIf { it.published != null })
                         }
                     } finally { original.close() }
                 } catch (e: CancellationException) {
@@ -138,6 +149,11 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
 private fun phase(job: String) = when (job.substringBefore('/')) {
     "source" -> R.string.setup_source
     "scan" -> R.string.setup_scan
+    "quality", "identify", "duplicates" -> R.string.setup_quality
+    "export" -> R.string.setup_documents
+    "queue", "effects" -> R.string.setup_references
+    "lookups" -> R.string.setup_lookups
+    "cover" -> R.string.setup_art
     "audio" -> R.string.setup_audio_job
     "art" -> R.string.setup_art
     "review" -> R.string.release_review
@@ -157,6 +173,7 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
     val model = viewModel<SetupModel>()
     val ui by model.ui.collectAsState()
     val password = remember { TextFieldState() }
+    var metadata by remember { mutableStateOf(false) }
     var access by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         access = context.checkSelfPermission(audioPermission) == PackageManager.PERMISSION_GRANTED
@@ -195,10 +212,13 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
                     }
                     if (!ui.running) {
                         Text(stringResource(R.string.setup_local))
+                        androidx.compose.material3.FilterChip(selected = metadata, onClick = { metadata = !metadata },
+                            label = { Text(stringResource(R.string.setup_musicbrainz)) })
+                        Text(stringResource(if (metadata) R.string.setup_musicbrainz_detail else R.string.setup_local_only))
                         Text(stringResource(R.string.lookup_rights))
                     }
                     if (!ui.blocked || ui.running) {
-                        Button(enabled = access, onClick = { model.operate(start = true) }) {
+                        Button(enabled = access, onClick = { model.operate(start = true, metadata = metadata) }) {
                             Text(stringResource(when {
                                 ui.running -> R.string.setup_resume
                                 ui.imported -> R.string.setup_import
@@ -206,10 +226,19 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
                             }))
                         }
                     }
+                    if (ui.accept) {
+                        Button(enabled = access, onClick = {
+                            model.operate(start = true, keep = "accept/${ui.progress?.job}")
+                        }) { Text(stringResource(R.string.setup_accept)) }
+                    }
                     if (ui.review) {
                         Button(enabled = access, onClick = {
                             model.operate(start = true, keep = ui.progress?.job)
-                        }) { Text(stringResource(R.string.setup_keep)) }
+                        }) { Text(stringResource(when (ui.progress?.job?.substringBefore('/')) {
+                            "duplicates" -> R.string.setup_separate
+                            "review" -> R.string.setup_keep_tags
+                            else -> R.string.setup_keep
+                        })) }
                     }
                     if (!ui.running && !ui.imported) {
                         OutlinedSecureTextField(state = password,

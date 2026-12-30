@@ -368,9 +368,9 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     }
 
                     val resolvedArtworkUri = when {
+                        entity.id in reviewed && Field.FRONT in roomDb.lockedFields(entity.id) -> entityArtUri
                         artworkRemovedOverride -> null
                         artworkUriOverride != null -> artworkUriOverride
-                        entity.id in reviewed && Field.FRONT in roomDb.lockedFields(entity.id) -> entityArtUri
                         entityArtUri?.pathSegments?.firstOrNull() == "front" -> entityArtUri
                         else -> effectiveArtUri
                     }
@@ -688,6 +688,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         }
         return normalized
     }
+
+    // Merge and undo change bindings without editing the protected metadata.
+    internal val catalogChanges get() = roomDb.invalidationTracker.createFlow("personal_metadata", "personal_bindings")
+        .map { tables -> tables to roomDb.workDao().merges() }
 
     suspend fun loadSongs(
         forceRefresh: Boolean = false,
@@ -2165,12 +2169,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
     ): Triple<List<Song>, List<Album>, List<Artist>> {
         Log.d(TAG, "Refreshing music data...")
         
-        val songs = if (automatic) scan(allowedFormats, minimumDuration, "import") else loadSongs(
-            forceRefresh = true,
-            allowedFormats = allowedFormats,
-            minimumBitrate = minimumBitrate,
-            minimumDuration = minimumDuration
-        )
+        val (songs, report) = mediaScanEngine.scan(allowedFormats, minimumDuration,
+            generation = if (automatic) "import" else "refresh", awaitCompletion = true)
+        cache = CatalogCache(songs, checkNotNull(report.catalogRevision))
+        appSettings.consumePendingFullMediaRescanRequest()
         val albums = loadAlbums()
         val artists = loadArtists()
         Log.d(TAG, "Music data refresh complete.")
@@ -4285,7 +4287,11 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             return result.takeIf { cacheKey == providerKey() }
         }
 
-        val fetchFromLocal: suspend () -> LyricsData? = { findLrcFileForSong(songId, songUri) }
+        val fetchFromLocal: suspend () -> LyricsData? = {
+            val original = binding?.let { lyricsDelegate.original(it.recordingId, it.asset.sha256, customFile, false) }
+            original?.let { (file, ext) -> parseLocalLyricsFile(file.readText(), ext) }
+                ?: findLrcFileForSong(songId, songUri)
+        }
 
         val fetchFromEmbedded: suspend () -> LyricsData? = fetchFromEmbedded@{
             // If it's a streaming track, query the active streaming provider (Subsonic / Navidrome / Jellyfin)
@@ -4304,7 +4310,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                 }
             }
 
-            if (isStreaming) null else songUri?.let { getEmbeddedLyrics(it) }
+            if (isStreaming) null else {
+                val original = binding?.let { lyricsDelegate.original(it.recordingId, it.asset.sha256, null, true) }
+                original?.let { getEmbeddedLyrics(Uri.fromFile(it.first)) } ?: songUri?.let { getEmbeddedLyrics(it) }
+            }
         }
 
         var unavailable = if (songUri == null && record != null) LyricOutcome.ACCESS else LyricOutcome.DISABLED

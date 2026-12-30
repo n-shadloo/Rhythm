@@ -9,12 +9,16 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.LruCache
+import android.os.ParcelFileDescriptor
+import android.system.Os
 import android.util.AtomicFile
 import chromahub.rhythm.app.features.streaming.data.provider.KeystoreSecretBox
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.nativeaudio.NativeFingerprint
+import chromahub.rhythm.app.util.DecodedAudio
+import chromahub.rhythm.app.util.PcmAnalysis
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
@@ -25,7 +29,7 @@ import kotlinx.coroutines.withContext
 import java.nio.ByteBuffer
 import kotlin.math.abs
 
-internal class AudioFingerprint(val encoded: String, val durationMs: Long) {
+internal class AudioFingerprint(val encoded: String, val durationMs: Long, val audio: DecodedAudio? = null) {
     val algorithm = NativeFingerprint.ALGORITHM
 }
 
@@ -43,6 +47,41 @@ internal object LocalFingerprints {
         // Publish only after the second asset check. Keep it out of portable snapshots.
         if (result != null) store(context.noBackupFilesDir, binding.asset.sha256, result)
         result
+    }
+
+    // Measurements are disposable and installation-local. The digest includes the
+    // full file, so a path move or a second Refresh cannot trigger another decode.
+    suspend fun measure(context: Context, db: RhythmDatabase, binding: AssetBinding): DecodedAudio? {
+        val hash = binding.asset.sha256
+        val root = context.noBackupFilesDir
+        val name = "quality-v1-" + file(root, hash).baseFile.name
+        val entry = AtomicFile(root.resolve("fingerprints").resolve(name))
+        val gson = com.google.gson.Gson()
+        val current = CurrentAsset(context, db)
+        val id = binding.recordingId
+        val song = checkNotNull(current.resolve(id, binding.version))
+        val decoded = lock.withLock {
+            if (entry.baseFile.isFile) {
+                val value = box.decrypt(entry.readFully().decodeToString())
+                check(value.startsWith("$name:"))
+                return@withLock gson.fromJson(value.substringAfter(':'), DecodedAudio::class.java)
+            }
+            val audio = decodeFingerprint(context, song.uri, analyze = true, requireAccess = true)?.audio
+            check(current.resolve(id, binding.version) == song)
+            val encrypted = box.encrypt("$name:" + gson.toJson(audio))
+            check(box.isEncrypted(encrypted))
+            val stream = entry.startWrite()
+            try {
+                stream.write(encrypted.toByteArray())
+                entry.finishWrite(stream)
+            } catch (e: Exception) {
+                entry.failWrite(stream)
+                throw e
+            }
+            audio
+        }
+        if (decoded != null) store(root, hash, AudioFingerprint(decoded.fingerprint, decoded.durationMs))
+        return decoded
     }
 
     private fun file(root: java.io.File, hash: String): AtomicFile {
@@ -96,15 +135,43 @@ internal object LocalFingerprints {
 
 private fun MediaFormat.int(key: String, default: Int = 0) = if (containsKey(key)) getInteger(key) else default
 
+// Android can expose FLAC as audio/raw. Count the encoded frames on the
+// verified descriptor, excluding metadata, and check the STREAMINFO sample count.
+private data class FlacStream(val bytes: Long, val frames: Long)
+
+private fun ParcelFileDescriptor.flacStream(): FlacStream? {
+    val header = ByteArray(42)
+    check(Os.pread(fileDescriptor, header, 0, header.size, 0) == header.size)
+    if (header.decodeToString(0, 4) != "fLaC") return null
+    val first = ByteBuffer.wrap(header)
+    check(first.getInt(4) and Int.MAX_VALUE == 34)
+    val info = first.getLong(18)
+    check((info ushr 36) and 31 == 15L)
+    var offset = 42L
+    var last = header[4] < 0
+    var blocks = 0
+    while (!last) {
+        check(++blocks <= 2048 && Os.pread(fileDescriptor, header, 0, 4, offset) == 4)
+        last = header[0] < 0
+        offset += 4L + (first.getInt(0) and 0xffffff)
+    }
+    return FlacStream(statSize - offset, info and 0xfffffffffL)
+}
+
 /** Accept only local descriptors. Never give the platform extractor a URL to resolve. */
-internal suspend fun decodeFingerprint(context: Context, uri: Uri): AudioFingerprint? = withContext(Dispatchers.IO) {
+internal suspend fun decodeFingerprint(
+    context: Context, uri: Uri, analyze: Boolean = false, requireAccess: Boolean = false
+): AudioFingerprint? = withContext(Dispatchers.IO) {
     if (!(uri.scheme == "file" || uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY) ||
         !NativeFingerprint.available) return@withContext null
     val extractor = MediaExtractor()
     var stream: NativeFingerprint? = null
     try {
         currentCoroutineContext().ensureActive()
-        checkNotNull(context.contentResolver.openFileDescriptor(uri, "r")).use { extractor.setDataSource(it.fileDescriptor) }
+        val flac = checkNotNull(context.contentResolver.openFileDescriptor(uri, "r")).use {
+            extractor.setDataSource(it.fileDescriptor)
+            if (analyze) it.flacStream() else null
+        }
         val track = (0 until extractor.trackCount).single {
             extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
         }
@@ -121,9 +188,22 @@ internal suspend fun decodeFingerprint(context: Context, uri: Uri): AudioFingerp
         val duration = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0
         check(delay in 0..65536 && padding in 0..65536 && duration in 0..21_600_000L)
         val job = currentCoroutineContext()
+        var analysis: PcmAnalysis? = null
+        var bytes = 0L
+        fun feed(output: MediaFormat, buffer: ByteBuffer) {
+            val pcm = stream ?: output.stream(delay, padding).also { stream = it }
+            if (analyze) {
+                check(output.int(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT) ==
+                    AudioFormat.ENCODING_PCM_16BIT)
+                check(output.int(MediaFormat.KEY_SAMPLE_RATE) == format.int(MediaFormat.KEY_SAMPLE_RATE) &&
+                    output.int(MediaFormat.KEY_CHANNEL_COUNT) == format.int(MediaFormat.KEY_CHANNEL_COUNT))
+                val meter = analysis ?: PcmAnalysis(output.int(MediaFormat.KEY_SAMPLE_RATE),
+                    output.int(MediaFormat.KEY_CHANNEL_COUNT), delay, padding).also { analysis = it }
+                meter.consume(buffer)
+            }
+            pcm.consume(buffer) { job.ensureActive() }
+        }
         if (mime == MediaFormat.MIMETYPE_AUDIO_RAW) {
-            val pcm = format.stream(delay, padding)
-            stream = pcm
             val buffer = ByteBuffer.allocateDirect(256 * 1024)
             while (true) {
                 job.ensureActive()
@@ -132,7 +212,8 @@ internal suspend fun decodeFingerprint(context: Context, uri: Uri): AudioFingerp
                 if (size < 0) break
                 check(size > 0)
                 buffer.position(0).limit(size)
-                pcm.consume(buffer) { job.ensureActive() }
+                bytes += size
+                feed(format, buffer)
                 if (!extractor.advance()) break
             }
         } else {
@@ -144,10 +225,7 @@ internal suspend fun decodeFingerprint(context: Context, uri: Uri): AudioFingerp
             try {
                 codec.configure(format, null, null, 0)
                 codec.start()
-                codec.decode(extractor) { buffer ->
-                    val pcm = stream ?: codec.outputFormat.stream(delay, padding).also { stream = it }
-                    pcm.consume(buffer) { job.ensureActive() }
-                }
+                bytes = codec.decode(extractor) { buffer -> feed(codec.outputFormat, buffer) }
             } finally {
                 codec.release()
             }
@@ -156,10 +234,28 @@ internal suspend fun decodeFingerprint(context: Context, uri: Uri): AudioFingerp
         val pcm = stream ?: return@withContext null
         // Incomplete streams can still decode a plausible prefix. Never send that as a full track.
         if (duration > 0 && abs(duration - pcm.durationMs) > 1000) return@withContext null
-        pcm.result()?.let { AudioFingerprint(it, pcm.durationMs) }
+        val encoded = pcm.result() ?: return@withContext null
+        val audio = analysis?.let {
+            val trimmed = (delay + padding) * 1000L / format.int(MediaFormat.KEY_SAMPLE_RATE)
+            check(duration > 0 && minOf(abs(duration - pcm.durationMs),
+                abs(duration - trimmed - pcm.durationMs)) <= 2)
+            val seekable = listOf(0.5, 0.9).all { fraction ->
+                val target = (pcm.durationMs * 1000 * fraction).toLong()
+                extractor.seekTo(target, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                extractor.sampleTrackIndex == track && abs(extractor.sampleTime - target) < 500_000 &&
+                    extractor.readSampleData(ByteBuffer.allocateDirect(1024 * 1024), 0) > 0
+            }
+            if (flac == null) it.finish(mime, bytes, seekable, encoded)
+            else it.finish("audio/flac", flac.bytes, seekable, encoded).also { audio ->
+                check(audio.frames == flac.frames)
+            }
+        }
+        AudioFingerprint(encoded, pcm.durationMs, audio)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        if (requireAccess && (e is SecurityException || e is java.io.IOException ||
+                e is MediaCodec.CodecException && e.isTransient)) throw e
         null
     } finally {
         stream?.close()
@@ -172,7 +268,8 @@ private fun MediaFormat.stream(delay: Int, padding: Int) = NativeFingerprint(
     int(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT), delay, padding
 )
 
-private suspend fun MediaCodec.decode(extractor: MediaExtractor, consume: (ByteBuffer) -> Unit) {
+private suspend fun MediaCodec.decode(extractor: MediaExtractor, consume: (ByteBuffer) -> Unit): Long {
+    var bytes = 0L
     val info = MediaCodec.BufferInfo()
     var inputDone = false
     var received = false
@@ -189,6 +286,7 @@ private suspend fun MediaCodec.decode(extractor: MediaExtractor, consume: (ByteB
                     queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                 } else {
                     check(size > 0 && extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0)
+                    bytes += size
                     queueInputBuffer(index, 0, size, extractor.sampleTime, 0)
                     extractor.advance()
                 }
@@ -208,6 +306,6 @@ private suspend fun MediaCodec.decode(extractor: MediaExtractor, consume: (ByteB
         } finally {
             releaseOutputBuffer(index, false)
         }
-        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
+        if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return bytes
     }
 }

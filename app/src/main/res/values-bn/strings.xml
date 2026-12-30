@@ -906,9 +906,6 @@
     <string name="bottomsheet_lyrics_later">পরে</string>
     <string name="bottomsheet_lyrics_load">লোড লিরিক</string>
     <string name="bottomsheet_lyrics_save">গান সংরক্ষণ করুন</string>
-    <string name="bottomsheet_lyrics_embed">ফাইলে এম্বেড করুন</string>
-    <string name="lyrics_embed_success">গানের কথা সফলভাবে ফাইলে এম্বেড করা হয়েছে</string>
-    <string name="lyrics_embed_failed">ফাইলে লিরিক্স এম্বেড করতে ব্যর্থ হয়েছে</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">একটি নির্দিষ্ট সময়কাল নির্ধারণ করুন</string>
     <string name="bottomsheet_timer_custom_title">কাস্টম সময় সেট করুন</string>
@@ -1647,8 +1644,6 @@
     <string name="settings_lyrics_show_translation_desc">অনুদিত লিরিক্স যখন উপলব্ধ হয় তখন প্রদর্শন করুন</string>
     <string name="settings_lyrics_show_romanization">রোমানাইজেশন দেখান</string>
     <string name="settings_lyrics_show_romanization_desc">রোমানাইজড লিরিক্স দেখান যখন পাওয়া যায়</string>
-    <string name="settings_embed_lyrics_in_file">ফাইলে গানের কথা এম্বেড করুন</string>
-    <string name="settings_embed_lyrics_in_file_desc">সরাসরি অডিও ফাইল মেটাডেটাতে গান লিখুন</string>
     <string name="settings_playback_pitch">প্লেব্যাক পিচ</string>
     <string name="settings_player_gradient">গ্রেডিয়েন্ট ওভারলে</string>
     <string name="settings_player_gradient_desc">অ্যালবাম শিল্পকর্মে গ্রেডিয়েন্ট ওভারলে দেখান</string>
@@ -1758,10 +1753,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">বিভাগ ক্রম এবং দৃশ্যমানতা ডিফল্টে রিসেট</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">হোম সেকশন অর্ডার এবং দৃশ্যমানতা সংরক্ষিত</string>
     <string name="languageswitcher_select_language">ভাষা নির্বাচন করুন</string>
-    <string name="localnavigation_metadata_saved_successfully">মেটাডাটা সফলভাবে সংরক্ষিত!</string>
-    <string name="localnavigation_permission_denied_changes_saved">অনুমতি অস্বীকার করা হয়েছে. পরিবর্তনগুলি শুধুমাত্র লাইব্রেরিতে সংরক্ষিত।</string>
-    <string name="localnavigation_metadata_saved_successfully_to">মেটাডাটা ফাইলে সফলভাবে সংরক্ষিত!</string>
-    <string name="localnavigation_permission_required_to_modify">ফাইল মেটাডেটা পরিবর্তন করার জন্য অনুমতি প্রয়োজন</string>
     <string name="localnavigation_stats">পরিসংখ্যান</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">যোগ করার জন্য একটি টিউন বেছে নিন…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">একাধিক নির্বাচন করতে গান আলতো চাপুন, তারপরে একযোগে সেগুলি যোগ করুন</string>
@@ -1825,7 +1816,6 @@
     <string name="songinfobottomsheet_song_artwork">গানের শিল্পকর্ম</string>
     <string name="songinfobottomsheet_details">বিস্তারিত</string>
     <string name="songinfobottomsheet_change_artwork">আর্টওয়ার্ক পরিবর্তন</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">আর্টওয়ার্ক সফলভাবে আনা হয়েছে! এম্বেড করতে সংরক্ষণ করুন ক্লিক করুন।</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">ইউআরএল থেকে আর্টওয়ার্ক ডাউনলোড করতে ব্যর্থ</string>
     <string name="songinfobottomsheet_no_artwork_found_for">অনলাইনে এই গানটির জন্য কোনো শিল্পকর্ম পাওয়া যায়নি</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">অনলাইন API পরিষেবা অনুপলব্ধ৷</string>
@@ -1880,7 +1870,6 @@
     <string name="universalsearchscreen_artist_not_found">শিল্পী পাওয়া যায়নি</string>
     <string name="expressiveplayerscreen_more">আরও</string>
     <string name="expressiveplayerscreen_device">ডিভাইস</string>
-    <string name="materialplayerscreen_permission_denied_could_not">অনুমতি অস্বীকার করা হয়েছে. লিরিক্স এম্বেড করা যায়নি।</string>
     <string name="materialplayerscreen_unable_to_share_file">ফাইল শেয়ার করতে অক্ষম</string>
     <string name="playerscreen_select_artist">শিল্পী নির্বাচন করুন</string>
     <string name="playerscreen_open_artist">ওপেন শিল্পী</string>
@@ -1958,7 +1947,6 @@
     <string name="added_to_queue">%1$s সারিতে যোগ করা হয়েছে</string>
     <string name="added_to_queue_simple">সারিতে যোগ করা হয়েছে: %1$s</string>
     <string name="playing_next_simple">পরবর্তী বাজানো হচ্ছে: %1$s</string>
-    <string name="failed_to_request_permission">অনুমতির অনুরোধ করতে ব্যর্থ হয়েছে: %1$s</string>
     <string name="unexpected_error">অপ্রত্যাশিত ত্রুটি: %1$s</string>
     <string name="album_artwork_description">%1$s এর জন্য অ্যালবাম আর্টওয়ার্ক</string>
     <string name="error_fetching_artwork">আর্টওয়ার্ক আনার সময় ত্রুটি: %1$s</string>

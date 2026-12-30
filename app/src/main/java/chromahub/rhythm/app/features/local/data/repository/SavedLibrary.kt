@@ -25,7 +25,7 @@ internal class SavedLibrary(
     private val playlists = db.playlistDao()
     private val gson = GsonUtils.gson
 
-    private suspend fun importOnce(): PlaybackCheckpoint {
+    internal suspend fun importOnce(): PlaybackCheckpoint {
         state.checkpoint()?.let { return it }
         val links = mutableListOf<SavedLink>()
         val prefs = settings.prefs.all
@@ -129,7 +129,7 @@ internal class SavedLibrary(
             if (change != null) {
                 db.songDao().storeStreams(streams)
                 change(ids)
-                ids.removeAll(db.playlistState().deleted().toSet())
+                ids.removeAll(db.playlistState().retired().toSet())
                 writeFavorites(ids.toList())
             }
             ids
@@ -157,7 +157,7 @@ internal class SavedLibrary(
                 val current = importOnce()
                 if (current != expected || settings.queueEpoch != expected.epoch ||
                     !settings.queuePersistenceEnabled.value) return@withTransaction null
-                val retired = db.playlistState().deleted().toSet()
+                val retired = db.playlistState().retired().toSet()
                 if (queue?.slots?.any { it.id in retired } == true) return@withTransaction null
                 db.songDao().storeStreams(streams)
                 current.copy(revision = current.revision + 1, payload = queue?.encode()).also { state.save(it) }

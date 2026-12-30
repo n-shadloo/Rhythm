@@ -429,6 +429,13 @@ class RhythmPlayerEngine(
 
         _activeAudioSessionId.value = playerA.audioSessionId
 
+        AudioLeases.register(this) { id, locator ->
+            listOf(playerA, playerB).any { player ->
+                if (player === AudioLeases.stoppedMaster && player.playbackState == Player.STATE_IDLE &&
+                    !player.playWhenReady) return@any false
+                (0 until player.mediaItemCount).any { AudioLeases.matches(player.getMediaItemAt(it), id, locator) }
+            }
+        }
         isReleased = false
         Log.d(TAG, "RhythmPlayerEngine initialized. SessionA=${playerA.audioSessionId}, initialVolume=$initVolume, speed=$initSpeed, pitch=$initPitch")
 
@@ -1473,6 +1480,7 @@ class RhythmPlayerEngine(
             detachAnalyticsListener(playerB)
             playerB.release()
         }
+        AudioLeases.release(this)
         isReleased = true
         Log.d(TAG, "RhythmPlayerEngine released.")
     }

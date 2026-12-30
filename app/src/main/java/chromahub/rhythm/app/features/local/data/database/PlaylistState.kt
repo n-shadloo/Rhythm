@@ -35,6 +35,9 @@ interface PlaylistState {
 
     @Upsert suspend fun save(row: PlaylistVersion)
     @Upsert suspend fun save(row: ManagedDocument)
+    @Query("SELECT * FROM personal_documents ORDER BY uri")
+    suspend fun documents(): List<ManagedDocument>
+
     @Query("SELECT * FROM personal_documents WHERE playlistId=:id")
     suspend fun documents(id: String): List<ManagedDocument>
 
@@ -53,6 +56,9 @@ interface PlaylistState {
 
     @Query("SELECT id FROM personal_recordings WHERE status='deleted'")
     suspend fun deleted(): List<String>
+
+    @Query("SELECT id FROM personal_recordings WHERE status IN ('deleted','merged','superseded')")
+    suspend fun retired(): List<String>
 
     @Query("SELECT DISTINCT songId FROM playlist_songs WHERE songId NOT IN (SELECT id FROM songs)")
     suspend fun unavailable(): List<String>

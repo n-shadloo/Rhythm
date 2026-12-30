@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">Nanti</string>
     <string name="bottomsheet_lyrics_load">Muat Lirik</string>
     <string name="bottomsheet_lyrics_save">Simpan Lirik</string>
-    <string name="bottomsheet_lyrics_embed">Sematkan di File</string>
-    <string name="lyrics_embed_success">Lirik berhasil tertanam dalam file</string>
-    <string name="lyrics_embed_failed">Gagal menyematkan lirik dalam file</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Tetapkan durasi waktu tertentu</string>
     <string name="bottomsheet_timer_custom_title">Atur Waktu Kustom</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">Tampilkan lirik yang diterjemahkan bila tersedia</string>
     <string name="settings_lyrics_show_romanization">Tampilkan Romanisasi</string>
     <string name="settings_lyrics_show_romanization_desc">Tampilkan lirik yang diromanisasi bila tersedia</string>
-    <string name="settings_embed_lyrics_in_file">Sematkan Lirik di File</string>
-    <string name="settings_embed_lyrics_in_file_desc">Tulis lirik langsung ke metadata file audio</string>
     <string name="settings_playback_pitch">Nada Pemutaran</string>
     <string name="settings_player_gradient">Hamparan Gradien</string>
     <string name="settings_player_gradient_desc">Tampilkan hamparan gradien pada sampul album</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Urutan bagian dan visibilitas diatur ulang ke default</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Urutan dan visibilitas bagian beranda disimpan</string>
     <string name="languageswitcher_select_language">Pilih Bahasa</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadata berhasil disimpan!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Izin ditolak. Perubahan disimpan ke perpustakaan saja.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadata berhasil disimpan ke file!</string>
-    <string name="localnavigation_permission_required_to_modify">Izin diperlukan untuk mengubah metadata file</string>
     <string name="localnavigation_stats">Statistik</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Pilih lagu untuk ditambahkan…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Ketuk lagu untuk memilih beberapa lagu, lalu tambahkan semuanya sekaligus</string>
@@ -1810,7 +1801,6 @@
     <string name="songinfobottomsheet_song_artwork">Karya seni lagu</string>
     <string name="songinfobottomsheet_details">Detail</string>
     <string name="songinfobottomsheet_change_artwork">Ubah karya seni</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Karya seni berhasil diambil! Klik Simpan untuk menyematkan.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Gagal mengunduh karya seni dari URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Tidak ada karya seni yang ditemukan untuk lagu ini secara online</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Layanan online API tidak tersedia</string>
@@ -1865,7 +1855,6 @@
     <string name="universalsearchscreen_artist_not_found">Artis tidak ditemukan</string>
     <string name="expressiveplayerscreen_more">Lebih lanjut</string>
     <string name="expressiveplayerscreen_device">Perangkat</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Izin ditolak. Tidak dapat menyematkan lirik.</string>
     <string name="materialplayerscreen_unable_to_share_file">Tidak dapat berbagi file</string>
     <string name="playerscreen_select_artist">Pilih Artis</string>
     <string name="playerscreen_open_artist">Artis Terbuka</string>
@@ -1942,7 +1931,6 @@
     <string name="added_to_queue">%1$s ditambahkan ke antrean</string>
     <string name="added_to_queue_simple">Ditambahkan ke antrean: %1$s</string>
     <string name="playing_next_simple">Diputar berikutnya: %1$s</string>
-    <string name="failed_to_request_permission">Gagal meminta izin: %1$s</string>
     <string name="unexpected_error">Kesalahan tak terduga: %1$s</string>
     <string name="album_artwork_description">Sampul album untuk %1$s</string>
     <string name="error_fetching_artwork">Kesalahan saat mengambil karya seni: %1$s</string>
@@ -2640,10 +2628,7 @@
     <string name="content_desc_artwork_preview">Pratinjau Sampul</string>
     <string name="materialplayerscreen_canvas">Kanvas</string>
     <string name="expressiveplayerscreen_artwork_auto_fetched">Sampul Diambil Otomatis</string>
-    <string name="expressiveplayerscreen_artwork_auto_fetched_msg">Sampul online telah diterapkan secara otomatis ke perpustakaan Anda untuk \'%1$s\'. Apakah Anda ingin menyematkan sampul ini ke dalam file audio di penyimpanan?</string>
-    <string name="expressiveplayerscreen_embed_in_file">Sematkan dalam File</string>
     <string name="expressiveplayerscreen_keep_library_only">Simpan Hanya di Perpustakaan</string>
-    <string name="expressiveplayerscreen_artwork_embedded_toast">Sampul telah disematkan ke dalam file di penyimpanan!</string>
     <string name="expressiveplayerscreen_artwork_applied_toast">Sampul telah diterapkan ke perpustakaan!</string>
     <string name="expressiveplayerscreen_artwork_applied">Sampul telah diterapkan!</string>
     <string name="expressiveplayerscreen_no_artwork_found">Tidak ada sampul ditemukan untuk lagu ini</string>

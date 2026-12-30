@@ -906,9 +906,6 @@
     <string name="bottomsheet_lyrics_later">बाद में</string>
     <string name="bottomsheet_lyrics_load">गीत लोड करें</string>
     <string name="bottomsheet_lyrics_save">गीत सहेजें</string>
-    <string name="bottomsheet_lyrics_embed">फ़ाइल में एम्बेड करें</string>
-    <string name="lyrics_embed_success">गीत सफलतापूर्वक फ़ाइल में एम्बेड किए गए</string>
-    <string name="lyrics_embed_failed">फ़ाइल में गीत एम्बेड करने में विफल</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">एक विशिष्ट समय अवधि निर्धारित करें</string>
     <string name="bottomsheet_timer_custom_title">कस्टम समय निर्धारित करें</string>
@@ -1647,8 +1644,6 @@
     <string name="settings_lyrics_show_translation_desc">उपलब्ध होने पर अनुवादित गीत प्रदर्शित करें</string>
     <string name="settings_lyrics_show_romanization">रोमनीकरण दिखाएँ</string>
     <string name="settings_lyrics_show_romanization_desc">उपलब्ध होने पर रोमानीकृत गीत प्रदर्शित करें</string>
-    <string name="settings_embed_lyrics_in_file">गीत को फ़ाइल में एम्बेड करें</string>
-    <string name="settings_embed_lyrics_in_file_desc">गीत को सीधे ऑडियो फ़ाइल मेटाडेटा में लिखें</string>
     <string name="settings_playback_pitch">प्लेबैक पिच</string>
     <string name="settings_player_gradient">ग्रेडिएंट ओवरले</string>
     <string name="settings_player_gradient_desc">एल्बम आर्टवर्क पर ग्रेडिएंट ओवरले दिखाएं</string>
@@ -1758,10 +1753,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">अनुभाग क्रम और दृश्यता डिफ़ॉल्ट पर रीसेट हो गई</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">होम सेक्शन ऑर्डर और दृश्यता सहेजी गई</string>
     <string name="languageswitcher_select_language">भाषा चुनें</string>
-    <string name="localnavigation_metadata_saved_successfully">मेटाडेटा सफलतापूर्वक सहेजा गया!</string>
-    <string name="localnavigation_permission_denied_changes_saved">अनुमति अस्वीकृत। परिवर्तन केवल लाइब्रेरी में सहेजे गए।</string>
-    <string name="localnavigation_metadata_saved_successfully_to">मेटाडेटा फ़ाइल में सफलतापूर्वक सहेजा गया!</string>
-    <string name="localnavigation_permission_required_to_modify">फ़ाइल मेटाडेटा को संशोधित करने के लिए अनुमति आवश्यक है</string>
     <string name="localnavigation_stats">आँकड़े</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">जोड़ने के लिए एक धुन चुनें…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">एक से अधिक गाने चुनने के लिए गानों पर टैप करें, फिर उन सभी को एक साथ जोड़ें</string>
@@ -1825,7 +1816,6 @@
     <string name="songinfobottomsheet_song_artwork">गीत कलाकृति</string>
     <string name="songinfobottomsheet_details">विवरण</string>
     <string name="songinfobottomsheet_change_artwork">कलाकृति बदलें</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">कलाकृति सफलतापूर्वक प्राप्त हुई! एम्बेड करने के लिए सहेजें पर क्लिक करें.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">यूआरएल से कलाकृति डाउनलोड करने में विफल</string>
     <string name="songinfobottomsheet_no_artwork_found_for">इस गीत के लिए कोई कलाकृति ऑनलाइन नहीं मिली</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">ऑनलाइन API सेवा अनुपलब्ध है</string>
@@ -1880,7 +1870,6 @@
     <string name="universalsearchscreen_artist_not_found">कलाकार नहीं मिला</string>
     <string name="expressiveplayerscreen_more">और अधिक</string>
     <string name="expressiveplayerscreen_device">डिवाइस</string>
-    <string name="materialplayerscreen_permission_denied_could_not">अनुमति अस्वीकृत। गीत एम्बेड नहीं किये जा सके.</string>
     <string name="materialplayerscreen_unable_to_share_file">फ़ाइल साझा करने में असमर्थ</string>
     <string name="playerscreen_select_artist">कलाकार का चयन करें</string>
     <string name="playerscreen_open_artist">ओपन आर्टिस्ट</string>
@@ -1958,7 +1947,6 @@
     <string name="added_to_queue">%1$s को कतार में जोड़ा गया</string>
     <string name="added_to_queue_simple">कतार में जोड़ा गया: %1$s</string>
     <string name="playing_next_simple">आगे खेलना: %1$s</string>
-    <string name="failed_to_request_permission">अनुमति का अनुरोध करने में विफल: %1$s</string>
     <string name="unexpected_error">अप्रत्याशित त्रुटि: %1$s</string>
     <string name="album_artwork_description">%1$s के लिए एल्बम कलाकृति</string>
     <string name="error_fetching_artwork">कलाकृति लाने में त्रुटि: %1$s</string>

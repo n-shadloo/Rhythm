@@ -21,6 +21,17 @@ class StatsProjectionTest {
     private val tags = Credits("Track", "B; A; b", "Same", "first", "Group; C", "Rock, rock; Pop", 2001, "art")
     private val library = mapOf("a" to tags, "b" to tags.copy(albumId = "second", genre = null))
 
+    @Test fun independentDonorsCrossingMidnightStayTwoPlaysAfterAttribution() {
+        val midnight = LocalDate.of(2026, 3, 4).start(zone)
+        val entries = listOf("a", "b").map { ListeningEntry(it, "a", midnight - 1000, midnight + 3000, true) }
+        val frame = StatsProjection(zone, "merged", midnight - 1000, entries, library, emptySet())
+        val both = frame.reduce(Window(null, midnight + 5000), midnight + 5000)
+        assertEquals(2L, both.totalPlayCount)
+        assertEquals(4000L, both.totalDurationMs)
+        assertEquals(8000L, both.topSongs.single().totalDurationMs)
+        assertEquals(listOf(2L, 2L), both.daily.map { it.playCount })
+    }
+
     @Test fun dstTravelMidnightAndZeroDays() {
         val prior = TimeZone.getDefault()
         try {

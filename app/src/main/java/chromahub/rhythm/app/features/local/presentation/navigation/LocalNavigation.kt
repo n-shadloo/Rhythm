@@ -98,8 +98,6 @@ import chromahub.rhythm.app.shared.presentation.components.common.CollapsibleHea
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveFilledIconButton
 import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShapes
 import chromahub.rhythm.app.shared.presentation.components.common.rememberExpressiveShape
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.ActivityResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -194,7 +192,6 @@ import chromahub.rhythm.app.shared.presentation.viewmodel.rememberMusicViewModel
 import chromahub.rhythm.app.shared.presentation.viewmodel.rememberStreamingMusicViewModel
 import coil.compose.AsyncImage
 import kotlinx.coroutines.flow.collect
-import kotlinx.coroutines.launch
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.AnimatedVisibility
@@ -4117,39 +4114,6 @@ private fun LocalNavigationContent(
                     val allAlbums by viewModel.albums.collectAsState()
                     val playlistHaptics = LocalHapticFeedback.current
 
-                    // Write permission launcher for Android 11+ metadata editing
-                    val writePermissionLauncher = rememberLauncherForActivityResult(
-                        contract = androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
-                    ) { result: androidx.activity.result.ActivityResult ->
-                        if (result.resultCode == android.app.Activity.RESULT_OK) {
-                            if (viewModel.pendingBatchWriteRequest.value != null) {
-                                viewModel.completeBatchMetadataWriteAfterPermission(
-                                    onSuccess = {
-                                        android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, android.widget.Toast.LENGTH_SHORT).show()
-                                    },
-                                    onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            } else {
-                                viewModel.completeMetadataWriteAfterPermission(
-                                    onSuccess = {
-                                        android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, android.widget.Toast.LENGTH_SHORT).show()
-                                    },
-                                    onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            }
-                        } else {
-                            if (viewModel.pendingBatchWriteRequest.value != null) {
-                                viewModel.cancelPendingBatchMetadataWrite()
-                            } else {
-                                viewModel.cancelPendingMetadataWrite()
-                            }
-                            android.widget.Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, android.widget.Toast.LENGTH_LONG).show()
-                        }
-                    }
 
                     if (playlist != null) {
                         PlaylistDetailScreen(
@@ -4281,47 +4245,7 @@ private fun LocalNavigationContent(
                 ) { backStackEntry ->
                     val artistName = backStackEntry.arguments?.getString("artistName") ?: ""
                     val favoriteSongs by viewModel.favoriteSongs.collectAsState()
-                    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
                     
-                    // Write permission launcher for Android 11+ metadata editing
-                    val writePermissionLauncher = rememberLauncherForActivityResult(
-                        contract = androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
-                    ) { result: ActivityResult ->
-                        if (result.resultCode == android.app.Activity.RESULT_OK) {
-                            if (viewModel.pendingBatchWriteRequest.value != null) {
-                                viewModel.completeBatchMetadataWriteAfterPermission(
-                                    onSuccess = {
-                                        android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, android.widget.Toast.LENGTH_SHORT).show()
-                                    },
-                                    onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            } else {
-                                viewModel.completeMetadataWriteAfterPermission(
-                                    onSuccess = {
-                                        android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, android.widget.Toast.LENGTH_SHORT).show()
-                                        pendingMetadataEditCompleteCallback?.invoke(true)
-                                        pendingMetadataEditCompleteCallback = null
-                                    },
-                                    onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                        pendingMetadataEditCompleteCallback?.invoke(false)
-                                        pendingMetadataEditCompleteCallback = null
-                                    }
-                                )
-                            }
-                        } else {
-                            if (viewModel.pendingBatchWriteRequest.value != null) {
-                                viewModel.cancelPendingBatchMetadataWrite()
-                            } else {
-                                viewModel.cancelPendingMetadataWrite()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
-                                pendingMetadataEditCompleteCallback = null
-                            }
-                            android.widget.Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, android.widget.Toast.LENGTH_LONG).show()
-                        }
-                    }
                     
                     // State for bottom sheets
                     var showAddToPlaylistSheet by remember { mutableStateOf(false) }
@@ -4449,8 +4373,7 @@ private fun LocalNavigationContent(
                                 selectedSongForInfo = null
                             },
                             appSettings = appSettings,
-                            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                                pendingMetadataEditCompleteCallback = onComplete
+                            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                                 viewModel.saveMetadataChanges(
                                     song = selectedSongForInfo!!,
                                     title = title,
@@ -4462,32 +4385,14 @@ private fun LocalNavigationContent(
                                     artworkUri = artworkUri,
                                     removeArtwork = removeArtwork,
                                     albumArtist = albumArtist,
-                                    composer = composer,
                                     discNumber = discNumber,
-                                    onSuccess = { fileWriteSucceeded ->
-                                        if (fileWriteSucceeded) {
-                                            android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, android.widget.Toast.LENGTH_SHORT).show()
-                                        }
-                                        pendingMetadataEditCompleteCallback?.invoke(true)
-                                        pendingMetadataEditCompleteCallback = null
+                                    onSuccess = {
+                                        onComplete(true)
                                     },
                                     onError = { errorMessage ->
                                         android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                        pendingMetadataEditCompleteCallback?.invoke(false)
-                                        pendingMetadataEditCompleteCallback = null
+                                        onComplete(false)
                                     },
-                                    onPermissionRequired = { pendingRequest ->
-                                        try {
-                                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                                pendingRequest.intentSender
-                                            ).build()
-                                            writePermissionLauncher.launch(intentSenderRequest)
-                                        } catch (e: Exception) {
-                                            android.widget.Toast.makeText(context, R.string.localnavigation_permission_required_to_modify, android.widget.Toast.LENGTH_SHORT).show()
-                                            pendingMetadataEditCompleteCallback?.invoke(false)
-                                            pendingMetadataEditCompleteCallback = null
-                                        }
-                                    }
                                 )
                             }
                         )
@@ -4535,26 +4440,6 @@ private fun LocalNavigationContent(
                     val albumName = backStackEntry.arguments?.getString("albumName") ?: ""
                     val favoriteSongs by viewModel.favoriteSongs.collectAsState()
 
-                    // Write permission launcher for Android 11+ metadata editing
-                    val writePermissionLauncher = rememberLauncherForActivityResult(
-                        contract = androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult()
-                    ) { result: androidx.activity.result.ActivityResult ->
-                        if (result.resultCode == android.app.Activity.RESULT_OK) {
-                            if (viewModel.pendingBatchWriteRequest.value != null) {
-                                viewModel.completeBatchMetadataWriteAfterPermission(
-                                    onSuccess = {
-                                        android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, android.widget.Toast.LENGTH_SHORT).show()
-                                    },
-                                    onError = { errorMessage ->
-                                        android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
-                                    }
-                                )
-                            }
-                        } else {
-                            viewModel.cancelPendingBatchMetadataWrite()
-                            android.widget.Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, android.widget.Toast.LENGTH_LONG).show()
-                        }
-                    }
 
                     var showAddToPlaylistSheet by remember { mutableStateOf(false) }
                     var selectedSongForPlaylist by remember { mutableStateOf<chromahub.rhythm.app.shared.data.model.Song?>(null) }
@@ -4630,21 +4515,6 @@ private fun LocalNavigationContent(
                                     onComplete = { successCount, failCount ->
                                         onComplete(successCount, failCount)
                                     },
-                                    onPermissionRequired = { pendingRequest ->
-                                        try {
-                                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                                pendingRequest.intentSender
-                                            ).build()
-                                            writePermissionLauncher.launch(intentSenderRequest)
-                                        } catch (e: Exception) {
-                                            android.widget.Toast.makeText(
-                                                context,
-                                                "Failed to request permission: ${e.message}",
-                                                android.widget.Toast.LENGTH_LONG
-                                            ).show()
-                                            viewModel.cancelPendingBatchMetadataWrite()
-                                        }
-                                    }
                                 )
                             }
                         },
@@ -4734,7 +4604,7 @@ private fun LocalNavigationContent(
                                 selectedSongForInfo = null
                             },
                             appSettings = appSettings,
-                            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
+                            onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                                 viewModel.saveMetadataChanges(
                                     song = selectedSongForInfo!!,
                                     title = title,
@@ -4746,29 +4616,14 @@ private fun LocalNavigationContent(
                                     artworkUri = artworkUri,
                                     removeArtwork = removeArtwork,
                                     albumArtist = albumArtist,
-                                    composer = composer,
                                     discNumber = discNumber,
-                                    onSuccess = { fileWriteSucceeded ->
-                                        if (fileWriteSucceeded) {
-                                            android.widget.Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, android.widget.Toast.LENGTH_SHORT).show()
-                                        }
+                                    onSuccess = {
                                         onComplete(true)
                                     },
                                     onError = { errorMessage ->
                                         android.widget.Toast.makeText(context, errorMessage, android.widget.Toast.LENGTH_LONG).show()
                                         onComplete(false)
                                     },
-                                    onPermissionRequired = { pendingRequest ->
-                                        try {
-                                            val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                                pendingRequest.intentSender
-                                            ).build()
-                                            writePermissionLauncher.launch(intentSenderRequest)
-                                        } catch (e: Exception) {
-                                            android.widget.Toast.makeText(context, R.string.localnavigation_permission_required_to_modify, android.widget.Toast.LENGTH_SHORT).show()
-                                            onComplete(false)
-                                        }
-                                    }
                                 )
                             }
                         )

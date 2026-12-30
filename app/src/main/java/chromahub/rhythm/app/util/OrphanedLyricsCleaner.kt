@@ -33,8 +33,11 @@ internal object OrphanedLyricsCleaner {
         for (file in survivors(directory)) {
             val digest = file.sha256()
             val key = BackupArchive.sha256Hex(file.name.toByteArray())
-            val id = "review/$installation/$generation/$key/$digest"
-            journal.enqueue(RecordingWork(id, "review", installation, generation),
+            // A later inventory can reuse an identical private copy, but must
+            // still read it back and compare the live original.
+            val id = "review/$installation/$key/$digest"
+            val owner = db.workDao().work(id)?.generation ?: generation
+            journal.enqueue(RecordingWork(id, "review", installation, owner),
                 listOf(WorkSubject(id, "legacy:$digest", 0, 0, 0)),
                 listOf(WorkEffect(id, file.name, digest)))
             check(copyForReview(directory, journal, id, digest))

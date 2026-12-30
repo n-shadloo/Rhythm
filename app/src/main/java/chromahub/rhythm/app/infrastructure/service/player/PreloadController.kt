@@ -36,6 +36,7 @@ class PreloadController(
         private const val TAG = "PreloadController"
     }
 
+    private val queued = mutableListOf<MediaItem>()
     private var preloadManager: DefaultPreloadManager? = null
     private val targetPreloadStatusControl = PlaylistTargetPreloadStatusControl()
 
@@ -69,6 +70,9 @@ class PreloadController(
         val manager = preloadManager ?: return
         
         manager.reset()
+        queued.clear()
+        queued.addAll(mediaItems)
+        AudioLeases.register(this) { id, locator -> queued.any { AudioLeases.matches(it, id, locator) } }
         // Add items to preload manager with their list index as ranking data
         mediaItems.forEachIndexed { index, mediaItem ->
             manager.add(mediaItem, index)
@@ -78,6 +82,7 @@ class PreloadController(
 
     fun remove(mediaItem: MediaItem) {
         preloadManager?.remove(mediaItem)
+        queued.remove(mediaItem)
     }
 
     fun getPreloadedMediaSource(mediaItem: MediaItem): androidx.media3.exoplayer.source.MediaSource? {
@@ -86,6 +91,8 @@ class PreloadController(
 
     fun release() {
         preloadManager?.release()
+        AudioLeases.release(this)
+        queued.clear()
         preloadManager = null
     }
 

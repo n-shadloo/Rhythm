@@ -50,7 +50,12 @@ internal fun inventory(context: Context): String {
         val fields = arrayOf("_id", "_data", "_size", "date_modified", "duration", "title", "artist", "album")
         checkNotNull(context.contentResolver.query(MediaStore.Audio.Media.getContentUri(volume),
             fields, null, null, "_id")).use { rows ->
-            while (rows.moveToNext()) fields.indices.forEach { add(rows.getString(it)) }
+            var count = 0
+            while (rows.moveToNext()) {
+                fields.indices.forEach { add(rows.getString(it)) }
+                count++
+            }
+            check(count == rows.count)
         }
     }
     return digest.digest().hex()
@@ -94,8 +99,9 @@ internal fun RestoreGeneration.copyLibrary(target: RestoreGeneration) {
 
 internal suspend fun inspectAudio(context: Context, db: RhythmDatabase, settings: AppSettings, song: SongEntity) {
     val revision = db.recordingDao().revision()
+    check(db.songDao().getSongById(song.id) == song)
     val uri = song.uri.toUri()
-    check(uri.authority == MediaStore.AUTHORITY && uri.scheme == "content")
+    check(uri.scheme == "file" || uri.authority == MediaStore.AUTHORITY && uri.scheme == "content")
     val format = AudioFormatDetector.detectFormat(context, uri)
     val reader = MediaMetadataRetriever()
     val genre = try {
@@ -135,7 +141,7 @@ internal suspend fun hasCandidate(context: Context, run: SetupRun, song: SongEnt
     return NetworkClient.setupCandidate(run, song.title, song.artist)
 }
 
-internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, songs: List<SongEntity>) {
+internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, songs: List<SongEntity>, verifyOnly: Boolean = false) {
     val delimiters = settings.artistSeparatorDelimiters.value
     val enabled = settings.artistSeparatorEnabled.value
     db.withTransaction {
@@ -146,7 +152,7 @@ internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, son
                     .filter { it.isNotBlank() && it != "<unknown>" }.map { SongArtistEntity(song.id, it, album) }
             }.toSet()
             val dao = db.songArtistDao()
-            dao.replaceAll(rows.toList(), album)
+            if (!verifyOnly) dao.replaceAll(rows.toList(), album)
             check(dao.getAllSongArtists(album).toSet() == rows)
             val previous = db.artistDao().getArtists(album).associateBy { it.name }
             val credits = dao.getAggregatedArtists(album)
@@ -155,11 +161,11 @@ internal suspend fun indexArtists(db: RhythmDatabase, settings: AppSettings, son
                 ArtistEntity(ids.getValue(it.artistName), it.artistName, previous[it.artistName]?.artworkUri,
                     it.albumCount, it.trackCount, album)
             }
-            db.artistDao().replaceAll(artists, album)
+            if (!verifyOnly) db.artistDao().replaceAll(artists, album)
             check(db.artistDao().getArtists(album).toSet() == artists.toSet())
         }
     }
-    settings.setArtistSeparatorCacheSignature("$enabled|${if (enabled) delimiters else ""}")
+    if (!verifyOnly) settings.setArtistSeparatorCacheSignature("$enabled|${if (enabled) delimiters else ""}")
 }
 
 internal suspend fun checkHistory(

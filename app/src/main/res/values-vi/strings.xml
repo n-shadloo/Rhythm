@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">Sau này</string>
     <string name="bottomsheet_lyrics_load">Tải lời bài hát</string>
     <string name="bottomsheet_lyrics_save">Lưu Lời bài hát</string>
-    <string name="bottomsheet_lyrics_embed">Nhúng vào tập tin</string>
-    <string name="lyrics_embed_success">Lời bài hát được nhúng vào tập tin thành công</string>
-    <string name="lyrics_embed_failed">Không thể nhúng lời bài hát vào tập tin</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Đặt khoảng thời gian cụ thể</string>
     <string name="bottomsheet_timer_custom_title">Đặt thời gian tùy chỉnh</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">Hiển thị lời bài hát đã dịch khi có sẵn</string>
     <string name="settings_lyrics_show_romanization">Hiển thị La Mã hóa</string>
     <string name="settings_lyrics_show_romanization_desc">Hiển thị lời bài hát được La tinh hóa khi có sẵn</string>
-    <string name="settings_embed_lyrics_in_file">Nhúng lời bài hát vào tập tin</string>
-    <string name="settings_embed_lyrics_in_file_desc">Viết lời bài hát trực tiếp vào siêu dữ liệu tệp âm thanh</string>
     <string name="settings_playback_pitch">Cao độ phát lại</string>
     <string name="settings_player_gradient">Lớp phủ chuyển màu</string>
     <string name="settings_player_gradient_desc">Hiển thị lớp phủ chuyển màu trên ảnh bìa album</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Thứ tự phần và khả năng hiển thị được đặt lại về mặc định</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Đã lưu thứ tự phần trang chủ và khả năng hiển thị</string>
     <string name="languageswitcher_select_language">Chọn ngôn ngữ</string>
-    <string name="localnavigation_metadata_saved_successfully">Đã lưu siêu dữ liệu thành công!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Quyền bị từ chối. Những thay đổi chỉ được lưu vào thư viện.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Đã lưu siêu dữ liệu vào tập tin thành công!</string>
-    <string name="localnavigation_permission_required_to_modify">Cần có quyền để sửa đổi siêu dữ liệu của tệp</string>
     <string name="localnavigation_stats">Số liệu thống kê</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Chọn một giai điệu để thêm…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Nhấn vào các bài hát để chọn nhiều bài hát, sau đó thêm tất cả chúng cùng một lúc</string>
@@ -1810,7 +1801,6 @@
     <string name="songinfobottomsheet_song_artwork">Tác phẩm nghệ thuật bài hát</string>
     <string name="songinfobottomsheet_details">Chi tiết</string>
     <string name="songinfobottomsheet_change_artwork">Thay đổi tác phẩm nghệ thuật</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Đã tải tác phẩm nghệ thuật thành công! Nhấn Lưu để nhúng.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Không thể tải xuống tác phẩm nghệ thuật từ URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Không tìm thấy tác phẩm nghệ thuật nào cho bài hát này trực tuyến</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Dịch vụ API trực tuyến không khả dụng</string>
@@ -1865,7 +1855,6 @@
     <string name="universalsearchscreen_artist_not_found">Không tìm thấy nghệ sĩ</string>
     <string name="expressiveplayerscreen_more">Thêm</string>
     <string name="expressiveplayerscreen_device">Thiết bị</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Quyền bị từ chối. Không thể nhúng lời bài hát.</string>
     <string name="materialplayerscreen_unable_to_share_file">Không thể chia sẻ tập tin</string>
     <string name="playerscreen_select_artist">Chọn nghệ sĩ</string>
     <string name="playerscreen_open_artist">Nghệ sĩ mở</string>
@@ -1942,7 +1931,6 @@
     <string name="added_to_queue">Đã thêm %1$s vào hàng đợi</string>
     <string name="added_to_queue_simple">Đã thêm vào hàng đợi: %1$s</string>
     <string name="playing_next_simple">Phát tiếp theo: %1$s</string>
-    <string name="failed_to_request_permission">Không thể yêu cầu quyền: %1$s</string>
     <string name="unexpected_error">Lỗi không mong muốn: %1$s</string>
     <string name="album_artwork_description">Ảnh minh họa album cho %1$s</string>
     <string name="error_fetching_artwork">Lỗi tìm nạp tác phẩm nghệ thuật: %1$s</string>

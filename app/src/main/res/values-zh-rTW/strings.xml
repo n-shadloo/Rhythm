@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">後來</string>
     <string name="bottomsheet_lyrics_load">載入歌詞</string>
     <string name="bottomsheet_lyrics_save">保存歌詞</string>
-    <string name="bottomsheet_lyrics_embed">嵌入文件</string>
-    <string name="lyrics_embed_success">歌詞成功嵌入文件</string>
-    <string name="lyrics_embed_failed">無法在文件中嵌入歌詞</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">設定特定的持續時間</string>
     <string name="bottomsheet_timer_custom_title">設定自訂時間</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">顯示可用的翻譯歌詞</string>
     <string name="settings_lyrics_show_romanization">顯示羅馬化</string>
     <string name="settings_lyrics_show_romanization_desc">顯示羅馬化歌詞（如果可用）</string>
-    <string name="settings_embed_lyrics_in_file">在文件中嵌入歌詞</string>
-    <string name="settings_embed_lyrics_in_file_desc">將歌詞直接寫入音訊檔案的詳細資訊</string>
     <string name="settings_playback_pitch">播放音高</string>
     <string name="settings_player_gradient">漸層疊加</string>
     <string name="settings_player_gradient_desc">在專輯插圖上顯示漸層疊加</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">將區塊順序和可見性重設為預設</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">主頁區順序和可見性已儲存</string>
     <string name="languageswitcher_select_language">選擇語言</string>
-    <string name="localnavigation_metadata_saved_successfully">詳細資料保存成功！</string>
-    <string name="localnavigation_permission_denied_changes_saved">許可被拒絕。變更僅儲存到音樂庫。</string>
-    <string name="localnavigation_metadata_saved_successfully_to">詳細資料已成功儲存於檔案內！</string>
-    <string name="localnavigation_permission_required_to_modify">需要有權限才能修改檔案詳細資料</string>
     <string name="localnavigation_stats">統計資料</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">選一首曲子加入…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">輕按以複選歌曲，選好後再一起加入</string>
@@ -1810,7 +1801,6 @@
     <string name="songinfobottomsheet_song_artwork">歌曲封面圖</string>
     <string name="songinfobottomsheet_details">詳細資訊</string>
     <string name="songinfobottomsheet_change_artwork">更換封面圖</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">成功取得封面圖！點儲存以嵌入。</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">無法從 URL 下載封面圖</string>
     <string name="songinfobottomsheet_no_artwork_found_for">網路上找不到這首歌的封面圖</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">線上API服務不可用</string>
@@ -1865,7 +1855,6 @@
     <string name="universalsearchscreen_artist_not_found">找不到藝人</string>
     <string name="expressiveplayerscreen_more">更多</string>
     <string name="expressiveplayerscreen_device">裝置</string>
-    <string name="materialplayerscreen_permission_denied_could_not">權限遭拒。無法嵌入歌詞。</string>
     <string name="materialplayerscreen_unable_to_share_file">無法分享檔案</string>
     <string name="playerscreen_select_artist">選擇藝人</string>
     <string name="playerscreen_open_artist">打開藝人</string>
@@ -1942,7 +1931,6 @@
     <string name="added_to_queue">%1$s 加入到佇列</string>
     <string name="added_to_queue_simple">新增到佇列：%1$s</string>
     <string name="playing_next_simple">下一個播放：%1$s</string>
-    <string name="failed_to_request_permission">請求權限失敗：%1$s</string>
     <string name="unexpected_error">意外錯誤：%1$s</string>
     <string name="album_artwork_description">%1$s 的專輯封面</string>
     <string name="error_fetching_artwork">取得圖片發生錯誤：%1$s</string>

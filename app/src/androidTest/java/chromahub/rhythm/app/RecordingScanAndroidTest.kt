@@ -5,6 +5,16 @@ import chromahub.rhythm.app.features.local.data.repository.PlaylistSync
 import chromahub.rhythm.app.features.local.data.repository.PlaylistStore
 import chromahub.rhythm.app.shared.data.model.Playlist
 import chromahub.rhythm.app.core.domain.scan.DeviceDeletion
+import chromahub.rhythm.app.core.domain.scan.DuplicateReview
+import chromahub.rhythm.app.core.domain.scan.MergePreview
+import chromahub.rhythm.app.features.local.domain.library.DuplicateFinder
+import chromahub.rhythm.app.features.local.data.database.entity.AudioBookmarkEntity
+import chromahub.rhythm.app.infrastructure.service.player.ListeningMeter
+import chromahub.rhythm.app.infrastructure.service.player.ListeningItem
+import chromahub.rhythm.app.shared.data.repository.PlaybackStatsRepository
+import chromahub.rhythm.app.shared.data.repository.StatsStore
+import chromahub.rhythm.app.shared.data.repository.StatsTimeRange
+import chromahub.rhythm.app.util.DecodedAudio
 import android.content.ContextWrapper
 import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
 import chromahub.rhythm.app.core.domain.scan.RecordingJournal
@@ -22,6 +32,7 @@ import chromahub.rhythm.app.shared.data.model.LyricsData
 import chromahub.rhythm.app.shared.data.model.LyricsSourcePreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.flow.produceIn
 import chromahub.rhythm.app.infrastructure.service.player.queueItem
 import chromahub.rhythm.app.infrastructure.service.player.resolveQueue
 import chromahub.rhythm.app.infrastructure.service.player.occurrence
@@ -462,6 +473,275 @@ class RecordingScanAndroidTest {
             assertTrue(PlaylistStore(reopened).read("p").single().songs.isEmpty())
             assertTrue(reopened.playlistDao().members("p").isEmpty())
         } finally { reopened.close() }
+    }
+
+    private val decodedCopy = DecodedAudio("audio/raw", 8000, 1, 96000, 128000, true, "fp",
+            "pcm", "12", "8", List(12) { DecodedAudio.Region(800, 0, 1100, 100) }, 16, false, false)
+
+    @Test fun refreshAfterPreferredBindingTransferNeverResurrectsEitherCopy() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13", 1600000001)
+        val (a, b) = engine.performScan().sortedBy { it.path }
+        val dao = db.recordingDao()
+        val review = DuplicateReview(context, db, settings, java.time.ZoneId.of("UTC"), provider)
+        val group = DuplicateFinder.index(listOf(a.id, b.id).map { id ->
+            val row = checkNotNull(dao.recording(id))
+            DuplicateFinder.Copy(row.song.toSong(), row.revision, dao.binding(id), audio = decodedCopy)
+        }).single()
+        review.approve(review.preview(group), b.id, emptyMap(), true)
+        val preferred = checkNotNull(dao.lastBinding(b.id))
+        val before = checkNotNull(dao.recording(a.id))
+        val switched = before.song.copy(uri = b.uri.toString(), path = b.path)
+        db.withTransaction {
+            val now = System.currentTimeMillis()
+            dao.close(a.id, now)
+            dao.bind(listOf(preferred.copy(recordingId = a.id, version = 2, validFrom = now,
+                validUntil = null, active = true)))
+            dao.update(listOf(before.copy(song = switched, revision = before.revision + 1)))
+            db.songDao().upsertAll(listOf(switched))
+        }
+        repeat(2) {
+            assertEquals(listOf(a.id to b.uri), engine.performScan().map { it.id to it.uri })
+        }
+    }
+
+    @Test fun donorCreditsFollowTheIncumbentWithoutChangingTimeOrDates() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13", 1600000001)
+        val (a, b) = engine.performScan().sortedBy { it.path }
+        val zone = java.time.ZoneId.of("UTC")
+        val repo = PlaybackStatsRepository(StatsStore(context, db, zone))
+        repo.activate()
+        val meter = ListeningMeter(snapshotSourceId(context), zone)
+        val base = System.currentTimeMillis() - 86400000
+        val plays = (0 until 40).flatMap { index ->
+            val time = base + index * 181000L
+            meter.sample(1, ListeningItem("slot-$index", "local", b.id, 1), true, time, time) +
+                meter.sample(1, null, false, time + 180000, time + 180000)
+        }
+        db.listeningDao().commit(plays)
+        val history = repo.history(b.id)
+        suspend fun verify(genre: String, id: String) {
+            val result = repo.loadSummary(StatsTimeRange.ALL_TIME)
+            assertEquals(40L, result.totalPlayCount)
+            assertEquals(7200000L, result.totalDurationMs)
+            assertEquals(genre, result.topGenres.single().genre)
+            assertEquals(40L, result.topGenres.single().playCount)
+            assertEquals(7200000L, result.topGenres.single().totalDurationMs)
+            assertEquals(history.map { it.token to it.start }, repo.history(id).map { it.token to it.start })
+        }
+        verify("Unknown Genre", b.id)
+        val dao = db.recordingDao()
+        assertTrue(db.editCatalog(settings, dao.revision(), listOf(a.toEntity().copy(genre = "Hip-Hop",
+            artist = "Artist B", title = "Correction", album = "Release", albumArtist = "Group", year = 2020))))
+        val review = DuplicateReview(context, db, settings, zone, provider)
+        repeat(2) {
+            val group = DuplicateFinder.index(listOf(a.id, b.id).map { id ->
+                val row = checkNotNull(dao.recording(id))
+                DuplicateFinder.Copy(row.song.toSong(), row.revision, dao.binding(id), audio = decodedCopy)
+            }).single()
+            val op = review.approve(review.preview(group), a.id, emptyMap(), true)
+            verify("Hip-Hop", a.id)
+            val result = repo.loadSummary(StatsTimeRange.ALL_TIME)
+            assertEquals("Correction", result.topSongs.single().title)
+            assertEquals("Artist B", result.topArtists.single().artist)
+            assertEquals("Release", result.topAlbums.single().album)
+            assertEquals("Group", result.topAlbumArtists.single().artist)
+            assertEquals(7200000L, result.releaseYears[2020])
+            review.undo(op)
+            verify("Unknown Genre", b.id)
+        }
+    }
+
+    @Test fun ambiguousBalanceNeverConsumesHistory() = fixture { db, settings, engine ->
+        provider.rows += Row(8, "/Music/b.wav", "b", "dev:13", 1600000001)
+        val (a, b) = engine.performScan().sortedBy { it.path }
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "Both", listOf(a, b)))
+        val sql = db.openHelper.writableDatabase
+        sql.execSQL("INSERT INTO song_engagements VALUES(?,40,7200000,1,0)", arrayOf(a.id))
+        val before = db.listeningStatsDao().getAllEngagements()
+        val review = DuplicateReview(context, db, settings, java.time.ZoneId.of("UTC"), provider)
+        val group = DuplicateFinder.index(listOf(a.id, b.id).map { id ->
+            val row = checkNotNull(db.recordingDao().recording(id))
+            DuplicateFinder.Copy(row.song.toSong(), row.revision, db.recordingDao().binding(id), audio = decodedCopy)
+        }).single()
+        val preview = review.preview(group)
+        assertTrue(preview.impact.conflict != null)
+        assertTrue(runCatching { review.approve(preview, a.id, mapOf("p" to a.id), true) }.isFailure)
+        assertEquals(before, db.listeningStatsDao().getAllEngagements())
+        assertEquals(listOf(a.id, b.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        assertTrue(review.applied().isEmpty())
+    }
+
+    @Test fun combineIndependentHistoriesAtIncumbentSlot() = combineHistories(false)
+
+    @Test fun combineIndependentHistoriesAtDonorSlot() = combineHistories(true)
+
+    private fun combineHistories(keepDonor: Boolean) = fixture { db, settings, engine ->
+        provider.rows += listOf(
+            Row(8, "/Music/b.wav", "b", "dev:13", 1600000001),
+            Row(9, "/Music/c.wav", "c", "dev:14", 1600000002),
+            Row(10, "/Music/remaster.wav", "d", "dev:15", 1600000003)
+        )
+        val (a, b, c, other) = engine.performScan().sortedBy { it.path }
+        val keys = listOf(a.id, b.id, c.id)
+        val original = db.recordingDao().recordings().associateBy { it.song.id }
+        val zone = java.time.ZoneId.of("UTC")
+        val stats = PlaybackStatsRepository(StatsStore(context, db, zone))
+        stats.activate()
+        val meter = ListeningMeter(snapshotSourceId(context), zone)
+        val start = System.currentTimeMillis() - 3 * 86400000L
+        var index = 0
+        suspend fun play(id: String, times: Int) {
+            val batch = (1..times).flatMap {
+                val time = start + 6000L * index++
+                val item = ListeningItem("slot-$index", "local", id, 1)
+                meter.sample(1, item, true, time, time) + meter.sample(1, null, false, time + 5000, time + 5000)
+            }
+            db.listeningDao().commit(batch)
+            assertTrue(db.listeningDao().commit(batch).isEmpty())
+        }
+        play(a.id, 100)
+        play(b.id, 30)
+        play(c.id, 19)
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "Both", listOf(a, other, b)))
+        store.create(Playlist("q", "Donor only", listOf(other, c)))
+        store.create(Playlist("1", "Liked"))
+        val library = SavedLibrary(context, settings, db)
+        library.favorites { it.add(b.id) }
+        settings.setSongLyricsPreference(b.id, "embedded")
+        val bookmark = AudioBookmarkEntity(9, b.id, b.title, 3100, "cue", 500)
+        db.audioBookmarkDao().upsert(bookmark)
+        val order = listOf(a.id, b.id, c.id, b.id, other.id)
+        val queue = checkNotNull(SavedQueue.import(order, order.reversed(), 1, 42, "p", true, 2))
+        val previous = checkNotNull(library.save(library.load(), queue, emptyList()))
+        suspend fun candidates() = DuplicateFinder.index(keys.map { id ->
+            val row = checkNotNull(db.recordingDao().recording(id))
+            DuplicateFinder.Copy(row.song.toSong(), row.revision, db.recordingDao().binding(id), audio = decodedCopy)
+        }).single()
+        var clock = 10L
+        val review = DuplicateReview(context, db, settings, zone, provider) { clock }
+        val group = candidates()
+        val choices = mapOf("p" to if (keepDonor) b.id else a.id)
+        suspend fun reject(preview: MergePreview, slots: Map<String, String> = choices, accept: Boolean = true) {
+            assertTrue(runCatching { review.approve(preview, a.id, slots, accept) }.isFailure)
+            assertTrue(review.applied().isEmpty())
+            assertEquals(listOf(a.id, other.id, b.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        }
+        reject(review.preview(group).also { it.cancel() })
+        reject(review.preview(group), emptyMap())
+        reject(review.preview(group), mapOf("p" to c.id))
+        reject(review.preview(group), accept = false)
+        val expired = review.preview(group)
+        clock = expired.expires
+        reject(expired)
+        val moved = review.preview(group)
+        store.replace("p", store.revision("p"), listOf(other.id, b.id, a.id))
+        store.replace("p", store.revision("p"), listOf(a.id, other.id, b.id))
+        reject(moved)
+        val stale = review.preview(group)
+        play(c.id, 1)
+        reject(stale)
+        val fileChanged = review.preview(group)
+        val rows = provider.rows
+        provider.rows = rows.map { if (it.id == 8L) it.copy(digest = "e") else it }
+        reject(fileChanged)
+        provider.rows = rows
+        val before = stats.loadSummary(StatsTimeRange.ALL_TIME)
+        val dates = keys.flatMap { stats.history(it) }.associate { it.token to it.start }
+        assertEquals(150L, before.totalPlayCount)
+        val preview = review.preview(group)
+        assertEquals(listOf(100L, 30L, 20L), preview.impact.counts.values.map { it.first })
+        assertTrue(preview.impact.details.getValue(b.id).contains("3100"))
+        val catalog = MusicRepository(context, db, settings)
+        val initial = catalog.loadSongs()
+        assertEquals(4, initial.size)
+        val op = coroutineScope {
+            val changes = catalog.catalogChanges.produceIn(this)
+            try {
+                assertTrue(changes.receive().second.isEmpty())
+                val operation = review.approve(preview, a.id, choices, true)
+                val merges = withTimeout(5000) { changes.receive().second }
+                assertEquals(keys.toSet(), merges.map { it.subject }.toSet())
+                assertEquals(setOf(a.id, other.id), catalog.loadSongs().map { it.id }.toSet())
+                operation
+            } finally { changes.cancel() }
+        }
+        assertTrue(runCatching { review.approve(preview, a.id, choices, true) }.isFailure)
+        assertEquals(null, library.save(previous, queue, emptyList()))
+        assertEquals(if (keepDonor) listOf(other.id, a.id) else listOf(a.id, other.id),
+            db.playlistDao().getSongIdsForPlaylist("p"))
+        assertEquals(listOf(other.id, a.id), db.playlistDao().getSongIdsForPlaylist("q"))
+        assertEquals(listOf(a.id), library.favorites().toList())
+        assertEquals(queue.copy(slots = queue.slots.map { if (it.id in keys) it.copy(id = a.id) else it }),
+            SavedQueue.decode(checkNotNull(library.load().payload)))
+        repeat(2) { assertEquals(setOf(a.id, other.id), engine.performScan().map { it.id }.toSet()) }
+        suspend fun verify(reader: PlaybackStatsRepository) {
+            val combined = reader.loadSummary(StatsTimeRange.ALL_TIME)
+            assertEquals(before.totalDurationMs, combined.totalDurationMs)
+            assertEquals(before.totalPlayCount, combined.totalPlayCount)
+            assertEquals(150L, combined.topSongs.single().playCount)
+            assertEquals(dates, reader.history(a.id).associate { it.token to it.start })
+            assertTrue(reader.history(b.id).isEmpty())
+        }
+        verify(stats)
+        for (id in keys) {
+            val record = checkNotNull(db.recordingDao().recording(id))
+            assertEquals(original.getValue(id).originalMs, record.originalMs)
+            assertEquals(original.getValue(id).song, record.song)
+        }
+        assertEquals(listOf(bookmark), db.audioBookmarkDao().getBookmarksForSong(b.id))
+        assertEquals("embedded", settings.getSongLyricsPreference(b.id))
+        if (keepDonor) {
+            val copy = ForkArchive.publish(temp.root, "fixture") { SnapshotCapture(context, db).capture(it, null) { null } }
+            val target = object : ContextWrapper(context) {
+                override fun getApplicationContext() = this
+                override fun getDatabasePath(name: String) = temp.root.resolve("other-$name")
+                override fun getNoBackupFilesDir() = temp.root.resolve("other").apply { mkdirs() }
+                override fun getSharedPreferences(name: String, mode: Int) = context.getSharedPreferences("other-$name", mode)
+            }
+            check(RestoreSession.directory(target).mkdir())
+            val blank = RhythmDatabase.openLibrary(target)
+            try {
+                RestoreSession(target, blank).use { session ->
+                    repeat(2) { copy.file.inputStream().use { session.restore(it, "fixture") } }
+                    session.selected { scope, restored ->
+                        verify(PlaybackStatsRepository(StatsStore(scope, restored, zone)))
+                        assertEquals(db.workDao().merges(), restored.workDao().merges())
+                        assertEquals(db.savedStateDao().parts(op), restored.savedStateDao().parts(op))
+                        assertEquals(db.savedStateDao().checkpoint(), restored.savedStateDao().checkpoint())
+                    }
+                }
+            } finally { blank.close() }
+            val sql = db.openHelper.writableDatabase
+            val part = db.savedStateDao().parts(op).first()
+            sql.execSQL("UPDATE personal_links SET original='damaged' WHERE source=? AND ordinal=0", arrayOf(op))
+            assertTrue(runCatching { review.undo(op) }.isFailure)
+            assertTrue(runCatching {
+                ForkArchive.publish(temp.root, "fixture") { SnapshotCapture(context, db).capture(it, null) { null } }
+            }.isFailure)
+            sql.execSQL("UPDATE personal_links SET original=? WHERE source=? AND ordinal=0", arrayOf(part, op))
+        }
+        play(b.id, 1)
+        play(a.id, 1)
+        assertEquals(152L, stats.getSongPlaybackStats(a.id)?.playCount)
+        val reopened = RhythmDatabase.openLibrary(context)
+        try {
+            DuplicateReview(context, reopened, settings, zone, provider).undo(op)
+        } finally { reopened.close() }
+        assertEquals(initial.map { it.id }.toSet(), catalog.loadSongs().map { it.id }.toSet())
+        assertEquals(listOf(101L, 31L, 20L), keys.map { stats.getSongPlaybackStats(it)?.playCount })
+        assertEquals(queue, SavedQueue.decode(checkNotNull(library.load().payload)))
+        assertEquals(listOf(a.id, other.id, b.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        assertEquals(listOf(other.id, c.id), db.playlistDao().getSongIdsForPlaylist("q"))
+        assertEquals(listOf(b.id), library.favorites().toList())
+        assertTrue(review.applied().isEmpty())
+        val reapply = review.approve(review.preview(candidates()), a.id, choices, true)
+        assertEquals(152L, stats.getSongPlaybackStats(a.id)?.playCount)
+        store.remove("q", setOf(other.id))
+        assertTrue(runCatching { review.undo(reapply) }.isFailure)
+        assertEquals(listOf(a.id), db.playlistDao().getSongIdsForPlaylist("q"))
+        assertEquals(152L, stats.getSongPlaybackStats(a.id)?.playCount)
     }
 
     @Test fun providerSuccessThenDeathCompactsAllListsAndPreservesHistory() = fixture { db, settings, engine ->

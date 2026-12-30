@@ -13,12 +13,9 @@ import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 
-import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.layout.widthIn
@@ -28,7 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -148,7 +144,7 @@ fun SongInfoBottomSheet(
     song: Song?,
     onDismiss: () -> Unit,
     appSettings: AppSettings,
-    onEditSong: ((title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, composer: String?, discNumber: Int, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onEditSong: ((title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, discNumber: Int, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onShowLyricsEditor: (() -> Unit)? = null,
     sheetState: SheetState = rememberBottomSheetState(initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
     isStreamingMode: Boolean = false,
@@ -431,22 +427,7 @@ fun SongInfoBottomSheet(
                 showEditSheet = false
                 if (startInEditMode) onDismiss()
             },
-            onSave = { title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, composer: String?, discNumber: Int, onComplete ->
-                currentSong = currentSong?.copy(
-                    title = title,
-                    artist = artist,
-                    album = album,
-                    genre = genre,
-                    year = year,
-                    trackNumber = trackNumber,
-                    artworkUri = when {
-                        removeArtwork -> null
-                        artworkUri != null -> artworkUri
-                        else -> currentSong?.artworkUri
-                    },
-                    albumArtist = albumArtist,
-                    discNumber = discNumber
-                )
+            onSave = { title: String, artist: String, album: String, genre: String, year: Int, trackNumber: Int, artworkUri: Uri?, removeArtwork: Boolean, albumArtist: String?, discNumber: Int, onComplete ->
                 onEditSong?.invoke(
                     title,
                     artist,
@@ -457,11 +438,25 @@ fun SongInfoBottomSheet(
                     artworkUri,
                     removeArtwork,
                     albumArtist,
-                    composer,
                     discNumber
                 ) { success ->
                     onComplete(success)
                     if (success) {
+                        currentSong = currentSong?.copy(
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            genre = genre,
+                            year = year,
+                            trackNumber = trackNumber,
+                            artworkUri = when {
+                                removeArtwork -> null
+                                artworkUri != null -> artworkUri
+                                else -> currentSong?.artworkUri
+                            },
+                            albumArtist = albumArtist,
+                            discNumber = discNumber
+                        )
                         showEditSheet = false
                     }
                 }
@@ -1397,7 +1392,6 @@ private fun EditSongSheet(
         artworkUri: Uri?,
         removeArtwork: Boolean,
         albumArtist: String?,
-        composer: String?,
         discNumber: Int,
         onComplete: (success: Boolean) -> Unit
     ) -> Unit,
@@ -1410,7 +1404,7 @@ private fun EditSongSheet(
     val isTablet = windowScreenWidthDp() >= 600
     val isLandscapeTablet = isTablet && windowScreenWidthDp() > windowScreenHeightDp()
     
-    val initYear = if (song.year > 0) song.year else (extendedInfo?.year ?: 0)
+    val initYear = song.year
     val initTrackRaw = song.trackNumber
     val initTrack = if (initTrackRaw >= 1000) initTrackRaw % 1000 else initTrackRaw
     val initDisc = if (initTrackRaw >= 1000) initTrackRaw / 1000 else if (song.discNumber > 0) song.discNumber else (extendedInfo?.discNumber ?: 1)
@@ -1418,21 +1412,19 @@ private fun EditSongSheet(
     val originalTitle by remember(song.id) { mutableStateOf(song.title) }
     val originalArtist by remember(song.id) { mutableStateOf(song.artist) }
     val originalAlbum by remember(song.id) { mutableStateOf(song.album) }
-    val originalGenre by remember(song.id) { mutableStateOf(song.genre ?: extendedInfo?.genre ?: "") }
+    val originalGenre by remember(song.id) { mutableStateOf(song.genre ?: "") }
     val originalYear by remember(song.id) { mutableStateOf(if (initYear > 0) initYear.toString() else "") }
     val originalTrackNumber by remember(song.id) { mutableStateOf(if (initTrack > 0) initTrack.toString() else "") }
-    val originalAlbumArtist by remember(song.id) { mutableStateOf(song.albumArtist ?: extendedInfo?.albumArtist ?: "") }
-    val originalComposer by remember(song.id) { mutableStateOf(extendedInfo?.composer ?: "") }
+    val originalAlbumArtist by remember(song.id) { mutableStateOf(song.albumArtist ?: "") }
     val originalDiscNumber by remember(song.id) { mutableStateOf(if (initDisc > 0) initDisc.toString() else "1") }
     
     var title by remember(song.id) { mutableStateOf(song.title) }
     var artist by remember(song.id) { mutableStateOf(song.artist) }
     var album by remember(song.id) { mutableStateOf(song.album) }
-    var genre by remember(song.id) { mutableStateOf(song.genre ?: extendedInfo?.genre ?: "") }
+    var genre by remember(song.id) { mutableStateOf(song.genre ?: "") }
     var year by remember(song.id) { mutableStateOf(if (initYear > 0) initYear.toString() else "") }
     var trackNumber by remember(song.id) { mutableStateOf(if (initTrack > 0) initTrack.toString() else "") }
-    var albumArtist by remember(song.id) { mutableStateOf(song.albumArtist ?: extendedInfo?.albumArtist ?: "") }
-    var composer by remember(song.id) { mutableStateOf(extendedInfo?.composer ?: "") }
+    var albumArtist by remember(song.id) { mutableStateOf(song.albumArtist ?: "") }
     var discNumber by remember(song.id) { mutableStateOf(if (initDisc > 0) initDisc.toString() else "1") }
     var selectedImageUri by remember(song.id) { mutableStateOf<Uri?>(null) }
     var removeArtwork by remember(song.id) { mutableStateOf(false) }
@@ -1459,7 +1451,6 @@ private fun EditSongSheet(
         year = originalYear
         trackNumber = originalTrackNumber
         albumArtist = originalAlbumArtist
-        composer = originalComposer
         discNumber = originalDiscNumber
         selectedImageUri = null
         removeArtwork = false
@@ -1557,19 +1548,19 @@ private fun EditSongSheet(
         val trackInt = trackNumber.toIntOrNull() ?: 0
         val discInt = discNumber.toIntOrNull() ?: 1
         
+        val sameTrack = trackNumber == originalTrackNumber && discNumber == originalDiscNumber
         isSaving = true
-            onSave(
-            title.trim(),
-            artist.trim(),
-            album.trim(),
-            genre.trim(),
-            yearInt,
-            trackInt,
+        onSave(
+            if (title == originalTitle) song.title else title.trim(),
+            if (artist == originalArtist) song.artist else artist.trim(),
+            if (album == originalAlbum) song.album else album.trim(),
+            if (genre == originalGenre) song.genre.orEmpty() else genre.trim(),
+            if (year == originalYear) song.year else yearInt,
+            if (sameTrack) song.trackNumber else trackInt,
             selectedImageUri,
             removeArtwork,
-            albumArtist.trim(),
-            composer.trim(),
-            discInt
+            if (albumArtist == originalAlbumArtist) song.albumArtist else albumArtist.trim(),
+            if (sameTrack) song.discNumber else discInt
         ) { success ->
             isSaving = false
             if (success) {
@@ -1578,37 +1569,6 @@ private fun EditSongSheet(
         }
     }
 
-    val storagePermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { isGranted ->
-        if (isGranted) {
-            proceedWithSave()
-        } else {
-            isSaving = false
-            Toast.makeText(
-                context, 
-                "Storage permission is required to edit audio file metadata", 
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-    
-    val multiplePermissionsLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { permissions ->
-        val allGranted = permissions.values.all { it }
-        if (allGranted) {
-            proceedWithSave()
-        } else {
-            isSaving = false
-            Toast.makeText(
-                context,
-                "Media permissions are required to edit audio file metadata",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-    }
-    
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -1650,51 +1610,6 @@ private fun EditSongSheet(
         showWarningDialog = true
     }
     
-    fun proceedAfterWarning() {
-        isSaving = true
-        when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-                // Android 13+ - Check if audio permission is already granted
-                val hasAudioPermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.READ_MEDIA_AUDIO
-                ) == PackageManager.PERMISSION_GRANTED
-                
-                if (hasAudioPermission) {
-                    proceedWithSave()
-                } else {
-                    // Request only audio permission (images are optional)
-                    multiplePermissionsLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.READ_MEDIA_AUDIO
-                        )
-                    )
-                }
-            }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-                // Android 11-12 - Use scoped storage (no special permissions needed for MediaStore)
-                proceedWithSave()
-            }
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                // Android 10 - Scoped storage but may need some permissions
-                proceedWithSave()
-            }
-            else -> {
-                // Android 9 and below - Request write permission
-                val hasWritePermission = ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.WRITE_EXTERNAL_STORAGE
-                ) == PackageManager.PERMISSION_GRANTED
-                
-                if (hasWritePermission) {
-                    proceedWithSave()
-                } else {
-                    storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                }
-            }
-        }
-    }
-
     if (isLandscapeTablet) {
         Dialog(
             onDismissRequest = onDismiss,
@@ -1913,8 +1828,6 @@ private fun EditSongSheet(
                                             onAlbumChange = { album = it },
                                             albumArtist = albumArtist,
                                             onAlbumArtistChange = { albumArtist = it },
-                                            composer = composer,
-                                            onComposerChange = { composer = it },
                                             genre = genre,
                                             onGenreChange = { genre = it },
                                             year = year,
@@ -2014,70 +1927,17 @@ private fun EditSongSheet(
         if (showWarningDialog) {
             AlertDialog(
                 onDismissRequest = { showWarningDialog = false },
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = RhythmIcons.Warning,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.bottomsheet_irreversible))
-                    }
-                },
-                text = {
-                    Column {
-                        Text(
-                            "The changes you're about to make will permanently modify the audio file's metadata.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            "This action cannot be undone. Make sure you have a backup if needed.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                        )
-                    }
-                },
+                title = { Text(stringResource(R.string.tag_save_library)) },
+                text = { Text(stringResource(R.string.tag_catalog_only)) },
                 confirmButton = {
-                    Button(
-                        onClick = {
-                            showWarningDialog = false
-                            proceedAfterWarning()
-                        },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error
-                        )
-                    ) {
-                        Icon(
-                            imageVector = RhythmIcons.Warning,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.bottomsheet_proceed))
-                    }
+                    TextButton(onClick = {
+                        showWarningDialog = false
+                        proceedWithSave()
+                    }) { Text(stringResource(R.string.ui_apply)) }
                 },
                 dismissButton = {
-                    OutlinedButton(
-                        onClick = { 
-                            showWarningDialog = false
-                            isSaving = false
-                        }
-                    ) {
-                        Icon(
-                            imageVector = RhythmIcons.Close,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.ui_cancel))
-                    }
-                },
-                shape = RoundedCornerShape(24.dp)
+                    TextButton(onClick = { showWarningDialog = false }) { Text(stringResource(R.string.ui_cancel)) }
+                }
             )
         }
     } else {
@@ -2254,8 +2114,6 @@ private fun EditSongSheet(
                         onAlbumChange = { album = it },
                         albumArtist = albumArtist,
                         onAlbumArtistChange = { albumArtist = it },
-                        composer = composer,
-                        onComposerChange = { composer = it },
                         genre = genre,
                         onGenreChange = { genre = it },
                         year = year,
@@ -2332,70 +2190,17 @@ private fun EditSongSheet(
     if (showWarningDialog) {
         AlertDialog(
             onDismissRequest = { showWarningDialog = false },
-            title = {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Warning,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.bottomsheet_irreversible))
-                }
-            },
-            text = {
-                Column {
-                    Text(
-                        "The changes you're about to make will permanently modify the audio file's metadata.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        "This action cannot be undone. Make sure you have a backup if needed.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                }
-            },
+            title = { Text(stringResource(R.string.tag_save_library)) },
+            text = { Text(stringResource(R.string.tag_catalog_only)) },
             confirmButton = {
-                Button(
-                    onClick = {
-                        showWarningDialog = false
-                        proceedAfterWarning()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    )
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Warning,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.bottomsheet_proceed))
-                }
+                TextButton(onClick = {
+                    showWarningDialog = false
+                    proceedWithSave()
+                }) { Text(stringResource(R.string.ui_apply)) }
             },
             dismissButton = {
-                OutlinedButton(
-                    onClick = { 
-                        showWarningDialog = false
-                        isSaving = false  // Reset saving state when user cancels
-                    }
-                ) {
-                    Icon(
-                        imageVector = RhythmIcons.Close,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(stringResource(R.string.ui_cancel))
-                }
-            },
-            shape = RoundedCornerShape(24.dp)
+                TextButton(onClick = { showWarningDialog = false }) { Text(stringResource(R.string.ui_cancel)) }
+            }
         )
     }
     }
@@ -2411,8 +2216,6 @@ private fun EditMetadataFieldsColumn(
     onAlbumChange: (String) -> Unit,
     albumArtist: String,
     onAlbumArtistChange: (String) -> Unit,
-    composer: String,
-    onComposerChange: (String) -> Unit,
     genre: String,
     onGenreChange: (String) -> Unit,
     year: String,
@@ -2430,7 +2233,6 @@ private fun EditMetadataFieldsColumn(
         Triple(artist, onArtistChange, stringResource(R.string.player_chip_artist) to RhythmIcons.ArtistFilled),
         Triple(album, onAlbumChange, stringResource(R.string.player_chip_album) to RhythmIcons.AlbumFilled),
         Triple(albumArtist, onAlbumArtistChange, stringResource(R.string.metadata_album_artist) to RhythmIcons.ArtistFilled),
-        Triple(composer, onComposerChange, stringResource(R.string.metadata_composer) to RhythmIcons.Edit),
         Triple(genre, onGenreChange, stringResource(R.string.bottomsheet_genre) to RhythmIcons.Category)
     )
 

@@ -917,9 +917,6 @@
     <string name="bottomsheet_lyrics_later">Atrasar</string>
     <string name="bottomsheet_lyrics_load">Carregar letras</string>
     <string name="bottomsheet_lyrics_save">Salvar letras</string>
-    <string name="bottomsheet_lyrics_embed">Incorporar ao arquivo</string>
-    <string name="lyrics_embed_success">Letras incorporadas ao arquivo com sucesso</string>
-    <string name="lyrics_embed_failed">Falha ao incorporar letras no arquivo</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Defina um período de tempo específico</string>
     <string name="bottomsheet_timer_custom_title">Definir tempo personalizado</string>
@@ -1662,8 +1659,6 @@
     <string name="settings_lyrics_show_translation_desc">Exibe letras traduzidas quando disponíveis</string>
     <string name="settings_lyrics_show_romanization">Mostrar romanização</string>
     <string name="settings_lyrics_show_romanization_desc">Exibe letras romanizadas quando disponíveis</string>
-    <string name="settings_embed_lyrics_in_file">Incorporar letras no arquivo</string>
-    <string name="settings_embed_lyrics_in_file_desc">Escreve as letras diretamente nos metadados do arquivo de áudio</string>
     <string name="settings_playback_pitch">Tom de reprodução</string>
     <string name="settings_player_gradient">Sobreposição de gradiente</string>
     <string name="settings_player_gradient_desc">Exibe sobreposição de gradiente na capa do álbum</string>
@@ -1773,10 +1768,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Ordem e visibilidade das seções redefinidas para o padrão</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Ordem e visibilidade das seções da tela inicial salvas</string>
     <string name="languageswitcher_select_language">Selecione o idioma</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadados salvos com sucesso!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Permissão negada. Alterações salvas apenas na biblioteca.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadados salvos com sucesso no arquivo!</string>
-    <string name="localnavigation_permission_required_to_modify">Permissão necessária para modificar metadados de arquivo</string>
     <string name="localnavigation_stats">Estatísticas</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Escolha uma música para adicionar…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Toque nas músicas para selecionar várias, depois adicione todas de uma vez</string>
@@ -1840,7 +1831,6 @@
     <string name="songinfobottomsheet_song_artwork">Capa da música</string>
     <string name="songinfobottomsheet_details">Detalhes</string>
     <string name="songinfobottomsheet_change_artwork">Alterar capa</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Capa obtida com sucesso! Toque em \"Salvar\" para incorporar.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Falha ao baixar a capa da URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">Nenhuma capa encontrada para esta música online</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Serviço de API online indisponível</string>
@@ -1895,7 +1885,6 @@
     <string name="universalsearchscreen_artist_not_found">Artista não encontrado</string>
     <string name="expressiveplayerscreen_more">Mais</string>
     <string name="expressiveplayerscreen_device">Dispositivo</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Permissão negada. Não foi possível incorporar a letra.</string>
     <string name="materialplayerscreen_unable_to_share_file">Não foi possível compartilhar o arquivo</string>
     <string name="playerscreen_select_artist">Selecione o artista</string>
     <string name="playerscreen_open_artist">Abrir artista</string>
@@ -1974,7 +1963,6 @@
     <string name="added_to_queue">%1$s adicionada à fila</string>
     <string name="added_to_queue_simple">Adicionada à fila: %1$s</string>
     <string name="playing_next_simple">Tocando a seguir: %1$s</string>
-    <string name="failed_to_request_permission">Falha ao solicitar permissão: %1$s</string>
     <string name="unexpected_error">Erro inesperado: %1$s</string>
     <string name="album_artwork_description">Capa do álbum de %1$s</string>
     <string name="error_fetching_artwork">Erro ao buscar capa: %1$s</string>
@@ -2730,10 +2718,7 @@
     <string name="canvas_connectivity">Conectividade do canvas</string>
     <string name="canvas_connectivity_desc">Escolha quando reproduzir o canvas animado</string>
     <string name="canvas_network_note">A capa animada (canvas) é transmitida de servidores online e consome dados extras. Escolha \"Apenas no Wi-Fi\" para economizar dados móveis; a reprodução é pausada automaticamente quando você está offline.</string>
-    <string name="expressiveplayerscreen_artwork_auto_fetched_msg">A capa online foi aplicada automaticamente à sua biblioteca para \'%1$s\'. Gostaria de incorporar essa capa ao arquivo de áudio no disco?</string>
-    <string name="expressiveplayerscreen_embed_in_file">Incorporar ao arquivo</string>
     <string name="expressiveplayerscreen_keep_library_only">Manter apenas na biblioteca</string>
-    <string name="expressiveplayerscreen_artwork_embedded_toast">Capa incorporada ao arquivo no disco!</string>
     <string name="expressiveplayerscreen_artwork_applied_toast">Capa aplicada à biblioteca!</string>
     <string name="expressiveplayerscreen_artwork_applied">Capa aplicada!</string>
     <string name="expressiveplayerscreen_no_artwork_found">Nenhuma capa encontrada para esta música</string>

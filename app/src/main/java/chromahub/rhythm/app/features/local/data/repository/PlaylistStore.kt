@@ -105,7 +105,7 @@ internal class PlaylistStore(private val db: RhythmDatabase) {
         val parent = checkNotNull(dao.getPlaylistById(id))
         check(revision(id) == expected)
         check(ids.toSet().size == ids.size)
-        val deleted = state.deleted().toSet()
+        val deleted = state.retired().toSet()
         val existing = dao.getSongIdsForPlaylist(id)
         if (existing == ids) return@withTransaction
         check(ids.none { it in deleted && it !in existing })

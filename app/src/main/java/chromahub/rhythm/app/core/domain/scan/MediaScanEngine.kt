@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.core.domain.scan
 
+import chromahub.rhythm.app.util.SongMetadataWriteBack
 import android.content.Context
 import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.util.OrphanedLyricsCleaner
@@ -40,7 +41,8 @@ class MediaScanEngine internal constructor(
     private val context: Context,
     private val database: RhythmDatabase,
     private val appSettings: AppSettings,
-    private val inventory: MediaInventory = MediaInventory(context)
+    private val inventory: MediaInventory = MediaInventory(context),
+    private val upgradeFiles: UpgradeFiles = UpgradeFiles(context, appSettings, inventory)
 ) {
     companion object {
         internal val scanLock = Mutex()
@@ -66,7 +68,8 @@ class MediaScanEngine internal constructor(
     ): List<Song> = scan(allowedFormats, minimumDuration, setup, generation).first
 
     internal suspend fun scan(
-        allowedFormats: Set<String>?, minimumDuration: Long, setup: Boolean = false, generation: String = "refresh"
+        allowedFormats: Set<String>?, minimumDuration: Long, setup: Boolean = false, generation: String = "refresh",
+        awaitCompletion: Boolean = false
     ): Pair<List<Song>, ScanReport> = withContext(Dispatchers.IO) {
         scanLock.withLock {
             check(generation != "import" || !appSettings.manualLibraryScanOnly.value)
@@ -79,8 +82,11 @@ class MediaScanEngine internal constructor(
             _scanProgress.value = ScanProgress(0, 0, ScanPhase.Songs, 0)
             try {
                 val source = snapshotSourceId(context)
+                val batch = if (awaitCompletion) "$generation/$source/${java.util.UUID.randomUUID()}" else generation
+                if (!setup) SongMetadataWriteBack(context, database, appSettings).recover()
+                if (!setup) AudioUpgrades(context, database, appSettings, inventory, upgradeFiles).recover()
                 OrphanedLyricsCleaner.preserve(context.filesDir.resolve("lyrics"),
-                    database, source, generation)
+                    database, source, batch)
                 RecordingWorker.drain(context, database, inventory)
                 if (!setup) DeviceDeletion(context, database, appSettings, inventory).recover()
                 val previous = database.songDao().storedSongs().associateBy { it.id }
@@ -101,22 +107,37 @@ class MediaScanEngine internal constructor(
                 check(initialFormats == appSettings.allowedFormats.value && initialMinimum == appSettings.minimumDuration.value)
                 _scanProgress.value = ScanProgress(rows.size, rows.size, ScanPhase.SavingDb, 0)
                 val complete = ScanReport(filter, volumes, rows, true)
-                val result = database.publishInventory(appSettings, previous, complete, candidates, setup, generation)
-                if (!setup && context.applicationContext is RhythmApplication) {
+                val result = database.publishInventory(appSettings, previous, complete, candidates, setup, batch,
+                    restored = context is chromahub.rhythm.app.core.domain.backup.RestoreGeneration)
+                if (awaitCompletion) {
+                    try {
+                        check(result.report.unresolved.isEmpty())
+                        RecordingWorker.drain(context, database, inventory)
+                        check(database.workDao().unfinished(batch) == 0)
+                        LibraryLookups(context, database, appSettings).complete()
+                    } finally {
+                        if (context.applicationContext is RhythmApplication) {
+                            if (database.workDao().pending(source).isNotEmpty()) RecordingWorker.schedule(context)
+                            else database.lookups().next()?.let { RecordingWorker.schedule(context, it) }
+                        }
+                    }
+                } else if (!setup && context.applicationContext is RhythmApplication) {
                     if (database.workDao().pending(source).isNotEmpty() || database.lookups().next() != null)
                         RecordingWorker.schedule(context)
                 } else {
                     RecordingWorker.drain(context, database, inventory)
-                    if (setup) check(database.workDao().unfinished(generation) == 0)
+                    if (setup) check(database.workDao().unfinished(batch) == 0)
                 }
-                _report.value = result.report
+                val completed = if (awaitCompletion) result.copy(songs = database.songDao().getAllSongs(),
+                    report = result.report.copy(catalogRevision = database.recordingDao().revision())) else result
+                _report.value = completed.report
                 context.getSharedPreferences("library_scan_metadata", Context.MODE_PRIVATE).edit {
                     putInt("last_scan_mediastore_count", rows.count { it.source == "media" })
                 }
                 appSettings.setLastScanTimestamp(start)
                 _scanProgress.value = ScanProgress(rows.size, rows.size, ScanPhase.Complete,
                     System.currentTimeMillis() - start)
-                result.songs.map { it.toSong() } to result.report
+                completed.songs.map { it.toSong() } to completed.report
             } catch (e: Exception) {
                 _report.value = ScanReport(filter, volumes, rows, false)
                 val phase = if (e is SecurityException) ScanPhase.PermissionDenied else ScanPhase.Error

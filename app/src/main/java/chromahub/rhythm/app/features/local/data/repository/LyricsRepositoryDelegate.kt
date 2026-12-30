@@ -16,6 +16,11 @@ import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
 import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
 import chromahub.rhythm.app.features.local.data.database.entity.WorkSubject
 import chromahub.rhythm.app.shared.data.model.LyricsData
+import chromahub.rhythm.app.core.domain.backup.sha256
+import chromahub.rhythm.app.core.domain.scan.UpgradeReceipt
+import chromahub.rhythm.app.shared.data.repository.historyHash
+import com.google.gson.Gson
+import java.io.File
 import java.util.Base64
 import org.json.JSONObject
 
@@ -52,6 +57,7 @@ internal class LyricsRepositoryDelegate(
                 val binding = checkNotNull(db.recordingDao().binding(id))
                 check(binding.asset.installation == installation && dao.owner(id) == null)
                 val revision = dao.lyricRevision(id) + 1
+                val timing = dao.timing(id, binding.asset.sha256) ?: binding.asset.sha256
                 val key = "edit/$id/$revision"
                 val work = RecordingWork(key, "edit", installation, revision.toString())
                 val child = WorkEffect(key, "lyrics", digest)
@@ -61,7 +67,7 @@ internal class LyricsRepositoryDelegate(
                     listOf(WorkSubject(key, id, record.revision, record.metadataRevision, binding.version)),
                     listOf(child))
                 dao.append(parts.mapIndexed { index, text ->
-                    LyricPart(id, revision, index, binding.asset.sha256, offsetMs, digest, text)
+                    LyricPart(id, revision, index, timing, offsetMs, digest, text)
                 })
                 val saved = checkNotNull(read(id))
                 dao.update(child.copy(state = "verified", attempts = 1, observed = digest))
@@ -72,13 +78,35 @@ internal class LyricsRepositoryDelegate(
         }
     }
 
+    // A change of filename must not disconnect an existing sidecar or embedded lyric.
+    suspend fun original(id: String, digest: String, custom: String?, embedded: Boolean): Pair<File, String>? {
+        val row = dao.activeUpgrade(id) ?: return null
+        val effects = dao.children(row.id)
+        val data = effects.single { it.name == "manifest" }.expected
+        check(effects.single { it.name == "receipt" }.expected == data.historyHash())
+        val receipt = Gson().fromJson(data, UpgradeReceipt::class.java)
+        if (receipt.winner != digest) return null
+        val copy = receipt.originals.singleOrNull { it.id == id } ?: return null
+        val root = context.filesDir.resolve("tag_rescue/${java.util.UUID.fromString(row.id)}/${copy.index}")
+        if (embedded) return root.resolve("audio").takeIf { it.isFile && it.sha256() == copy.hash }?.let { it to "audio" }
+        val names = copy.sidecars.keys.sorted()
+        val name = if (custom != null) custom else listOf("lrc", "elrc", "ttml", "srt", "xml", "txt")
+            .firstNotNullOfOrNull { ext -> names.singleOrNull { it.endsWith(".$ext", true) } } ?: return null
+        val index = names.indexOf(name)
+        if (index < 0) return null
+        return root.resolve("side-$index").takeIf {
+            it.isFile && it.length() <= 2 * 1024 * 1024 && it.sha256() == copy.sidecars[name]
+        }?.let { it to name.substringAfterLast('.').lowercase() }
+    }
+
     suspend fun read(id: String): LyricsData? {
         val parts = dao.lyrics(id)
         val first = parts.firstOrNull() ?: return null
         val bytes = Base64.getDecoder().decode(parts.joinToString("") { it.payload })
         check(BackupArchive.sha256Hex(bytes) == first.digest)
         val json = JSONObject(bytes.decodeToString())
-        val sameTiming = db.recordingDao().binding(id)?.asset?.sha256 == first.timing
+        val audio = db.recordingDao().binding(id)?.asset?.sha256
+        val sameTiming = audio != null && (audio == first.timing || dao.timing(id, audio) == first.timing)
         return LyricsData(
             json.opt("plain") as? String,
             if (sameTiming) json.opt("synced") as? String else null,

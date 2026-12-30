@@ -51,7 +51,7 @@ class DiscoveryAndReRhythmTest {
     )
 
     @Test
-    fun duplicateFinderClustersSameDurationAndRecommendsHiResLossless() {
+    fun duplicateFinderNeverRecommendsByFormatLabelsAlone() {
         val mp3Copy = song("1", "Midnight City", "M83", duration = 243_000L, codec = "MP3", sampleRate = 44_100, bitrate = 192_000)
         val flacCopy = song("2", " midnight  city ", "m83", duration = 244_500L, codec = "FLAC", sampleRate = 96_000, bitrate = 2_800_000)
         val liveCut = song("3", "Midnight City", "M83", duration = 340_000L, codec = "FLAC", sampleRate = 48_000)
@@ -59,7 +59,7 @@ class DiscoveryAndReRhythmTest {
         val groups = DuplicateFinder.findDuplicates(listOf(mp3Copy, flacCopy, liveCut))
         assertEquals(1, groups.size)
         assertEquals(2, groups[0].songs.size)
-        assertEquals("2", groups[0].recommendedKeepId)
+        assertEquals(null, groups[0].recommendedKeepId)
 
         val stats = LibraryAudioStats.computeBreakdown(listOf(mp3Copy, flacCopy, liveCut))
         assertEquals(3, stats.totalTracks)

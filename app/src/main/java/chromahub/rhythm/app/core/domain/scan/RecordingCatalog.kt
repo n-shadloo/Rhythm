@@ -32,6 +32,9 @@ private fun AssetEvidence.continues(old: AssetEvidence): Boolean {
     return sameRow || (path != null && path == old.path) || (fileKey != null && fileKey == old.fileKey)
 }
 
+internal fun SongEntity.rebindImport(asset: AssetEvidence, lossless: Boolean): SongEntity =
+    rebindAudio(asset, lossless).copy(codec = codec, bitrate = bitrate, channels = channels, sampleRate = sampleRate)
+
 internal data class CatalogResult(val songs: List<SongEntity>, val report: ScanReport)
 
 internal suspend fun RhythmDatabase.publishInventory(
@@ -40,18 +43,30 @@ internal suspend fun RhythmDatabase.publishInventory(
     report: ScanReport,
     candidates: List<Candidate>,
     setup: Boolean,
-    generation: String
+    generation: String,
+    restored: Boolean = false
 ): CatalogResult = withTransaction {
     check(report.complete)
-    check(generation != "import" || !settings.manualLibraryScanOnly.value)
+    check(generation.substringBefore('/') != "import" || !settings.manualLibraryScanOnly.value)
     val dao = recordingDao()
     check(songDao().storedSongs().associateBy { it.id } == previous) { "Catalog changed during inventory" }
     val records = dao.recordings().associateBy { it.song.id }
     val latest = dao.latest().associateBy { it.recordingId }
-    val byHash = latest.values.filter { records.getValue(it.recordingId).status != "deleted" }
+    val hidden = setOf("deleted", "merged", "superseded")
+    val aliases = dao.protectedAliases()
+    val superseded = (aliases + latest.values.filter {
+        records.getValue(it.recordingId).status in setOf("merged", "superseded")
+    }).groupBy { it.asset.sha256 }
+    val switched = workDao().switched().toSet()
+    val byHash = latest.values.filter { records.getValue(it.recordingId).status !in hidden }
         .groupBy { it.asset.sha256 }
+    // Only an isolated, verified import may cross installation lineages. Require
+    // the same scoped path AND full bytes. Never trust the provider's numeric ID.
+    fun AssetEvidence.matches(old: AssetEvidence) = continues(old) ||
+        (restored && setup && installation != old.installation && volume == old.volume &&
+            path != null && path == old.path && size == old.size && sha256 == old.sha256)
     val matches = candidates.associateWith { candidate ->
-        byHash[candidate.asset.sha256].orEmpty().filter { candidate.asset.continues(it.asset) }
+        byHash[candidate.asset.sha256].orEmpty().filter { candidate.asset.matches(it.asset) }
     }
     val claims = matches.values.flatten().groupingBy { it.recordingId }.eachCount()
     val physicalClaims = candidates.mapNotNull { candidate ->
@@ -81,6 +96,7 @@ internal suspend fun RhythmDatabase.publishInventory(
             unresolved.add(asset.locator)
             continue
         }
+        if (binding == null && superseded[asset.sha256].orEmpty().any { asset.matches(it.asset) }) continue
         val old = binding?.let { records.getValue(it.recordingId) }
         val id = old?.song?.id ?: "local_${UUID.randomUUID()}"
         if (id in filter.excludedSongs || (filter.mode == MediaScanMode.WHITELIST &&
@@ -97,10 +113,15 @@ internal suspend fun RhythmDatabase.publishInventory(
                 settings.isLosslessArtworkActive.value
             ).toString() else uri
         }
-        val song = last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
+        val transfer = setup && restored && binding != null && binding.asset.installation != asset.installation
+        val song = if (transfer) checkNotNull(last).rebindImport(asset, settings.isLosslessArtworkActive.value)
+        else last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
             dateAdded = old?.originalMs ?: 0L,
-            albumId = last.albumId.takeIf { it.startsWith("mb_") } ?: fresh.albumId,
+            albumId = last.albumId.takeIf {
+                id in switched || it == fresh.albumId || it.startsWith("mb_") || Field.ALBUM in lockedFields(id)
+            } ?: fresh.albumId,
             artworkUri = when {
+                id in switched && last.path == fresh.path && last.uri == fresh.uri -> last.artworkUri
                 last.artworkUri?.contains(".albumart/front/") == true -> last.artworkUri
                 last.artworkUri == null && Field.FRONT in lockedFields(id) -> null
                 else -> last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") } ?: art
@@ -122,7 +143,7 @@ internal suspend fun RhythmDatabase.publishInventory(
     }
 
     for ((id, old) in records) {
-        if (id in seen || old.status == "deleted") continue
+        if (id in seen || old.status in hidden) continue
         val binding = latest[id]
         val state = when {
             binding == null || id in conflicts -> "unresolved"
@@ -137,7 +158,12 @@ internal suspend fun RhythmDatabase.publishInventory(
         }
     }
     val local = previous.filterKeys { it in records }
-    if (setup) check(unresolved.isEmpty() && seen.containsAll(local.keys)) { "Unverified setup binding" }
+    val provisional = if (setup) workDao().introduced(generation.substringBefore('/')).toSet() else emptySet()
+    if (setup) {
+        // A new arrival can change or disappear before the cutoff. Never relax
+        // the binding requirement for a recording present in the source library.
+        check(unresolved.isEmpty() && seen.containsAll(local.keys - provisional)) { "Unverified setup binding" }
+    }
     check(updates.none { workDao().owner(it.song.id) != null }) { "Recording still reserved" }
     close.forEach { dao.close(it, now) }
     dao.insert(additions)
@@ -153,15 +179,16 @@ internal suspend fun RhythmDatabase.publishInventory(
         val record = changed[key] ?: records.getValue(key)
         val source = binding.asset.installation
         val id = "inventory/$source/$generation/$key/${binding.version}/${record.revision}"
+        val arrival = setup && binding.version == 1L && (key !in records || key in provisional)
         RecordingJournal(this, source).enqueue(RecordingWork(id, "inventory", source, generation),
             listOf(WorkSubject(id, key, record.revision, record.metadataRevision, binding.version)),
-            listOf(WorkEffect(id, "audio", binding.asset.sha256)))
+            listOf(WorkEffect(id, if (arrival) "arrival" else "audio", binding.asset.sha256)))
     }
     if (!setup) {
         val active = latest + bindings.associateBy { it.recordingId }
         lookups().prune()
         enrollLookups(settings, visible, active, visible.associate { it.id to settings.sidecars(it) },
-            refresh = generation == "refresh")
+            refresh = generation.substringBefore('/') == "refresh")
     }
     val diff = LocalLibraryChangeTracker.computeIncrementalDiff(local, visible)
     songDao().deleteByIds(diff.removedIds)
@@ -179,13 +206,15 @@ internal suspend fun RhythmDatabase.publishInventory(
         val possibleMoves = candidates.mapTo(hashSetOf()) { it.asset.sha256 }
         val review = absent.filter { id ->
             val prior = latest[id]?.asset
-            id !in deleted && id !in conflicts && workDao().owner(id) == null &&
+            id !in deleted && id !in conflicts && id !in switched && workDao().owner(id) == null &&
                 (prior == null || (prior.locator !in excluded && prior.sha256 !in possibleMoves &&
                     report.volumes.any { it.volume == prior.volume && it.epoch == prior.epoch }))
         }
-        state.clearMissing()
-        state.track(review.map { Missing(it,
-            minOf(2, (before[it] ?: 0) + 1)) })
+        val missing = review.associateWith { minOf(2, (before[it] ?: 0) + 1) }
+        if (before != missing) {
+            state.clearMissing()
+            state.track(missing.map { Missing(it.key, it.value) })
+        }
     }
     val rows = observations.groupBy { it.volume }
     dao.publish(report.volumes.map {
@@ -220,7 +249,9 @@ internal suspend fun RhythmDatabase.editCatalog(
             val changed = old.song.changedFields(next)
             if (changed.isNotEmpty() && lockedFields(next.id).any { it in changed }) return@withTransaction false
         }
-        old.copy(song = next, revision = old.revision + 1, metadataRevision = old.metadataRevision + 1)
+        val technical = source == CatalogEdit.BACKGROUND && old.song.copy(
+            bitrate = next.bitrate, sampleRate = next.sampleRate, channels = next.channels, codec = next.codec) == next
+        old.copy(song = next, revision = old.revision + 1, metadataRevision = old.metadataRevision + if (technical) 0 else 1)
     }
     if (source == CatalogEdit.MANUAL) updated.forEach { lockManual(current.getValue(it.song.id), it.song) }
     dao.recordCredits(updated.mapNotNull { CreditRevision.between(current.getValue(it.song.id), it) })

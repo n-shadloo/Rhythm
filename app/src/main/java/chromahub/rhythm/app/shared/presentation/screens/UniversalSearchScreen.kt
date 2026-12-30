@@ -5,6 +5,7 @@
 
 package chromahub.rhythm.app.shared.presentation.screens
 
+
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.AdaptiveSheetScrollContainer
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.RhythmAdaptiveModalSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.SheetAdaptiveType
@@ -22,8 +23,6 @@ import chromahub.rhythm.app.shared.presentation.components.common.M3CircularLoad
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
@@ -108,7 +107,6 @@ import chromahub.rhythm.app.util.M3ImageUtils
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.core.net.toUri
@@ -209,31 +207,7 @@ fun UniversalSearchScreen(
     var isSongInfoStreaming by remember { mutableStateOf(false) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
 
-    var pendingMetadataEditCompleteCallback by remember { mutableStateOf<((Boolean) -> Unit)?>(null) }
 
-    val writePermissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartIntentSenderForResult()
-    ) { result ->
-        if (result.resultCode == android.app.Activity.RESULT_OK) {
-            localViewModel.completeMetadataWriteAfterPermission(
-                onSuccess = {
-                    Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully, Toast.LENGTH_SHORT).show()
-                    pendingMetadataEditCompleteCallback?.invoke(true)
-                    pendingMetadataEditCompleteCallback = null
-                },
-                onError = { errorMessage ->
-                    Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                    pendingMetadataEditCompleteCallback?.invoke(false)
-                    pendingMetadataEditCompleteCallback = null
-                }
-            )
-        } else {
-            localViewModel.cancelPendingMetadataWrite()
-            pendingMetadataEditCompleteCallback?.invoke(false)
-            pendingMetadataEditCompleteCallback = null
-            Toast.makeText(context, R.string.localnavigation_permission_denied_changes_saved, Toast.LENGTH_LONG).show()
-        }
-    }
 
     val localSongs by localViewModel.filteredSongs.collectAsState()
     val fullLocalAlbums by localViewModel.filteredAlbums.collectAsState()
@@ -1687,8 +1661,7 @@ fun UniversalSearchScreen(
                 startInEditMode = showSongInfoInEditMode,
                 appSettings = appSettings,
                 isStreamingMode = isSongInfoStreaming,
-                onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, composer, discNumber, onComplete ->
-                    pendingMetadataEditCompleteCallback = onComplete
+                onEditSong = { title, artist, album, genre, year, trackNumber, artworkUri, removeArtwork, albumArtist, discNumber, onComplete ->
                     try {
                         localViewModel.saveMetadataChanges(
                             song = selectedSongForInfo!!,
@@ -1701,39 +1674,19 @@ fun UniversalSearchScreen(
                             artworkUri = artworkUri,
                             removeArtwork = removeArtwork,
                             albumArtist = albumArtist,
-                            composer = composer,
                             discNumber = discNumber,
-                            onSuccess = { fileWriteSucceeded ->
-                                if (fileWriteSucceeded) {
-                                    Toast.makeText(context, R.string.localnavigation_metadata_saved_successfully_to, Toast.LENGTH_SHORT).show()
-                                }
-                                pendingMetadataEditCompleteCallback?.invoke(true)
-                                pendingMetadataEditCompleteCallback = null
+                            onSuccess = {
+                                onComplete(true)
                             },
                             onError = { errorMessage ->
                                 Toast.makeText(context, errorMessage, Toast.LENGTH_LONG).show()
-                                pendingMetadataEditCompleteCallback?.invoke(false)
-                                pendingMetadataEditCompleteCallback = null
+                                onComplete(false)
                             },
-                            onPermissionRequired = { pendingRequest ->
-                                try {
-                                    val intentSenderRequest = androidx.activity.result.IntentSenderRequest.Builder(
-                                        pendingRequest.intentSender
-                                    ).build()
-                                    writePermissionLauncher.launch(intentSenderRequest)
-                                } catch (e: Exception) {
-                                    Toast.makeText(context, context.getString(R.string.failed_to_request_permission, e.message ?: ""), Toast.LENGTH_LONG).show()
-                                    localViewModel.cancelPendingMetadataWrite()
-                                    pendingMetadataEditCompleteCallback?.invoke(false)
-                                    pendingMetadataEditCompleteCallback = null
-                                }
-                            }
                         )
                     } catch (e: Exception) {
                         Toast.makeText(context, context.getString(R.string.unexpected_error, e.message ?: ""), Toast.LENGTH_LONG).show()
                         android.util.Log.w("UniversalSearchScreen", "Metadata update failed for song: ${selectedSongForInfo!!.title}", e)
-                        pendingMetadataEditCompleteCallback?.invoke(false)
-                        pendingMetadataEditCompleteCallback = null
+                        onComplete(false)
                     }
                 },
                 onShowLyricsEditor = { }

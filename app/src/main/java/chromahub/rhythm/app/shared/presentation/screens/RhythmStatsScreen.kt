@@ -244,7 +244,6 @@ private fun StatsPageContent(
         chromahub.rhythm.app.shared.presentation.components.bottomsheets.DuplicateTracksSheet(
             songs = songs,
             onPlaySong = { viewModel.playSong(it) },
-            onDeleteSong = { viewModel.deleteSong(it) },
             onDismiss = { showDuplicatesSheet = false }
         )
     }

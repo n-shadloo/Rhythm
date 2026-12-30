@@ -24,7 +24,11 @@ internal data class SetupRun(
     val cutoff: Long,
     val revision: String,
     val enrollment: String? = null,
-    val published: String? = null
+    val published: String? = null,
+    val baseline: String? = null,
+    val manifest: String? = null,
+    val provider: String? = null,
+    val generated: String? = null
 )
 
 @Entity(tableName = "setup_job")
@@ -34,10 +38,12 @@ internal data class SetupJob(
     val revision: String,
     val parent: String? = null,
     val outcome: String? = null,
-    val attempts: Int = 0
+    val attempts: Int = 0,
+    val input: String? = null,
+    val detail: String? = null
 )
 
-internal val SetupJob.finished get() = outcome in setOf("verified", "kept", "excluded", "no-match")
+internal val SetupJob.finished get() = outcome in setOf("verified", "kept", "excluded", "no-match", "unsupported")
 
 @Dao
 internal abstract class SetupDao {
@@ -62,35 +68,63 @@ internal abstract class SetupDao {
     @Query("DELETE FROM setup_run")
     abstract fun reset()
 
-    @Query("""UPDATE setup_job SET outcome=:result, attempts=attempts+1
+    @Query("""UPDATE setup_job SET outcome=:result, detail=:detail, attempts=attempts+1
         WHERE name=:name AND runId=:id AND revision=:revision AND (outcome IS NULL OR outcome IN ('offline','review','rights'))
         AND EXISTS(SELECT 1 FROM setup_run WHERE id=:id AND published IS NULL)""")
-    abstract fun settle(name: String, id: String, revision: String, result: String?): Int
+    abstract fun settle(name: String, id: String, revision: String, result: String?, detail: String? = null): Int
 
     @Transaction
     open fun begin(next: SetupRun) {
         val old = run()
         check(old == null || old.published == null && old.id == next.id && old.source == next.source)
         check(next.published == null && next.enrollment == null)
+        val previous = jobs().filter { it.finished }
         clearJobs()
         save(next)
+        enroll(previous.filter { it.parent != null && it.input != null })
         enroll(listOf("source", "scan", "artists", "history", "playlists", "references", "preferences", "verify").map {
-            SetupJob(it, next.id, next.revision)
+            val reuse = it == "source" || it == "history" && next.baseline != null
+            if (reuse) previous.singleOrNull { row -> row.name == it }?.copy(revision = next.revision)
+                ?: SetupJob(it, next.id, next.revision)
+            else SetupJob(it, next.id, next.revision)
         })
+    }
+
+    @Transaction
+    open fun planPlaylists(expected: SetupRun, ids: String): SetupRun {
+        check(expected == run() && expected.published == null && expected.generated == null)
+        return expected.copy(generated = ids).also(::save)
+    }
+
+    @Transaction
+    open fun pin(expected: SetupRun, baseline: String): SetupRun {
+        check(expected == run() && expected.published == null)
+        if (expected.baseline != null) {
+            check(expected.baseline == baseline)
+            return expected
+        }
+        return expected.copy(baseline = baseline).also(::save)
     }
 
     @Transaction
     open fun closeEnrollment(expected: SetupRun, children: List<SetupJob>): SetupRun {
         check(expected == run() && expected.enrollment == null && expected.published == null)
         check(children.all { it.parent == "scan" && it.runId == expected.id && it.revision == expected.revision })
-        enroll(children)
+        val previous = jobs().associateBy { it.name }
+        clearJobs()
+        enroll(previous.values.filter { it.parent == null })
+        enroll(children.map { child ->
+            val prior = previous[child.name]
+            if (child.input != null && child.input == prior?.input && prior.finished)
+                prior.copy(revision = expected.revision) else child
+        })
         val closed = expected.copy(enrollment = fingerprint(jobs()))
         save(closed)
         return closed
     }
 
     @Transaction
-    open fun publish(expected: SetupRun, revision: String, source: String?) {
+    open fun publish(expected: SetupRun, revision: String, source: String?, manifest: String? = null) {
         check(expected == run() && expected.published == null && revision == expected.revision && source == expected.source)
         val selected = selection() ?: RestoreState()
         check(selected.active == source && selected.pending == null &&
@@ -98,19 +132,29 @@ internal abstract class SetupDao {
         val all = jobs()
         check(expected.enrollment == fingerprint(all) && all.isNotEmpty())
         check(all.all {
-            it.runId == expected.id && it.revision == revision &&
-                (it.outcome == "verified" || it.name.startsWith("lyrics/") &&
-                    it.outcome in setOf("excluded", "no-match", "kept"))
+            it.runId == expected.id && it.revision == revision && when (it.outcome) {
+                "verified" -> true
+                "unsupported" -> it.name.startsWith("quality/")
+                "excluded", "no-match", "kept" -> it.name.substringBefore('/') in
+                    setOf("lyrics", "review", "duplicates", "export", "identify", "cover")
+                else -> false
+            }
         })
-        save(expected.copy(published = publication(expected)))
+        check((expected.baseline == null) == (manifest == null))
+        val sealed = expected.copy(manifest = manifest)
+        save(sealed.copy(published = publication(sealed)))
     }
 
     private fun fingerprint(jobs: List<SetupJob>) =
-        BackupArchive.sha256Hex(jobs.joinToString("\n") { "${it.name}:${it.parent}" }.toByteArray())
+        BackupArchive.sha256Hex(jobs.joinToString("\n") { "${it.name}:${it.parent}:${it.input}" }.toByteArray())
 
-    private fun publication(run: SetupRun) =
-        BackupArchive.sha256Hex(listOf(run.id, run.installation, run.source, run.zone, run.search,
-            run.cutoff, run.revision, run.enrollment).joinToString("|").toByteArray())
+    private fun publication(run: SetupRun): String {
+        val fields = listOf(run.id, run.installation, run.source, run.zone, run.search,
+            run.cutoff, run.revision, run.enrollment)
+        // Preserve a valid v2 publication across an in-place upgrade.
+        val proof = if (run.baseline == null) fields else fields + listOf(run.baseline, run.manifest, run.provider, run.generated)
+        return BackupArchive.sha256Hex(proof.joinToString("|").toByteArray())
+    }
 
     fun admitted(identity: String, source: String?): SetupRun? = run()?.takeIf {
         it.installation == identity && it.source == source && it.enrollment != null && it.published == publication(it)
@@ -123,9 +167,17 @@ internal fun installedRun(context: Context): SetupRun? {
     if (!identity.isFile || !directory.resolve("selection.db").isFile) return null
     val catalog = RestoreCatalog.open(context, directory)
     return try {
-        val run = catalog.setup().admitted(identity.readText(), catalog.selection().read()?.active) ?: return null
+        val state = catalog.selection().read() ?: RestoreState()
+        if (state.pending != null || state.checkpoint != (if (state.active == null) "original" else "active")) return null
+        val run = catalog.setup().admitted(identity.readText(), state.active) ?: return null
+        if (run.baseline != null) {
+            val seal = run.manifest ?: return null
+            val lineage = context.noBackupFilesDir.resolve("snapshot-source")
+            if (!lineage.isFile || !setupBox.isEncrypted(seal) ||
+                !setupBox.decrypt(seal).startsWith("${run.id}/${lineage.readText()}/")) return null
+        }
         val db = if (run.source == null) context.getDatabasePath("rhythm_database")
             else directory.resolve(run.id).resolve("library.db")
-        run.takeIf { db.isFile }
+        run.takeIf { db.isFile && db.length() > 0 }
     } finally { catalog.close() }
 }

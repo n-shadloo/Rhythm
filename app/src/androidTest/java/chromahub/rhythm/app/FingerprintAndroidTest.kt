@@ -55,6 +55,79 @@ class FingerprintAndroidTest {
         }
     }
 
+    @Test fun fullProgramRegionsMatchDecodedFlacAndDetectAlteredTail() = runBlocking {
+        val raw = wav(44100, 2)
+        val reference = checkNotNull(decodeFingerprint(app, raw, analyze = true)?.audio)
+        assertTrue(reference.seekable)
+        assertEquals(12, reference.regions.size)
+        assertEquals(1411200L, reference.bitsPerSecond)
+        for (extension in listOf("flac", "m4a")) {
+            val file = temp.newFile("44100.$extension")
+            InstrumentationRegistry.getInstrumentation().context.assets.open("sweeps/${file.name}").use { input ->
+                file.outputStream().use { input.copyTo(it) }
+            }
+            val audio = checkNotNull(decodeFingerprint(app, Uri.fromFile(file), analyze = true)?.audio) { extension }
+            assertTrue(audio.seekable)
+            assertEquals(reference.frames, audio.frames)
+            assertEquals(extension == "flac", audio.pcm == reference.pcm)
+            assertTrue("$extension ${audio.codec} ${audio.bitsPerSecond}", audio.bitsPerSecond in 1 until reference.bitsPerSecond)
+        }
+        val file = java.io.File(checkNotNull(raw.path))
+        val bytes = file.readBytes()
+        bytes[bytes.lastIndex] = 127
+        bytes[bytes.lastIndex - 1] = -1
+        file.writeBytes(bytes)
+        val changed = checkNotNull(decodeFingerprint(app, raw, analyze = true)?.audio)
+        assertNotEquals(reference.pcm, changed.pcm)
+        assertTrue(changed.clipped)
+    }
+
+    @Test fun measuredVbrAndReproducibleLowerPrecisionAreIndependentOfBadges() = runBlocking {
+        val file = temp.newFile("variable.m4a")
+        InstrumentationRegistry.getInstrumentation().context.assets.open("sweeps/44100.m4a").use { input ->
+            file.outputStream().use { input.copyTo(it) }
+        }
+        val extractor = android.media.MediaExtractor()
+        var bytes = 0L
+        val packets = mutableSetOf<Int>()
+        try {
+            extractor.setDataSource(file.path)
+            extractor.selectTrack(0)
+            val buffer = ByteBuffer.allocateDirect(65536)
+            do {
+                val size = extractor.readSampleData(buffer, 0)
+                check(size > 0)
+                packets.add(size)
+                bytes += size
+            } while (extractor.advance())
+        } finally { extractor.release() }
+        assertTrue(packets.size > 10)
+        val variable = checkNotNull(decodeFingerprint(app, Uri.fromFile(file), analyze = true)?.audio)
+        assertEquals(bytes * 8 / 12, variable.bitsPerSecond)
+
+        val source = wav(44100, 2)
+        val wave = java.io.File(checkNotNull(source.path))
+        val pcm = wave.readBytes()
+        val first = checkNotNull(decodeFingerprint(app, source, analyze = true)?.audio)
+        assertTrue(first.narrow)
+        val samples = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN)
+        for (i in 44 until pcm.size step 2) {
+            val t = (i - 44) / 4.0 / 44100
+            val band = (5000 * sin(2 * PI * (18000 * t + 90 * t * t))).toInt()
+            samples.putShort(i, (samples.getShort(i) + band).toShort())
+        }
+        wave.writeBytes(pcm)
+        val full = checkNotNull(decodeFingerprint(app, source, analyze = true)?.audio)
+        assertFalse(full.narrow)
+        val derivative = temp.newFile("low.wav")
+        for (i in 44 until pcm.size step 2) pcm[i] = (pcm[i].toInt() and 0xf0).toByte()
+        derivative.writeBytes(pcm)
+        val low = checkNotNull(decodeFingerprint(app, Uri.fromFile(derivative), analyze = true)?.audio)
+        assertEquals(12, low.precision)
+        assertEquals(full.reduced12, low.pcm)
+        assertNotEquals(full.pcm, low.pcm)
+    }
+
     @Test fun verifiedDecodeCanBeReusedAfterMemoryEviction() = runBlocking {
         val decoded = checkNotNull(decodeFingerprint(app, wav(11025, 1)))
         LocalFingerprints.store(temp.root, mono, decoded)

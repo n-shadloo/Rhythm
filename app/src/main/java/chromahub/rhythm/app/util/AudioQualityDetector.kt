@@ -6,6 +6,8 @@
 package chromahub.rhythm.app.util
 
 import android.util.Log
+import chromahub.rhythm.app.features.local.domain.library.DuplicateFinder.Copy
+import kotlin.math.abs
 
 /**
  * Audio quality categorization utility based on sample rate, bitrate, bit depth, and codec
@@ -50,6 +52,66 @@ import android.util.Log
  */
 object AudioQualityDetector {
     private const val TAG = "AudioQualityDetector"
+
+    internal data class Comparison(val reason: String, val equivalent: Boolean = false, val winner: String? = null)
+
+    private val variants = Regex("""(?i)\b(remaster\w*|live|edit|remix|instrumental|mono|stereo|clean|explicit|extended|acoustic|karaoke)\b""")
+
+    // Playback badges below are descriptive only. No score or format label can
+    // establish a common edition, and a fingerprint match only retrieves candidates.
+    internal fun compare(copies: List<Copy>): Comparison {
+        require(copies.size > 1)
+        val aliases = hashSetOf<String>()
+        if (copies.any { copy -> copy.aliases.any { !aliases.add(it) } }) {
+            return Comparison("Possible aliases of the same file")
+        }
+        if (copies.any { it.audio == null || it.binding?.asset?.fileKey.isNullOrBlank() ||
+                it.binding.active != true || it.binding.recordingId != it.id }) {
+            return Comparison("Incomplete decode or unverified physical file")
+        }
+        val source = copies.maxBy { checkNotNull(it.audio).precision }
+        val reference = checkNotNull(source.audio)
+        fun markers(copy: Copy) = variants.findAll("${copy.song.title} ${copy.song.album}")
+            .map { it.value.lowercase() }.toSet()
+        if (copies.mapNotNull { it.tags.recording }.distinct().size > 1 ||
+            copies.mapNotNull { it.tags.track }.distinct().size > 1 ||
+            copies.mapNotNull { it.tags.release }.distinct().size > 1) return Comparison("Conflicting release IDs")
+        val edition = markers(source)
+        for (copy in copies) {
+            val audio = checkNotNull(copy.audio)
+            if (audio.durationMs < 10_000 || audio.regions.size < 10 || audio.fingerprint.isBlank() ||
+                !audio.seekable || audio.bitsPerSecond <= 0 || audio.clipped ||
+                audio.regions.count { it.peak > 256 } < 10) return Comparison("Short, clipped or unseekable audio")
+            if (audio.frames != reference.frames || audio.rate != reference.rate ||
+                audio.channels != reference.channels || audio.regions.size != reference.regions.size ||
+                markers(copy) != edition) {
+                return Comparison("Performance, release, edit or channel layout differs")
+            }
+            val tolerance = when (audio.pcm) {
+                reference.pcm -> 0
+                reference.reduced12 -> 15
+                reference.reduced8 -> 255
+                else -> return Comparison("Full program, mix or master not proven")
+            }
+            for (index in audio.regions.indices) {
+                val a = audio.regions[index]
+                val b = reference.regions[index]
+                if (abs(a.left - b.left) > tolerance || abs(a.right - b.right) > tolerance ||
+                    abs(a.peak - b.peak) > tolerance) return Comparison("Dynamics differ")
+            }
+        }
+        val best = copies.filter { it.audio?.pcm == reference.pcm }
+        if (best.size == copies.size) return Comparison("Same decoded audio · no quality gain", true)
+        // Explicitly limited to a reproducible conversion of every interleaved
+        // sample, with independent release and track provenance on both sides.
+        if (best.size != 1 || reference.narrow || reference.precision != 16 ||
+            !source.confirmedEdition || source.tags.recording.isNullOrBlank() ||
+            source.tags.track.isNullOrBlank() || source.tags.release.isNullOrBlank() ||
+            copies.any { it.tags != source.tags || it.audio?.lossless != true }) {
+            return Comparison("Tied sources, possible transcode or incomplete provenance")
+        }
+        return Comparison("Verified full-precision source and exact lower-precision derivatives", true, source.id)
+    }
 
     /**
      * Represents the audio quality tier

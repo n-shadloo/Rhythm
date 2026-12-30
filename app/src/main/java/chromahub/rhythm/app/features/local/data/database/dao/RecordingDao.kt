@@ -46,6 +46,12 @@ interface RecordingDao {
     @Query("SELECT * FROM personal_bindings WHERE recordingId=:id AND active=1")
     suspend fun binding(id: String): AssetBinding?
 
+    @Query("SELECT * FROM personal_bindings WHERE recordingId=:id AND version=:version")
+    suspend fun historicalBinding(id: String, version: Long): AssetBinding?
+
+    @Query("SELECT recordingId FROM personal_bindings WHERE active=1 AND fileKey=:key")
+    suspend fun ownersOfFile(key: String): List<String>
+
     @Query("SELECT recordingId FROM personal_bindings WHERE locator=:uri AND active=1")
     suspend fun owners(uri: String): List<String>
 
@@ -73,6 +79,11 @@ interface RecordingDao {
     @Query("SELECT * FROM personal_recordings WHERE id IN (:ids)")
     suspend fun forStats(ids: List<String>): List<Recording>
 
+    data class Origin(val recordingId: String, val firstSeen: Long)
+
+    @Query("SELECT recordingId,validFrom AS firstSeen FROM personal_bindings WHERE version=1")
+    suspend fun origins(): List<Origin>
+
     @Query("SELECT * FROM personal_bindings ORDER BY recordingId,version")
     suspend fun history(): List<AssetBinding>
 
@@ -80,6 +91,18 @@ interface RecordingDao {
         (SELECT recordingId, MAX(version) AS version FROM personal_bindings GROUP BY recordingId)
         USING (recordingId, version)""")
     suspend fun latest(): List<AssetBinding>
+
+    // Closed versions named by an approved group remain aliases, even when the
+    // preferred file subsequently moves to a different recording key.
+    @Query("""SELECT DISTINCT b.* FROM personal_bindings b
+        JOIN personal_subjects s ON s.subject=b.recordingId
+        JOIN personal_operations o ON o.id=s.operation
+        WHERE b.active IS NULL AND (
+            (o.kind='merge-v1' AND o.state='verified' AND b.version=s.binding)
+            OR (o.kind='audio-v1' AND EXISTS(SELECT 1 FROM personal_effects e
+                WHERE e.operation=o.id AND e.name='staged')
+                AND (b.version=s.binding OR (b.recordingId=o.generation AND b.version=s.binding+1))))""")
+    suspend fun protectedAliases(): List<AssetBinding>
 
     @Query("SELECT * FROM personal_inventory ORDER BY volume")
     suspend fun inventory(): List<VolumeInventory>

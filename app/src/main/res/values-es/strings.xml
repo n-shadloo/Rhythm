@@ -917,9 +917,6 @@
     <string name="bottomsheet_lyrics_later">Más tarde</string>
     <string name="bottomsheet_lyrics_load">Cargar letras</string>
     <string name="bottomsheet_lyrics_save">Guardar letras</string>
-    <string name="bottomsheet_lyrics_embed">Insertar en archivo</string>
-    <string name="lyrics_embed_success">Letras incrustadas en el archivo correctamente</string>
-    <string name="lyrics_embed_failed">No se pudo incrustar la letra en el archivo</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Establecer una duración de tiempo específica</string>
     <string name="bottomsheet_timer_custom_title">Establecer hora personalizada</string>
@@ -1662,8 +1659,6 @@
     <string name="settings_lyrics_show_translation_desc">Mostrar letras traducidas cuando estén disponibles</string>
     <string name="settings_lyrics_show_romanization">Mostrar romanización</string>
     <string name="settings_lyrics_show_romanization_desc">Mostrar letras romanizadas cuando estén disponibles</string>
-    <string name="settings_embed_lyrics_in_file">Incrustar letras en un archivo</string>
-    <string name="settings_embed_lyrics_in_file_desc">Escriba letras directamente en los metadatos del archivo de audio</string>
     <string name="settings_playback_pitch">Tono de reproducción</string>
     <string name="settings_player_gradient">Superposición de degradado</string>
     <string name="settings_player_gradient_desc">Mostrar superposición de degradado en la carátula del álbum</string>
@@ -1773,10 +1768,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Orden de las secciones y visibilidad restablecidas a los valores predeterminados</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Orden y visibilidad de la sección de inicio guardada</string>
     <string name="languageswitcher_select_language">Seleccionar idioma</string>
-    <string name="localnavigation_metadata_saved_successfully">¡Metadatos guardados exitosamente!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Permiso denegado. Los cambios se guardan solo en la biblioteca.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">¡Metadatos guardados exitosamente en el archivo!</string>
-    <string name="localnavigation_permission_required_to_modify">Se requiere permiso para modificar los metadatos del archivo</string>
     <string name="localnavigation_stats">Estadísticas</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Elige una melodía para agregar…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Toca canciones para seleccionar varias y luego agrégalas todas a la vez</string>
@@ -1840,7 +1831,6 @@
     <string name="songinfobottomsheet_song_artwork">Arte de la canción</string>
     <string name="songinfobottomsheet_details">Detalles</string>
     <string name="songinfobottomsheet_change_artwork">Cambiar arte</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">¡La obra de arte se obtuvo correctamente! Haga clic en Guardar para insertar.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">No se pudo descargar la obra de arte desde la URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">No se encontraron ilustraciones para esta canción en línea</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Servicio API en línea no disponible</string>
@@ -1895,7 +1885,6 @@
     <string name="universalsearchscreen_artist_not_found">Artista no encontrado</string>
     <string name="expressiveplayerscreen_more">Más</string>
     <string name="expressiveplayerscreen_device">Dispositivo</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Permiso denegado. No se pudieron insertar letras.</string>
     <string name="materialplayerscreen_unable_to_share_file">No se puede compartir el archivo</string>
     <string name="playerscreen_select_artist">Seleccionar artista</string>
     <string name="playerscreen_open_artist">Artista abierto</string>
@@ -1974,7 +1963,6 @@
     <string name="added_to_queue">%1$s se ha añadido a la cola</string>
     <string name="added_to_queue_simple">Añadido a la cola: %1$s</string>
     <string name="playing_next_simple">Reproduciendo a continuación: %1$s</string>
-    <string name="failed_to_request_permission">No se pudo solicitar permiso: %1$s</string>
     <string name="unexpected_error">Error inesperado: %1$s</string>
     <string name="album_artwork_description">Carátula del álbum de %1$s</string>
     <string name="error_fetching_artwork">Error al recuperar la obra de arte: %1$s</string>
@@ -2696,10 +2684,7 @@
     <string name="content_desc_artwork_preview">Vista previa de la obra de arte</string>
     <string name="materialplayerscreen_canvas">Lienzo</string>
     <string name="expressiveplayerscreen_artwork_auto_fetched">Obra de arte obtenida automáticamente</string>
-    <string name="expressiveplayerscreen_artwork_auto_fetched_msg">Se ha aplicado automáticamente una imagen digital a tu biblioteca por \'%1$s\'. ¿Deseas incrustar esta imagen en el archivo de audio en tu disco?</string>
-    <string name="expressiveplayerscreen_embed_in_file">Incrustar en archivo</string>
     <string name="expressiveplayerscreen_keep_library_only">Conservar solo en la biblioteca</string>
-    <string name="expressiveplayerscreen_artwork_embedded_toast">¡La obra de arte está integrada en el archivo del disco!</string>
     <string name="expressiveplayerscreen_artwork_applied_toast">¡La obra de arte se ha añadido a la biblioteca!</string>
     <string name="expressiveplayerscreen_artwork_applied">¡Arte aplicado!</string>
     <string name="settings_notifications_system_group">Ajustes del sistema</string>

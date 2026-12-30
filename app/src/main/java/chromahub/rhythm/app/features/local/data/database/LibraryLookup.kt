@@ -50,6 +50,10 @@ interface LookupDao {
         WHERE recordingId=:id AND kind='review' AND state!='queued'""")
     suspend fun revisit(id: String)
 
+    @Query("""SELECT COUNT(*) FROM personal_lookups
+        WHERE state NOT IN ('local','kept','excluded','unsupported','miss','timed','plain','instrumental')""")
+    suspend fun unsettled(): Int
+
     @Query("SELECT MIN(afterMs) FROM personal_lookups WHERE state='queued'")
     suspend fun next(): Long?
 

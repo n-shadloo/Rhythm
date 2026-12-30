@@ -928,9 +928,6 @@
     <string name="bottomsheet_lyrics_later">Później</string>
     <string name="bottomsheet_lyrics_load">Załaduj teksty</string>
     <string name="bottomsheet_lyrics_save">Zapisz teksty</string>
-    <string name="bottomsheet_lyrics_embed">Osadź w pliku</string>
-    <string name="lyrics_embed_success">Teksty zostały pomyślnie osadzone w pliku</string>
-    <string name="lyrics_embed_failed">Nie udało się osadzić tekstu w pliku</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Ustaw konkretny czas trwania</string>
     <string name="bottomsheet_timer_custom_title">Ustaw czas niestandardowy</string>
@@ -1677,8 +1674,6 @@
     <string name="settings_lyrics_show_translation_desc">Wyświetlaj przetłumaczone teksty, jeśli są dostępne</string>
     <string name="settings_lyrics_show_romanization">Pokaż romanizację</string>
     <string name="settings_lyrics_show_romanization_desc">Wyświetlaj teksty w wersji latynizowanej, jeśli są dostępne</string>
-    <string name="settings_embed_lyrics_in_file">Osadź teksty w pliku</string>
-    <string name="settings_embed_lyrics_in_file_desc">Zapisuj teksty bezpośrednio w metadanych pliku audio</string>
     <string name="settings_playback_pitch">Wysokość odtwarzania</string>
     <string name="settings_player_gradient">Nakładka gradientowa</string>
     <string name="settings_player_gradient_desc">Pokaż nakładkę gradientową na okładce albumu</string>
@@ -1788,10 +1783,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Kolejność sekcji i widoczność zostały przywrócone do wartości domyślnych</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Zapisano kolejność i widoczność sekcji głównej</string>
     <string name="languageswitcher_select_language">Wybierz język</string>
-    <string name="localnavigation_metadata_saved_successfully">Metadane zostały pomyślnie zapisane!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Odmowa pozwolenia. Zmiany zapisano tylko w bibliotece.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Metadane zostały pomyślnie zapisane do pliku!</string>
-    <string name="localnavigation_permission_required_to_modify">Wymagane zezwolenie na modyfikację metadanych pliku</string>
     <string name="localnavigation_stats">Statystyki</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Wybierz melodię, którą chcesz dodać…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Stuknij utwory, aby wybrać wiele, a następnie dodaj je wszystkie na raz</string>
@@ -1855,7 +1846,6 @@
     <string name="songinfobottomsheet_song_artwork">Grafika utworu</string>
     <string name="songinfobottomsheet_details">Szczegóły</string>
     <string name="songinfobottomsheet_change_artwork">Zmień grafikę</string>
-    <string name="songinfobottomsheet_artwork_fetched_successfully_click">Grafika została pomyślnie pobrana! Kliknij Zapisz, aby osadzić.</string>
     <string name="songinfobottomsheet_failed_to_download_artwork_1">Nie udało się pobrać grafiki z adresu URL</string>
     <string name="songinfobottomsheet_no_artwork_found_for">W Internecie nie znaleziono grafiki tej piosenki</string>
     <string name="songinfobottomsheet_online_api_service_unavailable">Usługa online API jest niedostępna</string>
@@ -1910,7 +1900,6 @@
     <string name="universalsearchscreen_artist_not_found">Nie znaleziono artysty</string>
     <string name="expressiveplayerscreen_more">Więcej</string>
     <string name="expressiveplayerscreen_device">Urządzenie</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Odmowa pozwolenia. Nie można osadzić tekstu.</string>
     <string name="materialplayerscreen_unable_to_share_file">Nie można udostępnić pliku</string>
     <string name="playerscreen_select_artist">Wybierz wykonawcę</string>
     <string name="playerscreen_open_artist">Artysta otwarty</string>
@@ -1990,7 +1979,6 @@
     <string name="added_to_queue">Do kolejki dodano %1$s</string>
     <string name="added_to_queue_simple">Dodano do kolejki: %1$s</string>
     <string name="playing_next_simple">Następne odtwarzanie: %1$s</string>
-    <string name="failed_to_request_permission">Nie udało się poprosić o pozwolenie: %1$s</string>
     <string name="unexpected_error">Nieoczekiwany błąd: %1$s</string>
     <string name="album_artwork_description">Okładka albumu dla %1$s</string>
     <string name="error_fetching_artwork">Błąd podczas pobierania grafiki: %1$s</string>

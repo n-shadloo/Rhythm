@@ -6,82 +6,102 @@
 package chromahub.rhythm.app.features.local.domain.library
 
 import chromahub.rhythm.app.shared.data.model.Song
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
+import chromahub.rhythm.app.network.TagIds
+import chromahub.rhythm.app.util.AudioQualityDetector
+import chromahub.rhythm.app.util.AudioQualityDetector.Comparison
+import chromahub.rhythm.app.util.DecodedAudio
 
-/**
- * Pure, side-effect-free duplicate-track detector and audio-quality library analyzer.
- *
- * Groups tracks sharing normalized `(title, artist)` whose durations fall within
- * [DEFAULT_DURATION_TOLERANCE_MS] of each other (so live recordings or remixes of
- * substantially different lengths remain distinct) and ranks copies by fidelity
- * (Lossless > Hi-Res sample rate > Bitrate) so users can safely keep the best copy.
- */
-object DuplicateFinder {
+internal object DuplicateFinder {
+    data class Copy(
+        val song: Song, val revision: Long = 0, val binding: AssetBinding? = null,
+        val tags: TagIds = TagIds(), val audio: DecodedAudio? = null, val confirmedEdition: Boolean = false,
+        val firstSeen: Long = binding?.validFrom ?: Long.MAX_VALUE
+    ) {
+        val id get() = song.id
+        val duration get() = audio?.durationMs ?: song.duration
+        val aliases get() = buildList {
+            add("uri/${song.uri}")
+            song.path?.let { add("path/$it") }
+            binding?.asset?.let {
+                it.fileKey?.let { key -> add("file/$key") }
+                add("row/${it.installation}/${it.volume}/${it.namespace}/${it.epoch}/${it.alias}")
+            }
+        }
+    }
 
-    const val DEFAULT_DURATION_TOLERANCE_MS = 3_000L
-
-    data class DuplicateGroup(
-        val title: String,
-        val artist: String,
-        val songs: List<Song>,
-        val recommendedKeepId: String
-    )
+    data class DuplicateGroup(val copies: List<Copy>, val comparison: Comparison) {
+        val songs get() = copies.map { it.song }
+        val recommendedKeepId get() = comparison.winner
+    }
 
     private val whitespace = Regex("\\s+")
+    private fun normalize(value: String) = value.trim().lowercase().replace(whitespace, " ")
 
-    private fun normalize(value: String): String =
-        value.trim().lowercase().replace(whitespace, " ")
+    fun findDuplicates(songs: List<Song>) = index(songs.map { Copy(it) })
 
-    fun findDuplicates(
-        songs: List<Song>,
-        durationToleranceMs: Long = DEFAULT_DURATION_TOLERANCE_MS
-    ): List<DuplicateGroup> {
-        val result = mutableListOf<DuplicateGroup>()
-
-        songs
-            .groupBy { normalize(it.title) to normalize(it.artist) }
-            .forEach { (_, sameNamed) ->
-                if (sameNamed.size < 2) return@forEach
-
-                val sorted = sameNamed.sortedBy { it.duration }
-                var cluster = mutableListOf(sorted.first())
-                for (i in 1 until sorted.size) {
-                    val song = sorted[i]
-                    if (song.duration - cluster.first().duration <= durationToleranceMs) {
-                        cluster.add(song)
-                    } else {
-                        result.addClusterIfDuplicate(cluster)
-                        cluster = mutableListOf(song)
-                    }
-                }
-                result.addClusterIfDuplicate(cluster)
+    // Keep at most one posting per key and duration band. An edge is a search
+    // hint only. Verify every member against one source before offering a merge.
+    fun index(input: List<Copy>): List<DuplicateGroup> {
+        val current = input.groupBy { it.id }.values.map { versions ->
+            versions.maxBy { it.revision }
+        }.sortedWith(compareBy<Copy> { it.firstSeen }
+            .thenBy { it.song.dateAdded.takeIf { date -> date > 0 } ?: Long.MAX_VALUE }.thenBy { it.id })
+        val parents = IntArray(current.size) { it }
+        fun root(i: Int): Int {
+            var n = i
+            while (n != parents[n]) {
+                parents[n] = parents[parents[n]]
+                n = parents[n]
             }
-
-        return result.sortedWith(
-            compareByDescending<DuplicateGroup> { it.songs.size }
-                .thenBy { it.title.lowercase() }
-        )
-    }
-
-    internal fun qualityRankScore(song: Song): Long {
-        val losslessBonus = if (LibraryAudioStats.isLosslessSong(song)) 1_000_000_000L else 0L
-        val sampleRateBonus = (song.sampleRate ?: 0).toLong() * 1_000L
-        val bitrateBonus = (song.bitrate ?: 0).toLong()
-        return losslessBonus + sampleRateBonus + bitrateBonus
-    }
-
-    private fun MutableList<DuplicateGroup>.addClusterIfDuplicate(cluster: List<Song>) {
-        if (cluster.size > 1) {
-            val ranked = cluster.sortedByDescending(::qualityRankScore)
-            val head = ranked.first()
-            add(
-                DuplicateGroup(
-                    title = head.title,
-                    artist = head.artist,
-                    songs = ranked,
-                    recommendedKeepId = head.id
-                )
-            )
+            return n
         }
+        val postings = mutableMapOf<String, Int>()
+        fun post(key: String, index: Int) {
+            val other = postings.putIfAbsent(key, index) ?: return
+            parents[root(index)] = root(other)
+        }
+        val result = mutableListOf<DuplicateGroup>()
+        val used = mutableSetOf<String>()
+        fun collect(provenOnly: Boolean) {
+            for (group in current.indices.filter { current[it].id !in used }.groupBy(::root).values) {
+                if (group.size < 2) continue
+                val copies = group.map(current::get)
+                val compare = AudioQualityDetector.compare(copies)
+                if (provenOnly && !compare.equivalent) continue
+                result.add(DuplicateGroup(copies, compare))
+                copies.mapTo(used) { it.id }
+            }
+        }
+        current.forEachIndexed { i, copy ->
+            copy.aliases.forEach { post(it, i) }
+            copy.binding?.asset?.sha256?.takeIf { it.isNotBlank() }?.let { post("fileHash/$it", i) }
+            copy.audio?.let { post("pcm/${it.channels}/${it.rate}/${it.reduced8}", i) }
+        }
+        // A similar title on a remaster must not swallow a proven set.
+        collect(true)
+        current.forEachIndexed { i, copy ->
+            if (copy.id in used) return@forEachIndexed
+            fun band(key: String) {
+                val bucket = copy.duration / 3001
+                post("$key/$bucket", i)
+                post("$key/${bucket + 1}", i)
+            }
+            band("name/${normalize(copy.song.title)}/${normalize(copy.song.artist)}")
+            copy.tags.recording?.let { band("id/$it") }
+            val audio = copy.audio ?: return@forEachIndexed
+            band("fingerprint/${audio.fingerprint}")
+            for (part in 0..2) {
+                val start = (audio.regions.size - 3) * part / 2
+                if (audio.regions.size < 3) break
+                val window = audio.regions.subList(start, start + 3)
+                if (window.size == 3 && window.all { it.peak > 256 }) {
+                    band("segment/$part/" + window.joinToString { "${it.crossings / 100}-${it.left / 512}" })
+                }
+            }
+        }
+        collect(false)
+        return result.sortedByDescending { it.copies.size }
     }
 }
 

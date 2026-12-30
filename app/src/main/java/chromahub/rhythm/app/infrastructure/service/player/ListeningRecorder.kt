@@ -115,6 +115,8 @@ internal class ListeningRecorder(
 ) {
     private val meter = ListeningMeter(installation, zone)
     private val writer = ListeningWriter(db, draining, prepare, committed, report)
+    @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+    var queue: ServiceQueue? = null
     private var trackDuration = 0L
     private var generation = 0L
     private var source: Player? = null
@@ -209,6 +211,7 @@ internal class ListeningRecorder(
     }
 
     companion object {
+        fun current(db: RhythmDatabase) = active?.takeIf { it.db === db }
         private var active: ListeningRecorder? = null
         private var draining: CompletableDeferred<Unit>? = null
 

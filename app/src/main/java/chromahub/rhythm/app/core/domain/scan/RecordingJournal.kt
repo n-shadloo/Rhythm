@@ -1,6 +1,8 @@
 package chromahub.rhythm.app.core.domain.scan
 
 import androidx.room.withTransaction
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
+import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.RecordingWork
 import chromahub.rhythm.app.features.local.data.database.entity.WorkEffect
@@ -24,6 +26,32 @@ internal class RecordingJournal(private val db: RhythmDatabase, private val inst
             suspend fun acquire(index: Int): T = if (index == order.size) action()
                 else locks[order[index]].withLock { acquire(index + 1) }
             return acquire(0)
+        }
+    }
+
+    suspend fun catalog(settings: AppSettings, before: SongEntity, next: SongEntity) = locked(listOf(before.id)) {
+        db.withTransaction {
+            val records = db.recordingDao()
+            val current = records.active(listOf(before.id)).single()
+            val binding = checkNotNull(records.binding(before.id))
+            // The UI may resolve a different thumbnail for the same stored artwork.
+            val artworkChanged = before.artworkUri != next.artworkUri
+            val expected = if (artworkChanged) before else before.copy(artworkUri = current.song.artworkUri)
+            val edit = if (artworkChanged) next else next.copy(artworkUri = current.song.artworkUri)
+            check(binding.asset.installation == installation && current.song == expected && before.id == next.id &&
+                db.songDao().getSongById(before.id) == expected && dao.owner(before.id) == null)
+            if (edit == expected) return@withTransaction
+            check(db.editCatalog(settings, records.revision(), listOf(edit), CatalogEdit.MANUAL))
+            val revision = checkNotNull(records.metadata(before.id))
+            check(revision.revision == current.metadataRevision + 1)
+            val key = "catalog/${before.id}/${revision.revision}"
+            val work = RecordingWork(key, "catalog", installation, revision.revision.toString())
+            val effect = WorkEffect(key, "metadata", revision.digest)
+            enqueue(work, listOf(WorkSubject(key, before.id, current.revision, current.metadataRevision,
+                binding.version)), listOf(effect))
+            check(records.recording(before.id)?.song == edit)
+            dao.update(effect.copy(state = "verified", attempts = 1, observed = revision.digest))
+            dao.update(work.copy(state = "verified"))
         }
     }
 
