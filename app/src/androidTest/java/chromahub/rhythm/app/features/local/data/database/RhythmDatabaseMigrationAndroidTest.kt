@@ -191,11 +191,12 @@ class RhythmDatabaseMigrationAndroidTest {
             val name = "recording-retry-$fault"
             helper.createDatabase(name, 11).use { db ->
                 db.execSQL("INSERT INTO song_engagements VALUES ('old',7,10,8,0)")
-                val originalHash = db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
-                    check(it.moveToFirst())
-                    it.getString(0)
+                if (fault == "schema") {
+                    // A different schema can declare the same version as the shipped fork.
+                    db.execSQL("ALTER TABLE song_engagements ADD COLUMN upstreamRevision INTEGER NOT NULL DEFAULT 0")
+                    db.execSQL("UPDATE song_engagements SET upstreamRevision=43 WHERE songId='old'")
+                    db.execSQL("UPDATE room_master_table SET identity_hash='synthetic-upstream-v11'")
                 }
-                if (fault == "schema") db.execSQL("UPDATE room_master_table SET identity_hash='unknown'")
                 db.beginTransaction()
                 try {
                     val failure = runCatching { RhythmDatabase.MIGRATION_11_12.migrate(db) }.exceptionOrNull()
@@ -205,8 +206,18 @@ class RhythmDatabaseMigrationAndroidTest {
                 } finally { db.endTransaction() }
                 assertEquals(11, db.version)
                 db.query("SELECT 1 FROM sqlite_master WHERE name='personal_recordings'").use { assertEquals(0, it.count) }
-                db.execSQL("UPDATE room_master_table SET identity_hash=?", arrayOf(originalHash))
+                if (fault == "schema") {
+                    db.query("SELECT playCount,totalPlayDurationMs,upstreamRevision FROM song_engagements").use {
+                        check(it.moveToFirst())
+                        assertEquals(listOf(7, 10, 43), listOf(it.getInt(0), it.getInt(1), it.getInt(2)))
+                    }
+                    db.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                        check(it.moveToFirst())
+                        assertEquals("synthetic-upstream-v11", it.getString(0))
+                    }
+                }
             }
+            if (fault == "schema") continue
             helper.runMigrationsAndValidate(name, 12, true, RhythmDatabase.MIGRATION_11_12).use { reopened ->
                 assertEquals(1L, RoomEvidence.inspect(reopened) { _, _ -> }.counts["song_engagements"])
             }
