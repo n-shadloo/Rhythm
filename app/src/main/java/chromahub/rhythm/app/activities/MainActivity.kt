@@ -204,7 +204,7 @@ class MainActivity : AppCompatActivity() {
                     chromahub.rhythm.app.shared.presentation.screens.settings.RestoreScreen()
                 } else {
                     chromahub.rhythm.app.shared.presentation.screens.settings.SetupScreen { run ->
-                        (application as RhythmApplication).admit(run)
+                        if (!(application as RhythmApplication).admit(run)) return@SetupScreen
                         startActivity(Intent(this, MainActivity::class.java)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
                     }

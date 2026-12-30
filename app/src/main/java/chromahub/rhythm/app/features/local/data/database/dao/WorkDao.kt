@@ -57,6 +57,11 @@ interface WorkDao {
         AND kind=:kind AND installation=:installation ORDER BY rowid LIMIT 32""")
     suspend fun pending(installation: String, kind: String = "inventory"): List<RecordingWork>
 
+    @Query("""SELECT DISTINCT s.subject FROM personal_operations o
+        JOIN personal_subjects s ON s.operation=o.id JOIN personal_effects e ON e.operation=o.id
+        WHERE o.kind='inventory' AND e.name='arrival' AND o.generation LIKE :run || '/%'""")
+    suspend fun introduced(run: String): List<String>
+
     @Query("""SELECT count(*) FROM personal_operations WHERE generation=:generation AND state!='verified'""")
     suspend fun unfinished(generation: String): Int
 

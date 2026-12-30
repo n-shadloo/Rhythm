@@ -49,7 +49,7 @@ class AudioUpgradeAndroidTest {
     private val prefs = mutableSetOf<String>()
     private fun scope(name: String) = object : ContextWrapper(app) {
         override fun getApplicationContext() = this
-        override fun getDatabasePath(db: String) = temp.root.resolve(name + db)
+        override fun getDatabasePath(db: String) = if (File(db).isAbsolute) File(db) else temp.root.resolve(name + db)
         override fun getFilesDir() = temp.root.resolve(name + "files").apply { mkdirs() }
         override fun getCacheDir() = temp.root.resolve(name + "cache").apply { mkdirs() }
         override fun getNoBackupFilesDir() = temp.root.resolve(name + "private").apply { mkdirs() }
@@ -132,7 +132,7 @@ class AudioUpgradeAndroidTest {
     private fun upgrades(hook: suspend (String) -> Unit = {}) =
         AudioUpgrades(context, db, settings, files = files, checkpoint = hook)
 
-    private fun fixture(block: suspend () -> Unit) = runBlocking {
+    private fun fixture(importFirst: Boolean = false, block: suspend () -> Unit) = runBlocking {
         fun property(key: String) = ParcelFileDescriptor.AutoCloseInputStream(
             instrumentation.uiAutomation.executeShellCommand("getprop $key")).bufferedReader().use { it.readText().trim() }
         check(property("ro.boot.qemu") == "1" && property("ro.boot.qemu.avd_name") == "Rhythm_API_35")
@@ -142,11 +142,24 @@ class AudioUpgradeAndroidTest {
             settings = AppSettings(context, setup = true)
             files = Target()
             val full = wave()
+            if (importFirst) full[128] = 79
             val low = full.clone()
             for (i in 44 until low.size step 2) low[i] = (low[i].toInt() and 0xf0).toByte()
             val first = insert("a", low)
+            if (importFirst) {
+                settings.setMediaScanMode(chromahub.rhythm.app.shared.data.model.MediaScanMode.WHITELIST)
+                settings.addFolderToWhitelist(android.os.Environment.getExternalStorageDirectory().resolve("Music/$folder").path)
+            }
+            MediaScanEngine(context, db, settings).performScan()
+            if (importFirst) {
+                val target = importCopy("first")
+                db.close()
+                context = target
+                db = target.database()
+                settings = AppSettings(context, setup = true)
+                files = Target()
+            }
             val engine = MediaScanEngine(context, db, settings)
-            engine.performScan()
             val second = insert("b", full)
             val songs = engine.performScan()
             val ids = songs.filter { it.uri in listOf(first, second) }.map { it.id }.toSet()
@@ -185,7 +198,109 @@ class AudioUpgradeAndroidTest {
 
     private fun reopen() {
         db.close()
-        db = RhythmDatabase.openLibrary(context)
+        db = (context as? RestoreGeneration)?.database() ?: RhythmDatabase.openLibrary(context)
+    }
+
+    private suspend fun importCopy(name: String): RestoreGeneration {
+        val archive = ForkArchive.publish(temp.root, "fixture") {
+            SnapshotCapture(context, db).capture(it, null) { null }
+        }.file
+        val destination = scope(name)
+        RestoreSession.directory(destination).mkdirs()
+        val original = RhythmDatabase.openLibrary(destination)
+        return try {
+            RestoreSession(destination, original).use { session ->
+                repeat(2) { archive.inputStream().use { session.restore(it, "fixture") } }
+                assertNull(installedRun(destination))
+                val ready = InitialSetup(destination, original, session).start(false)
+                assertNotNull(ready.source)
+                assertEquals(ready, installedRun(destination))
+                RestoreGeneration(destination, RestoreSession.directory(destination).resolve(ready.id))
+            }
+        } finally { original.close() }
+    }
+
+    @Test fun integratedImportMidnightSwitchRetirementDeletionAndSecondRestore() = fixture(importFirst = true) {
+        val midnight = java.time.LocalDate.now(zone).minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        play(a.id, 1, midnight - 90000, checkNotNull(db.recordingDao().binding(a.id)).version)
+        val history = PlaybackStatsRepository(StatsStore(context, db, zone))
+        val before = history.history(a.id).single()
+        val saved = SavedLibrary(context, settings, db)
+        saved.favorites { it.add(a.id) }
+        val artist = db.songArtistDao().getAllSongArtists(false).first { it.songId == a.id }.artistName
+        val filters = QueueFilters(artists = setOf(artist.lowercase()), albums = listOf(Release.of(a)),
+            genres = setOf("hip-hop"), favorites = true)
+        assertEquals(a.id, db.queueCatalog(settings).match(filters).songs.single().id)
+        val queue = SavedQueue.import(listOf(a.id), listOf(a.id), 0, 100, "Mix", false, 0)!!.copy(filters = filters)
+        checkNotNull(saved.save(saved.load(), queue, emptyList()))
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "Before", listOf(a)))
+        val engine = MediaScanEngine(context, db, settings, upgradeFiles = files)
+        val op = withContext(Dispatchers.Main) {
+            val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+            val player = ExoPlayer.Builder(app).build()
+            val recorder = ListeningRecorder(db, scope, snapshotSourceId(context), zone) { error("Writer failed") }
+            val service = ServiceQueue(context, scope, { player }, db, settings, recorder) {}
+            try {
+                recorder.attach(player)
+                assertTrue(service.restore().getBoolean("restored"))
+                player.volume = 0f
+                player.play()
+                withTimeout(6000) { while (!player.isPlaying) delay(10) }
+                lateinit var scan: Deferred<List<Song>>
+                val operation = upgrades { step ->
+                    if (step == "reserved") {
+                        scan = async { engine.performScan() }
+                        store.update(store.read("p").single(), name = "Edited")
+                    }
+                }.activate(choice, tree)
+                assertEquals(b.uri, scan.await().single { it.id == a.id }.uri)
+                ServiceQueue.refresh(db)
+                assertEquals(b.uri, player.currentMediaItem?.localConfiguration?.uri)
+                player.pause()
+                check(recorder.cutoff())
+                operation
+            } finally {
+                recorder.release()
+                player.release()
+                scope.cancel()
+                TemporaryQueue.active.value = null
+            }
+        }
+        ListeningRecorder.withCutoff(db) {}
+        val expected = history.loadSummary(StatsTimeRange.ALL_TIME)
+        assertTrue(expected.totalDurationMs > 180000)
+        val reject = upgrades().request(op, a.id)
+        upgrades().result(op, a.id, reject.attempt, false)
+        reopen()
+        upgrades().recover()
+        assertEquals(1, files.requests)
+        assertEquals("Edited", PlaylistStore(db).read("p").single().name)
+        val approval = upgrades().request(op, a.id)
+        assertEquals(1, resolver.delete(a.uri, null, null))
+        check(uris.remove(a.uri))
+        upgrades().result(op, a.id, approval.attempt, true)
+        val deletion = DeviceDeletion(context, db, settings)
+        val survivor = checkNotNull(CurrentAsset(context, db).resolve(a.id))
+        val intent = deletion.begin(survivor)
+        checkNotNull(deletion.request(intent))
+        assertEquals(1, resolver.delete(survivor.uri, null, null))
+        check(uris.remove(survivor.uri))
+        assertTrue(deletion.result(intent.operation, true))
+        repeat(2) { MediaScanEngine(context, db, settings, upgradeFiles = files).performScan() }
+        importCopy("replayed").let { copy ->
+            copy.read { library ->
+                val stats = PlaybackStatsRepository(StatsStore(copy, library, zone))
+                val actual = stats.loadSummary(StatsTimeRange.ALL_TIME)
+                assertEquals(expected.totalDurationMs, actual.totalDurationMs)
+                assertEquals(expected.totalPlayCount, actual.totalPlayCount)
+                assertTrue(stats.history(a.id).any { it.token == before.token && it.start == before.start })
+                assertEquals(a.title, library.recordingDao().recording(a.id)?.song?.title)
+                assertEquals("deleted", library.recordingDao().recording(a.id)?.status)
+                assertNull(library.recordingDao().binding(a.id))
+                assertTrue(library.playlistDao().members("p").isEmpty())
+            }
+        }
     }
 
     @Test fun preserveBothListsEveryTimestampAndFiltersAcrossRestartDenialAndExternalSuccess() = fixture {

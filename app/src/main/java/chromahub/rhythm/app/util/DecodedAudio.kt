@@ -10,6 +10,7 @@ import kotlin.math.cos
 import kotlin.math.sqrt
 
 /** Measurements after removing exactly the declared delay and padding, in sample frames. */
+@androidx.annotation.Keep
 internal data class DecodedAudio(
     val codec: String, val rate: Int, val channels: Int, val frames: Long,
     val bitsPerSecond: Long, val seekable: Boolean, val fingerprint: String,
@@ -20,6 +21,7 @@ internal data class DecodedAudio(
     val lossless get() = codec == "audio/raw" || codec == "audio/flac"
 
     // One second, including the last partial second. Only the index uses coarse bands.
+    @androidx.annotation.Keep
     data class Region(val left: Int, val right: Int, val peak: Int, val crossings: Int)
 }
 

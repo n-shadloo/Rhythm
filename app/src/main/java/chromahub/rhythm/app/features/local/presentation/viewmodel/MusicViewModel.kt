@@ -398,8 +398,6 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // Scan job for cancellation support
     private var scanJob: Job? = null
 
-    private var mediaStoreObserverRegisteredTimeMs = 0L
-
     private var recentItemStarted = false
 
     // Broadcast receiver for service/widget state changes
@@ -1694,6 +1692,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 populateRecentlyPlayedPlaylist()
             }
         } catch (e: Exception) {
+            if (_isLibraryRefreshing.value) throw e
             Log.e(TAG, "Error populating default playlists", e)
         }
     }
@@ -1952,13 +1951,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
     
     private fun registerDebouncedMediaStoreObserver() {
-        mediaStoreObserverRegisteredTimeMs = SystemClock.elapsedRealtime()
         repository.registerMediaStoreObserver {
-            val timeSinceRegistration = SystemClock.elapsedRealtime() - mediaStoreObserverRegisteredTimeMs
-            if (timeSinceRegistration < 5000) {
-                Log.d(TAG, "Ignoring false-positive startup MediaStore observer callback ($timeSinceRegistration ms since registration)")
-                return@registerMediaStoreObserver
-            }
             if (appSettings.manualLibraryScanOnly.value) {
                 Log.d(TAG, "Manual library scan mode active; ignoring MediaStore observer change")
                 return@registerMediaStoreObserver
@@ -1967,6 +1960,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             mediaStoreRefreshJob?.cancel()
             mediaStoreRefreshJob = viewModelScope.launch {
                 delay(2000) // Debounce window
+                // Recheck changes delivered during a scan against its committed inventory.
+                scanJob?.join()
                 val lastScan = appSettings.lastScanTimestamp.value
                 val cachedCount = _songs.value.size
                 val isStale = repository.isLibraryStale(lastScan, cachedCount)
@@ -2058,53 +2053,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
     
-    /**
-     * Perform a full library refresh triggered by MediaStore ContentObserver.
-     * Unlike incremental scan, this detects removed, re-added, and new songs properly.
-     * Runs on IO dispatcher to avoid blocking the main thread.
-     */
-    private suspend fun performMediaStoreRefresh() {
-        Log.d(TAG, "Performing full MediaStore refresh...")
-        try {
-            val currentCount = _songs.value.size
-            // Run all heavy IO work off the main thread
-            val (freshSongs, freshAlbums, freshArtists) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                repository.refreshMusicData(
-                    automatic = true,
-                    allowedFormats = allowedFormats.value,
-                    minimumBitrate = minimumBitrate.value,
-                    minimumDuration = minimumDuration.value
-                )
-            }
-            _songs.value = freshSongs
-            _albums.value = freshAlbums
-            _artists.value = freshArtists
-            _folderTree.value = repository.buildFolderTree(freshSongs)
-
-            if (appSettings.defaultPlaylistsEnabled.value) {
-                try {
-                    populateDefaultPlaylistsSafely()
-                } catch (e: Exception) {
-                    Log.w(TAG, "Error updating default playlists after MediaStore refresh", e)
-                }
-            }
-            try {
-                loadSavedPlaylistsInternal()
-            } catch (e: Exception) {
-                Log.w(TAG, "Error refreshing playlists after MediaStore refresh", e)
-            }
-
-            // Only invalidate the embedded artwork extraction flag when new songs have appeared.
-            // Resetting it unconditionally caused extraction to re-run on every launch because the
-            // MediaStore observer fires on startup, triggering this refresh and clearing the flag.
-            if (freshSongs.size > currentCount) {
-                Log.d(TAG, "New songs detected (${freshSongs.size - currentCount} added), resetting embedded artwork extraction flag")
-                appSettings.setEmbeddedArtworkExtractionCompleted(false)
-            }
-            Log.d(TAG, "MediaStore refresh complete: $currentCount -> ${freshSongs.size} songs")
-        } catch (e: Exception) {
-            Log.e(TAG, "Error during MediaStore refresh", e)
-        }
+    private suspend fun performMediaStoreRefresh() = withContext(Dispatchers.Main.immediate) {
+        if (!appSettings.manualLibraryScanOnly.value) refreshLibrary(showMediaScanLoader = false, automatic = true)
     }
 
     /**
@@ -2197,189 +2147,52 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
      * Triggers a refresh of all music data by rescanning the device's MediaStore.
      * This will update the songs, albums, and artists in the ViewModel.
      */
-    fun refreshLibrary(showMediaScanLoader: Boolean = true) {
-        mediaScanNotificationSequence += 1
-        val notificationSequence = mediaScanNotificationSequence
-        armLibrarySetupCompletionNotification()
-
-        if (scanJob?.isActive == true) return
-        
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun refreshLibrary(showMediaScanLoader: Boolean = true, automatic: Boolean = false) {
+        if (scanJob?.isActive == true || automatic && appSettings.manualLibraryScanOnly.value) return
+        val sequence = ++mediaScanNotificationSequence
         scanJob = viewModelScope.launch {
-            Log.d(TAG, "Starting library refresh...")
-            val previousSongCount = _songs.value.size
-            var refreshCompletedSuccessfully = false
-            var refreshCancelled = false
-
-            _isMediaScanning.value = showMediaScanLoader // Only show full-screen loader when requested
-            _isLibraryRefreshing.value = true // Always set for pull-to-refresh tracking
-            if (showMediaScanLoader) {
-                // Only a full-screen scan should hide the app behind the initialization
-                // loader; pull-to-refresh and background rescans keep the app visible.
-                _isInitialized.value = false
-            }
-            _isGenreDetectionComplete.value = false // Reset genre detection state
-            appSettings.setEmbeddedArtworkExtractionCompleted(false)
-            // Don't reset _isGenreDetectionRunning to allow proper concurrency check
-
-            startMediaScanProgressNotifications(notificationSequence)
-            
-            val startTime = System.currentTimeMillis()
-
+            _isLibraryRefreshing.value = true
+            _isMediaScanning.value = showMediaScanLoader
+            val start = SystemClock.elapsedRealtime()
+            val context = getApplication<Application>()
+            var result = R.string.refresh_incomplete
             try {
-                // Trigger the refresh in the repository and get the fresh data directly
-                // to avoid resolving entire media store twice
-                val (freshSongs, freshAlbums, freshArtists) = repository.refreshMusicData(
-                    allowedFormats = allowedFormats.value,
-                    minimumBitrate = minimumBitrate.value,
-                    minimumDuration = minimumDuration.value
-                )
-
-                // Update StateFlows with the fresh data
-                _songs.value = freshSongs
-                _albums.value = freshAlbums
-                _artists.value = freshArtists
-
-                // Re-populate dynamic playlists (if enabled)
-                if (appSettings.defaultPlaylistsEnabled.value) {
-                    populateDefaultPlaylistsSafely()
-                }
-                
-                // Always preserve unresolved/missing playlist entries during library refreshes so that
-                // adding new songs to music folders or asynchronous filter updates never prunes playlist tracks.
+                if (!automatic) startMediaScanProgressNotifications(sequence)
+                val (songs, albums, artists) = repository.refreshMusicData(
+                    allowedFormats.value, minimumBitrate.value, minimumDuration.value, automatic)
+                _songs.value = songs
+                _albums.value = albums
+                _artists.value = artists
+                _folderTree.value = withContext(Dispatchers.IO) { repository.buildFolderTree(songs) }
+                if (appSettings.defaultPlaylistsEnabled.value) populateDefaultPlaylistsSafely()
                 loadSavedPlaylistsInternal()
-
-                fetchLyricsForCurrentSong(forceRefresh = true)
-
-                // Note: Genre detection is handled by the initial load, no need to restart here
-                
-                // Restart background audio metadata extraction
-                launch {
-                    _isExtractingMetadata.value = true
-                    try {
-                        delay(3000) // Wait 3 seconds before starting metadata extraction
-                        extractAudioMetadataInBackground()
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Error restarting background audio metadata extraction", e)
-                    } finally {
-                        _isExtractingMetadata.value = false
-                    }
+                if (!appSettings.playlistSyncUri.value.isNullOrBlank()) withContext(Dispatchers.IO) {
+                    chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.awaitSync(context)
+                    loadSavedPlaylistsInternal()
                 }
-
-                // Trigger background embedded album art extraction for new/updated songs
-                if (appSettings.preferSongArtwork.value) {
-                    launch(Dispatchers.IO) {
-                        try {
-                            delay(1200)
-                            val currentSongs = _songs.value
-                            val losslessArtwork = appSettings.isLosslessArtworkActive.value
-                            val songsNeedingExtraction = currentSongs.count { song ->
-                                song.artworkUri == null ||
-                                !repository.isEmbeddedArtworkCacheUri(song.artworkUri) ||
-                                !repository.hasArtworkMatchingLossless(song, losslessArtwork)
-                            }
-                            if (songsNeedingExtraction > 0) {
-                                Log.d(TAG, "Starting post-refresh background embedded artwork extraction for $songsNeedingExtraction songs")
-                                val updatedSongs = repository.extractEmbeddedArtworkForSongs(currentSongs, losslessArtwork)
-                                repository.updateAndPersistSongs(updatedSongs, currentSongs)
-                                val freshAlbums = repository.loadAlbums()
-                                val freshArtists = repository.loadArtists()
-                                withContext(Dispatchers.Main) {
-                                    _songs.value = updatedSongs
-                                    _albums.value = freshAlbums
-                                    _artists.value = freshArtists
-                                }
-                                appSettings.setEmbeddedArtworkExtractionLosslessStatus(losslessArtwork)
-                                appSettings.setEmbeddedArtworkExtractionCompleted(true)
-                            }
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Error in post-refresh embedded artwork extraction", e)
-                        }
-                    }
-                }
-
-                val duration = System.currentTimeMillis() - startTime
-                appSettings.setLastScanDuration(duration)
-                
-                Log.d(TAG, "Library refresh complete. Loaded ${_songs.value.size} songs, ${_albums.value.size} albums, ${_artists.value.size} artists in ${duration}ms")
-                refreshCompletedSuccessfully = true
+                chromahub.rhythm.app.infrastructure.service.player.ServiceQueue.refresh(libraryDb)
+                appSettings.setLastScanDuration(SystemClock.elapsedRealtime() - start)
+                result = R.string.notification_media_scan_complete_pending_setup
             } catch (e: kotlinx.coroutines.CancellationException) {
-                Log.d(TAG, "Library refresh cancelled by user")
-                refreshCancelled = true
-                throw e // Re-throw to allow proper cancellation
+                result = R.string.notification_media_scan_cancelled
+                throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Error during library refresh", e)
-                loadSavedPlaylists()
-                // Ensure we still have some data even if refresh fails
-                if (_songs.value.isEmpty()) {
-                    try {
-                        _songs.value = repository.loadSongs(
-                            forceRefresh = true,
-                            allowedFormats = allowedFormats.value,
-                            minimumBitrate = minimumBitrate.value,
-                            minimumDuration = minimumDuration.value
-                        )
-                        _albums.value = repository.loadAlbums()
-                        _artists.value = repository.loadArtists()
-                    } catch (fallbackError: Exception) {
-                        Log.e(TAG, "Fallback loading also failed", fallbackError)
-                    }
-                }
+                Log.e(TAG, "Library refresh incomplete", e)
+                android.widget.Toast.makeText(context, result, android.widget.Toast.LENGTH_LONG).show()
             } finally {
-                stopMediaScanProgressNotifications()
-                _isInitialized.value = true // Mark as initialized again
-                _isMediaScanning.value = false // Hide media scan loader
-                _isLibraryRefreshing.value = false // Reset pull-to-refresh state
-                
-                // Ensure MediaScanLoader doesn't get stuck by dispatching a completion event
-                // This is a safety measure for cases where the StateFlow updates might not trigger UI properly
-                try {
-                    delay(1000) // Give UI time to process the state changes
-                } catch (_: kotlinx.coroutines.CancellationException) {
-                    // Keep cleanup deterministic even when the refresh coroutine is cancelled.
-                }
-                Log.d(TAG, "Media scanning state cleared - final state: ${_songs.value.size} songs, ${_albums.value.size} albums, ${_artists.value.size} artists")
-
-                if (!refreshCompletedSuccessfully) {
-                    disarmLibrarySetupCompletionNotification()
-                }
-
-                if (notificationSequence == mediaScanNotificationSequence) {
-                    val context = getApplication<Application>()
-                    when {
-                        refreshCompletedSuccessfully -> {
-                            showOperationResultNotification(
-                                notificationId = MEDIA_SCAN_NOTIFICATION_ID,
-                                title = context.getString(R.string.notification_media_scan_title),
-                                content = context.getString(R.string.notification_media_scan_complete_pending_setup),
-                                isError = false
-                            )
-                        }
-
-                        refreshCancelled -> {
-                            showOperationResultNotification(
-                                notificationId = MEDIA_SCAN_NOTIFICATION_ID,
-                                title = context.getString(R.string.notification_media_scan_title),
-                                content = context.getString(R.string.notification_media_scan_cancelled),
-                                isError = false,
-                                autoDismissMs = 3000L
-                            )
-                        }
-
-                        else -> {
-                            showOperationResultNotification(
-                                notificationId = MEDIA_SCAN_NOTIFICATION_ID,
-                                title = context.getString(R.string.notification_media_scan_title),
-                                content = context.getString(R.string.notification_media_scan_failed),
-                                isError = true,
-                                autoDismissMs = 8000L
-                            )
-                        }
-                    }
+                if (!automatic) stopMediaScanProgressNotifications()
+                _isMediaScanning.value = false
+                _isLibraryRefreshing.value = false
+                if (!automatic && sequence == mediaScanNotificationSequence) {
+                    showOperationResultNotification(MEDIA_SCAN_NOTIFICATION_ID,
+                        context.getString(R.string.notification_media_scan_title), context.getString(result),
+                        isError = result == R.string.refresh_incomplete)
                 }
             }
         }
     }
-    
+
     /**
      * Cancel ongoing scan operation
      */
@@ -2797,7 +2610,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playlistObserver = viewModelScope.launch(Dispatchers.IO) {
                 playlistStore.changes.collect { tables ->
                     playlistLock.withLock { publishPlaylists() }
-                    if (("personal_playlist_versions" in tables || "personal_bindings" in tables || "playlists" in tables) &&
+                    if (!_isLibraryRefreshing.value && ("personal_playlist_versions" in tables || "personal_bindings" in tables || "playlists" in tables) &&
                         !appSettings.playlistSyncUri.value.isNullOrBlank()) {
                         chromahub.rhythm.app.infrastructure.worker.M3uSyncWorker.enqueue(getApplication())
                     }

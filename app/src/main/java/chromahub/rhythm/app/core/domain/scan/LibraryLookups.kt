@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.withTransaction
 import chromahub.rhythm.app.core.domain.backup.sha256
 import chromahub.rhythm.app.core.domain.backup.inspectArtwork
+import chromahub.rhythm.app.core.domain.backup.inspectAudio
 import chromahub.rhythm.app.features.local.data.database.LibraryLookup
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
@@ -64,7 +65,7 @@ private fun AppSettings.inputs(song: SongEntity, audio: String, edit: Long, side
 // Called inside inventory publication. Unchanged rows keep their receipts and retry budgets.
 internal suspend fun RhythmDatabase.enrollLookups(
     settings: AppSettings, songs: List<SongEntity>, bindings: Map<String, AssetBinding>,
-    sidecars: Map<String, String>, refresh: Boolean, verifiedSetup: Boolean = false
+    sidecars: Map<String, String>, refresh: Boolean, verifiedSetup: Boolean = false, verifyOnly: Boolean = false
 ) {
     val dao = lookups()
     val now = System.currentTimeMillis()
@@ -79,12 +80,14 @@ internal suspend fun RhythmDatabase.enrollLookups(
             settings.inputs(song, audio, edits[song.id] ?: 0, sidecars[song.id].orEmpty())
         }.filter { row ->
             val old = existing[row.recordingId to row.kind]
-            old?.input != row.input || old.state == "held" ||
+            verifiedSetup || old?.input != row.input || old.state == "held" ||
                 refresh && old.state in setOf("miss", "retry", "blocked") && old.afterMs <= now
         }
-        if (changed.isNotEmpty()) dao.put(if (verifiedSetup) changed.map {
+        val receipts = if (verifiedSetup) changed.map {
             it.copy(state = if (it.kind == "identify" || it.kind == "review") "excluded" else "local")
-        } else changed)
+        } else changed
+        if (verifyOnly) check(existing.values.toSet() == receipts.toSet())
+        else if (receipts.isNotEmpty()) dao.put(receipts.filter { existing[it.recordingId to it.kind] != it })
     }
 }
 
@@ -145,6 +148,17 @@ internal class LibraryLookups(
         }
     }
 
+    suspend fun complete() {
+        while (true) {
+            drain()
+            val next = dao.next() ?: break
+            if (next > System.currentTimeMillis()) break
+        }
+        // Deferred retries and review are visible to the caller. Never signal a
+        // successful Refresh merely because nothing else can run immediately.
+        check(dao.unsettled() == 0) { "Library work needs attention" }
+    }
+
     private suspend fun lookup(job: LibraryLookup): LookupResult {
         val id = job.recordingId
         val binding = db.recordingDao().binding(id) ?: return LookupResult("held")
@@ -163,9 +177,12 @@ internal class LibraryLookups(
         }
         when (job.kind) {
             "identify" -> {
+                val measured = LocalFingerprints.measure(context, db, binding)
+                inspectAudio(context, db, settings, song)
                 if (!settings.bulkEnabled(ProviderSettings.ACOUSTID)) return LookupResult("excluded")
                 wifi()
-                val fingerprint = LocalFingerprints.read(context, song.toSong()) ?: return LookupResult("unsupported")
+                val fingerprint = measured?.let { AudioFingerprint(it.fingerprint, it.durationMs) }
+                    ?: LocalFingerprints.read(context, song.toSong()) ?: return LookupResult("unsupported")
                 val hits = NetworkClient.bulkAcoustId.lookup(fingerprint).hits
                 return if (hits.isEmpty()) LookupResult("miss") else evidence(hits)
             }

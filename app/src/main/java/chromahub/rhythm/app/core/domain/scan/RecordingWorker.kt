@@ -61,13 +61,20 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
         val original = RhythmDatabase.openLibrary(app)
         return try {
             RestoreSession(app, original).use { session ->
-                InitialSetup(app, original, session, progress = {
+                InitialSetup(app, original, session, metadata = inputData.getBoolean("metadata", false), progress = {
                     setProgressAsync(workDataOf("phase" to it.job.substringBefore('/'), "done" to it.done, "total" to it.total))
                 }).start(false, inputData.getString("keep"), budget = 256)
             }
             Result.success()
-        } catch (_: SetupContinuation) {
-            enqueue(app, inputData)
+        } catch (next: SetupContinuation) {
+            if (!next.changed) {
+                enqueue(app, inputData)
+            } else {
+                val attempts = inputData.getInt("changes", 0)
+                if (attempts >= 2) return Result.success(workDataOf("blocked" to true))
+                // Keep the durable source and grants, never replay an answer on a changed input.
+                enqueue(app, workDataOf("setup" to true, "changes" to attempts + 1))
+            }
             Result.success()
         } catch (_: SearchBlocked) {
             Result.success()
@@ -102,11 +109,11 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
         internal fun schedule(context: Context, after: Long = 0, startup: Boolean = false) =
             enqueue(context, androidx.work.Data.EMPTY, after, startup)
 
-        internal suspend fun awaitSetup(context: Context, start: Boolean, keep: String?,
+        internal suspend fun awaitSetup(context: Context, start: Boolean, keep: String?, metadata: Boolean,
                                         progress: (SetupProgress) -> Unit) {
             val manager = WorkManager.getInstance(context)
             val prior = manager.getWorkInfosForUniqueWorkFlow(QUEUE).first().filter { it.state.isFinished }.map { it.id }.toSet()
-            if (start) enqueue(context, workDataOf("setup" to true, "keep" to keep))
+            if (start) enqueue(context, workDataOf("setup" to true, "keep" to keep, "metadata" to metadata))
             val finished = manager.getWorkInfosForUniqueWorkFlow(QUEUE).first { infos ->
                 val active = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
                 active?.progress?.let { data ->

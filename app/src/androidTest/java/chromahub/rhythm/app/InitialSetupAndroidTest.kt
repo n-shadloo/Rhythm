@@ -95,13 +95,36 @@ class InitialSetupAndroidTest {
             execSQL("INSERT INTO personal_restore VALUES (1,'selected','safe','held','overlap')")
             close()
         }
-        helper.runMigrationsAndValidate(name, 2, true).apply {
+        helper.runMigrationsAndValidate(name, 3, true).apply {
             query("SELECT active,rescue,pending,checkpoint FROM personal_restore").use {
                 check(it.moveToFirst())
                 assertEquals(listOf("selected", "safe", "held", "overlap"), (0..3).map(it::getString))
             }
             query("SELECT * FROM setup_run").use { assertEquals(0, it.count) }
             close()
+        }
+    }
+
+    @Test fun previousSetupDistinguishesCompletedFromUnfinishedOnUpgrade() {
+        for (complete in listOf(false, true)) {
+            val name = "setup-migration-$complete"
+            val hash = chromahub.rhythm.app.core.domain.backup.BackupArchive.sha256Hex(
+                "run|here|null|UTC|false|10|revision|children".toByteArray())
+            helper.createDatabase(name, 2).apply {
+                execSQL("""INSERT INTO setup_run VALUES
+                    (1,'run','here',NULL,'UTC',0,10,'revision','children',?)""", arrayOf(if (complete) hash else null))
+                execSQL("INSERT INTO setup_job VALUES ('scan','run','revision',NULL,'verified',1)")
+                close()
+            }
+            helper.runMigrationsAndValidate(name, 3, true).close()
+            val catalog = androidx.room.Room.databaseBuilder(app, RestoreCatalog::class.java, name).build()
+            try {
+                val dao = catalog.setup()
+                assertEquals("run", dao.run()?.id)
+                assertEquals(complete, dao.admitted("here", null) != null)
+                assertNull(dao.admitted("elsewhere", null))
+                assertEquals("verified", dao.jobs().single().outcome)
+            } finally { catalog.close() }
         }
     }
 
@@ -116,19 +139,39 @@ class InitialSetupAndroidTest {
         }
     }
 
+    private fun isolate(scope: android.content.Context) {
+        AppSettings(scope, setup = true).apply {
+            setMediaScanMode(MediaScanMode.WHITELIST)
+            if (folder.isDirectory) addFolderToWhitelist(folder.path)
+        }
+    }
+
+    private val folder get() = android.os.Environment.getExternalStorageDirectory().resolve("Music/${temp.root.name}")
+
     @Test fun eachProducerAndItsFinalChildBlockPublication() = fixture { _, session ->
         val dao = session.catalog.setup()
         val start = SetupRun(installation = "here", source = null, cutoff = 10, revision = "one", search = false)
         dao.begin(start)
         assertThrows(IllegalStateException::class.java) { dao.publish(start, "one", null) }
-        val children = listOf("audio", "art", "lyrics").map { SetupJob("$it/7", start.id, "one", "scan") }
+        val children = listOf("audio", "quality", "identify", "review", "art", "cover", "lyrics").map {
+            SetupJob("$it/7", start.id, "one", "scan")
+        } + listOf("duplicates", "queue", "effects", "export", "lookups").map {
+            SetupJob(it, start.id, "one", "scan")
+        }
         val run = dao.closeEnrollment(start, children)
         val jobs = dao.jobs()
-        assertEquals(11, jobs.size)
+        assertEquals(20, jobs.size)
         for (job in jobs) {
             assertNull(dao.admitted("here", null))
             assertThrows(IllegalStateException::class.java) { dao.publish(run, "one", null) }
             assertEquals(0, dao.settle(job.name, "other", "one", "verified"))
+            assertEquals(1, dao.settle(job.name, run.id, "one", "verified"))
+        }
+        // With all other work verified, withhold just the final receipt of each producer.
+        for (job in jobs) {
+            session.catalog.openHelper.writableDatabase.execSQL(
+                "UPDATE setup_job SET outcome=NULL WHERE name=?", arrayOf(job.name))
+            assertThrows(IllegalStateException::class.java) { dao.publish(run, "one", null) }
             assertEquals(1, dao.settle(job.name, run.id, "one", "verified"))
         }
         assertThrows(IllegalStateException::class.java) { dao.publish(run, "two", null) }
@@ -141,6 +184,7 @@ class InitialSetupAndroidTest {
     }
 
     @Test fun unavailableVolumeKeepsTheOriginalSourceChoiceAndRun() = fixture { db, session ->
+        isolate(context)
         val unavailable = InitialSetup(context, db, session, revision = { error("missing volume") })
         check(runCatching { unavailable.start(false) }.isFailure)
         val waiting = checkNotNull(session.catalog.setup().run())
@@ -151,6 +195,7 @@ class InitialSetupAndroidTest {
     }
 
     @Test fun failedEffectAndLateRevisionResumeWithoutPublishingPartialWork() = fixture { db, session ->
+        isolate(context)
         val prefs = context.getSharedPreferences("rhythm_preferences", 0)
         check(prefs.edit().putBoolean("initial_media_scan_completed", true)
             .putBoolean("onboarding_completed", true).putBoolean("auto_play_on_launch", true).commit())
@@ -180,6 +225,7 @@ class InitialSetupAndroidTest {
 
     @Test fun sealedImportOpensOnlyItsVerifiedCopyAndReexportsWithoutAuthority() = fixture { db, session ->
         val source = RestoreGeneration(context, temp.newFolder("snapshot"))
+        isolate(source)
         source.filesDir.mkdirs()
         source.filesDir.resolve("lyrics").mkdir()
         source.filesDir.resolve("lyrics/fixture.json").writeText("{}")
@@ -212,6 +258,7 @@ class InitialSetupAndroidTest {
     }
 
     @Test fun failedHistoryWriteCannotSettleOrUnlock() = fixture { db, session ->
+        isolate(context)
         val history = context.filesDir.resolve("playback_history.json")
         history.writeText("""[{"songId":"gone","timestamp":20,"durationMs":10}]""")
         val sql = db.openHelper.writableDatabase
@@ -249,6 +296,7 @@ class InitialSetupAndroidTest {
     }
 
     @Test fun boundedSetupResumesAtEachChildAndPublishesOnlyAfterVerification() = withAudio { db, session, _ ->
+        isolate(context)
         var resumes = 0
         while (true) {
             val result = runCatching {
@@ -264,6 +312,8 @@ class InitialSetupAndroidTest {
         assertTrue(session.catalog.setup().jobs().all { it.attempts == 1 })
         assertTrue(installedRun(context) != null)
         val settings = AppSettings(context, setup = true)
+        if (settings.defaultPlaylistsEnabled.value && settings.smartPlaylistRecentlyAdded.value)
+            assertEquals(db.songDao().getAllSongs().map { it.id }, db.playlistDao().getSongIdsForPlaylist("2"))
         val engine = MediaScanEngine(context, db, settings)
         repeat(2) {
             engine.performScan()
@@ -271,7 +321,233 @@ class InitialSetupAndroidTest {
         }
     }
 
+    @Test fun copiedSelectionCannotOpenOnAnotherLineage() = fixture { db, session ->
+        isolate(context)
+        val ready = InitialSetup(context, db, session).start(false)
+        assertEquals(ready, installedRun(context))
+        context.noBackupFilesDir.resolve("snapshot-source").writeText(java.util.UUID.randomUUID().toString())
+        assertNull(installedRun(context))
+    }
+
+    @Test fun lateRevisionWithoutVisibleTitleChangeBlocksPublication() = withAudio { db, session, _ ->
+        isolate(context)
+        val setup = InitialSetup(context, db, session, progress = {
+            if (it.job == "verify") db.openHelper.writableDatabase.execSQL(
+                "UPDATE personal_recordings SET revision=revision+1")
+        })
+        assertTrue(runCatching { setup.start(false) }.isFailure)
+        assertNull(installedRun(context))
+        assertTrue(runCatching { InitialSetup(context, db, session).start(false) }.isFailure)
+    }
+
+    @Test fun lateReaderDriftCannotPublish() = withAudio { db, session, _ ->
+        isolate(context)
+        var changed = false
+        val setup = InitialSetup(context, db, session, { "stable" }, progress = {
+            if (it.job == "verify") {
+                db.openHelper.writableDatabase.execSQL("UPDATE songs SET title='unreviewed'")
+                changed = true
+            }
+        })
+        assertTrue(runCatching { setup.start(false) }.isFailure)
+        assertTrue(changed)
+        assertNull(installedRun(context))
+    }
+
+    @Test fun identicalStampDoesNotHideLateContentChange() = withAudio { db, session, row ->
+        isolate(context)
+        var changed = false
+        val setup = InitialSetup(context, db, session, { "stable" }, progress = {
+            if (it.job == "verify") {
+                val path = db.openHelper.readableDatabase.query("SELECT path FROM songs WHERE uri LIKE '%/$row'").use {
+                    check(it.moveToFirst())
+                    it.getString(0)
+                }
+                val file = java.io.File(path)
+                val mtime = file.lastModified()
+                java.io.RandomAccessFile(file, "rw").use { it.seek(16043); it.write(1) }
+                check(file.setLastModified(mtime))
+                changed = true
+            }
+        })
+        assertTrue(runCatching { setup.start(false) }.isFailure)
+        assertTrue(changed)
+        assertNull(installedRun(context))
+        val resumed = InitialSetup(context, db, session, { "stable" }).start(false)
+        assertEquals(resumed, installedRun(context))
+        assertEquals(1, db.songDao().getCount())
+    }
+
+    @Test fun refreshWaitsForImportsAndReusesVerifiedWork() = fixture { db, session ->
+        isolate(context)
+        val settings = AppSettings(context, setup = true)
+        val privateLyrics = context.filesDir.resolve("lyrics").apply { mkdirs() }.resolve("unmatched.lrc")
+        privateLyrics.writeText("synthetic")
+        val ready = InitialSetup(context, db, session).start(false)
+        fun copies() = db.openHelper.readableDatabase.query(
+            "SELECT COUNT(*) FROM personal_operations WHERE kind='review'").use { check(it.moveToFirst()); it.getInt(0) }
+        val preserved = copies()
+        assertEquals(1, preserved)
+        val repo = chromahub.rhythm.app.features.local.data.repository.MusicRepository(context, db, settings)
+        suspend fun refresh(): List<chromahub.rhythm.app.shared.data.model.Song> {
+            val songs = repo.refreshMusicData().first
+            assertNull(db.lookups().next())
+            assertEquals(ready, installedRun(context))
+            return songs
+        }
+        withClip("incremental") { row ->
+            settings.addFolderToWhitelist(folder.path)
+            settings.setManualLibraryScanOnly(true)
+            assertTrue(runCatching { repo.refreshMusicData(automatic = true) }.isFailure)
+            assertEquals(0, db.songDao().getCount())
+            settings.setManualLibraryScanOnly(false)
+            val added = repo.refreshMusicData(automatic = true).first.single { it.uri.lastPathSegment == row }
+            val receipts = db.lookups().rows(added.id)
+            assertEquals(4, receipts.size)
+            val revision = db.recordingDao().revision()
+            val cache = context.noBackupFilesDir.resolve("fingerprints").listFiles()!!.single { it.name.startsWith("quality-") }
+            check(cache.setLastModified(100000L))
+            repeat(2) {
+                assertEquals(added, refresh().single { it.id == added.id })
+                assertEquals(receipts, db.lookups().rows(added.id))
+                assertEquals(revision, db.recordingDao().revision())
+                assertEquals(100000L, cache.lastModified())
+            }
+            db.openHelper.writableDatabase.execSQL(
+                "UPDATE personal_operations SET state='stale' WHERE kind='inventory' AND generation LIKE 'import%'")
+            java.io.RandomAccessFile(checkNotNull(added.path), "rw").use { it.seek(16043); it.write(1) }
+            val changed = refresh().single { it.uri.lastPathSegment == row }
+            assertFalse(changed.id == added.id)
+            assertEquals(changed, refresh().single { it.id == changed.id })
+        }
+        repeat(2) { assertTrue(refresh().none { it.path?.contains("incremental-${temp.root.name}") == true }) }
+        assertEquals("synthetic", privateLyrics.readText())
+        assertEquals(preserved, copies())
+    }
+
+    @Test fun activeArchiveRebindsVerifiedBytesWithoutInheritingAuthority() = withAudio { db, session, _ ->
+        val other = object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir() = temp.root.resolve("other").apply { mkdirs() }
+        }
+        val source = RestoreGeneration(other, temp.newFolder("snapshot"))
+        source.filesDir.mkdirs()
+        isolate(source)
+        lateinit var id: String
+        val file = source.read { library ->
+            val settings = AppSettings(source, setup = true)
+            val song = MediaScanEngine(source, library, settings).performScan().single()
+            id = song.id
+            val target = checkNotNull(library.reviewTarget(source, id))
+            check(library.decide(source, settings, target, target.review(fixtureEdition, listOf(fixtureEdition)), emptyMap()))
+            val saved = SavedLibrary(source, settings, library)
+            saved.favorites { it.add(id) }
+            val queue = SavedQueue.import(listOf(id, id), listOf(id, id), 1, 123, "Test", false, 0)
+            checkNotNull(saved.save(saved.load(), queue, emptyList()))
+            ForkArchive.publish(temp.root, "synthetic") { SnapshotCapture(source, library).capture(it, null) { null } }.file
+        }
+        repeat(2) { file.inputStream().use { session.restore(it, "synthetic") } }
+        assertNull(installedRun(context))
+        val setup = InitialSetup(context, db, session)
+        assertTrue(runCatching { setup.start(false) }.exceptionOrNull() is SearchBlocked)
+        assertNull(installedRun(context))
+        val final = setup.start(false, "accept/review/$id")
+        val target = RestoreGeneration(context, RestoreSession.directory(context).resolve(final.id))
+        target.read { live ->
+            assertEquals(fixtureEdition.title, live.songDao().getSongById(id)?.title)
+            assertEquals(id, CurrentAsset(target, live).resolve(id)?.id)
+            assertEquals(listOf(id), live.savedStateDao().favorites())
+            val queue = SavedQueue.decode(live.savedStateDao().checkpoint()!!.payload!!)
+            assertEquals(listOf(id, id), queue.slots.map { it.id })
+            assertEquals(123L, queue.position)
+            assertNull(live.lookups().next())
+        }
+        assertEquals(final, installedRun(context))
+    }
+
+    @Test fun restoredProviderRowMayChangeOnlyAfterVerifyingTheSamePathAndBytes() = fixture { db, session ->
+        val source = RestoreGeneration(object : ContextWrapper(context) {
+            override fun getNoBackupFilesDir() = temp.root.resolve("source").apply { mkdirs() }
+        }, temp.newFolder("source-library"))
+        source.filesDir.mkdirs()
+        lateinit var id: String
+        lateinit var archive: java.io.File
+        withClip("reinsert") {
+            isolate(source)
+            source.read { library ->
+                val song = MediaScanEngine(source, library, AppSettings(source, setup = true)).performScan().single()
+                id = song.id
+                archive = ForkArchive.publish(temp.root, "synthetic") {
+                    SnapshotCapture(source, library).capture(it, null) { null }
+                }.file
+            }
+        }
+        withClip("reinsert") { replacement ->
+            archive.inputStream().use { session.restore(it, "synthetic") }
+            val ready = InitialSetup(context, db, session).start(false)
+            val target = RestoreGeneration(context, RestoreSession.directory(context).resolve(ready.id))
+            target.read { live ->
+                assertEquals(replacement, CurrentAsset(target, live).resolve(id)?.uri?.lastPathSegment)
+                assertEquals(1, live.songDao().getCount())
+            }
+        }
+    }
+
+    @Test fun duplicateDecisionAndLastEffectBlockPublication() = withAudio { db, session, _ ->
+        withClip("copy") {
+            isolate(context)
+            val setup = InitialSetup(context, db, session)
+            assertTrue(runCatching { setup.start(false) }.exceptionOrNull() is SearchBlocked)
+            val dao = session.catalog.setup()
+            assertEquals("review", dao.jobs().single { it.name == "duplicates" }.outcome)
+            assertNull(installedRun(context))
+            val final = setup.start(false, "duplicates")
+            assertEquals("kept", dao.jobs().single { it.name == "duplicates" }.outcome)
+            assertEquals(2, db.songDao().getCount())
+            assertEquals(final, installedRun(context))
+        }
+    }
+
+    @Test fun staleOrPendingReaderCannotBeHiddenByLocalOnly() = withAudio { db, session, _ ->
+        isolate(context)
+        val setup = InitialSetup(context, db, session, progress = {
+            if (it.job == "verify") db.openHelper.writableDatabase.execSQL(
+                "UPDATE personal_lookups SET state='blocked' WHERE kind='cover'")
+        })
+        assertTrue(runCatching { setup.start(false) }.isFailure)
+        assertNull(installedRun(context))
+    }
+
+    @Test fun lateStatisticsChangeBlocksEvenAfterRestart() = fixture { db, session ->
+        isolate(context)
+        val setup = InitialSetup(context, db, session, progress = {
+            if (it.job == "verify") db.openHelper.writableDatabase.execSQL(
+                "INSERT INTO song_engagements VALUES ('extra',7,77,1,0)")
+        })
+        assertTrue(runCatching { setup.start(false) }.isFailure)
+        assertTrue(runCatching { InitialSetup(context, db, session).start(false) }.isFailure)
+        assertNull(installedRun(context))
+    }
+
+    @Test fun verifyPendingCatalogChoiceWithinSetup() = withAudio { db, session, _ ->
+        isolate(context)
+        val settings = AppSettings(context, setup = true)
+        val song = MediaScanEngine(context, db, settings).performScan().single()
+        val target = checkNotNull(db.reviewTarget(context, song.id))
+        val review = target.review(fixtureEdition, listOf(fixtureEdition))
+        check(db.decide(context, settings, target, review, emptyMap()))
+        val setup = InitialSetup(context, db, session)
+        assertTrue(runCatching { setup.start(false) }.exceptionOrNull() is SearchBlocked)
+        assertNull(installedRun(context))
+        val job = session.catalog.setup().jobs().single { it.outcome == "review" }
+        assertEquals("review/${song.id}", job.name)
+        val ready = setup.start(false, "accept/${job.name}")
+        assertEquals(fixtureEdition.title, db.songDao().getSongById(song.id)?.title)
+        assertNull(db.reviewTarget(context, song.id)?.state?.pending)
+        assertEquals(ready, installedRun(context))
+    }
+
     @Test fun successfulEmptySearchIsANoMatch() = withAudio { db, session, id ->
+        isolate(context)
         InitialSetup(context, db, session, revision = { "local" }, lookup = { false }).start(true)
         val key = db.songDao().getAllSongs().single { it.uri.endsWith("/$id") }.id
         assertTrue(key.startsWith("local_"))
@@ -279,6 +555,7 @@ class InitialSetupAndroidTest {
     }
 
     @Test fun offlineRequiresRetryAndCandidateRequiresExplicitKeep() = withAudio { db, session, id ->
+        isolate(context)
         var calls = 0
         val setup = InitialSetup(context, db, session, revision = { "local" }, lookup = {
             if (!it.uri.endsWith("/$id")) false else {
@@ -710,6 +987,7 @@ class InitialSetupAndroidTest {
         check(android.os.Build.MODEL.contains("SDK"))
         val resolver = context.contentResolver
         val uri = checkNotNull(resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put("relative_path", "Music/${temp.root.name}/")
             put("_display_name", "$name-${temp.root.name}.wav")
             put("mime_type", "audio/wav")
             put("is_pending", 1)

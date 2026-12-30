@@ -49,6 +49,41 @@ internal object LocalFingerprints {
         result
     }
 
+    // Measurements are disposable and installation-local. The digest includes the
+    // full file, so a path move or a second Refresh cannot trigger another decode.
+    suspend fun measure(context: Context, db: RhythmDatabase, binding: AssetBinding): DecodedAudio? {
+        val hash = binding.asset.sha256
+        val root = context.noBackupFilesDir
+        val name = "quality-v1-" + file(root, hash).baseFile.name
+        val entry = AtomicFile(root.resolve("fingerprints").resolve(name))
+        val gson = com.google.gson.Gson()
+        val current = CurrentAsset(context, db)
+        val id = binding.recordingId
+        val song = checkNotNull(current.resolve(id, binding.version))
+        val decoded = lock.withLock {
+            if (entry.baseFile.isFile) {
+                val value = box.decrypt(entry.readFully().decodeToString())
+                check(value.startsWith("$name:"))
+                return@withLock gson.fromJson(value.substringAfter(':'), DecodedAudio::class.java)
+            }
+            val audio = decodeFingerprint(context, song.uri, analyze = true, requireAccess = true)?.audio
+            check(current.resolve(id, binding.version) == song)
+            val encrypted = box.encrypt("$name:" + gson.toJson(audio))
+            check(box.isEncrypted(encrypted))
+            val stream = entry.startWrite()
+            try {
+                stream.write(encrypted.toByteArray())
+                entry.finishWrite(stream)
+            } catch (e: Exception) {
+                entry.failWrite(stream)
+                throw e
+            }
+            audio
+        }
+        if (decoded != null) store(root, hash, AudioFingerprint(decoded.fingerprint, decoded.durationMs))
+        return decoded
+    }
+
     private fun file(root: java.io.File, hash: String): AtomicFile {
         check(hash.matches(Regex("[a-f0-9]{64}")))
         return AtomicFile(root.resolve("fingerprints").resolve(NativeFingerprint.ALGORITHM + "-" + hash))
@@ -124,7 +159,9 @@ private fun ParcelFileDescriptor.flacStream(): FlacStream? {
 }
 
 /** Accept only local descriptors. Never give the platform extractor a URL to resolve. */
-internal suspend fun decodeFingerprint(context: Context, uri: Uri, analyze: Boolean = false): AudioFingerprint? = withContext(Dispatchers.IO) {
+internal suspend fun decodeFingerprint(
+    context: Context, uri: Uri, analyze: Boolean = false, requireAccess: Boolean = false
+): AudioFingerprint? = withContext(Dispatchers.IO) {
     if (!(uri.scheme == "file" || uri.scheme == "content" && uri.authority == MediaStore.AUTHORITY) ||
         !NativeFingerprint.available) return@withContext null
     val extractor = MediaExtractor()
@@ -216,7 +253,9 @@ internal suspend fun decodeFingerprint(context: Context, uri: Uri, analyze: Bool
         AudioFingerprint(encoded, pcm.durationMs, audio)
     } catch (cancelled: CancellationException) {
         throw cancelled
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        if (requireAccess && (e is SecurityException || e is java.io.IOException ||
+                e is MediaCodec.CodecException && e.isTransient)) throw e
         null
     } finally {
         stream?.close()

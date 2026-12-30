@@ -147,6 +147,34 @@ private fun SongEntity.project(edition: Edition, accepted: Map<Field, String>): 
     )
 }
 
+// A transferred offer is evidence, never authorization. Reopen it for review only
+// after the import has proven the new binding and the exact prior bytes.
+internal suspend fun RhythmDatabase.transferredReview(target: ReviewTarget): Review? {
+    val dao = recordingDao()
+    val row = dao.metadata(target.song.id) ?: return null
+    val pending = row.read().state.pending ?: return null
+    if (row.revision != target.record.metadataRevision) {
+        val change = dao.lastCredits(target.song.id) ?: return null
+        if (row.revision + 1 != target.record.metadataRevision || change.revision != row.revision + 1 ||
+            change.previous().copy(artworkUri = target.song.artworkUri) != Credits(target.song)) return null
+    }
+    val previous = checkNotNull(dao.historicalBinding(target.song.id, checkNotNull(pending.binding)))
+    val current = checkNotNull(dao.binding(target.song.id))
+    check(previous.asset.sha256 == current.asset.sha256 && previous.asset.size == current.asset.size)
+    return pending.copy(binding = current.version, revision = target.record.revision)
+}
+
+internal suspend fun RhythmDatabase.approvedSetupSong(song: SongEntity, prior: Long): SongEntity {
+    val revision = recordingDao().metadata(song.id)?.takeIf { it.revision > prior } ?: return song
+    val entry = revision.read()
+    val review = checkNotNull(entry.review)
+    check(entry.action == "review" && entry.before == Credits(song) && entry.track == song.trackNumber &&
+        entry.disc == song.discNumber && entry.binding == recordingDao().binding(song.id)?.version)
+    val accepted = review.offers.filter { entry.decisions[it.field] == Decision.ACCEPT }
+    check(accepted.none { it.preserve })
+    return song.project(review.edition, accepted.associate { it.field to it.proposed })
+}
+
 private suspend fun RhythmDatabase.publish(
     settings: AppSettings, old: Recording, next: SongEntity, entry: Entry
 ) {

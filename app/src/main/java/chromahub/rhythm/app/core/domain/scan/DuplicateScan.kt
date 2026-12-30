@@ -1,7 +1,6 @@
 package chromahub.rhythm.app.core.domain.scan
 
 import android.content.Context
-import android.util.LruCache
 import androidx.room.withTransaction
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
@@ -15,7 +14,6 @@ import kotlinx.coroutines.withContext
 
 /** A disposable local index. No fingerprint, path or decoder output goes to a provider. */
 internal class DuplicateScan(private val context: Context, private val db: RhythmDatabase) {
-    private val cache = LruCache<String, DecodedAudio>(128)
     private val current = CurrentAsset(context, db)
 
     suspend fun scan(ids: Set<String>, progress: (Int) -> Unit) = withContext(Dispatchers.IO) {
@@ -29,12 +27,7 @@ internal class DuplicateScan(private val context: Context, private val db: Rhyth
             progress(i + 1)
             val song = record.song.toSong()
             val binding = bindings[song.id] ?: return@mapIndexed DuplicateFinder.Copy(song)
-            val key = "${song.id}/${record.revision}/${binding.version}/${binding.asset.sha256}"
-            val audio = if (current.resolve(song.id, binding.version) == null) null else {
-                cache.get(key) ?: decodeFingerprint(context, song.uri, analyze = true)?.audio?.takeIf {
-                    current.resolve(song.id, binding.version) != null
-                }?.also { cache.put(key, it) }
-            }
+            val audio = if (current.readable(song)) LocalFingerprints.measure(context, db, binding) else null
             db.measuredCopy(record, binding, audio, origins[song.id] ?: binding.validFrom)
         }
         DuplicateFinder.index(copies)

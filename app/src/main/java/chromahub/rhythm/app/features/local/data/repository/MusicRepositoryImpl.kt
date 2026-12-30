@@ -2169,12 +2169,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
     ): Triple<List<Song>, List<Album>, List<Artist>> {
         Log.d(TAG, "Refreshing music data...")
         
-        val songs = if (automatic) scan(allowedFormats, minimumDuration, "import") else loadSongs(
-            forceRefresh = true,
-            allowedFormats = allowedFormats,
-            minimumBitrate = minimumBitrate,
-            minimumDuration = minimumDuration
-        )
+        val (songs, report) = mediaScanEngine.scan(allowedFormats, minimumDuration,
+            generation = if (automatic) "import" else "refresh", awaitCompletion = true)
+        cache = CatalogCache(songs, checkNotNull(report.catalogRevision))
+        appSettings.consumePendingFullMediaRescanRequest()
         val albums = loadAlbums()
         val artists = loadArtists()
         Log.d(TAG, "Music data refresh complete.")

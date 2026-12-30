@@ -25,7 +25,7 @@ internal class SavedLibrary(
     private val playlists = db.playlistDao()
     private val gson = GsonUtils.gson
 
-    private suspend fun importOnce(): PlaybackCheckpoint {
+    internal suspend fun importOnce(): PlaybackCheckpoint {
         state.checkpoint()?.let { return it }
         val links = mutableListOf<SavedLink>()
         val prefs = settings.prefs.all

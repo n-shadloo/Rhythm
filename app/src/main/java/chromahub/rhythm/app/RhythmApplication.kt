@@ -123,11 +123,13 @@ class RhythmApplication : Application(), ImageLoaderFactory {
         if (!recovering) initializePlayer()
     }
 
-    internal fun admit(run: SetupRun) {
-        check(!installed && run.published != null)
+    internal fun admit(run: SetupRun): Boolean {
+        if (installed) return false
+        check(run.published != null)
         select(run)
         initializePlayer()
         recovering = false
+        return true
     }
 
     private fun initializePlayer() {

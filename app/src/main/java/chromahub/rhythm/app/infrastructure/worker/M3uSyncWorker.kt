@@ -22,6 +22,7 @@ import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.util.PlaylistImportExportUtils
 import chromahub.rhythm.app.util.diagnostics.SessionMarker
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 
@@ -89,6 +90,14 @@ class M3uSyncWorker(
         internal fun normalizeSyncKey(name: String): String =
             java.text.Normalizer.normalize(PlaylistImportExportUtils.sanitizeFileName(name).trim(),
                 java.text.Normalizer.Form.NFC).lowercase()
+
+        suspend fun awaitSync(context: Context) {
+            val manager = WorkManager.getInstance(context)
+            val request = OneTimeWorkRequestBuilder<M3uSyncWorker>().build()
+            manager.enqueueUniqueWork(UNIQUE_WORK_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request).result.get()
+            val info = manager.getWorkInfoByIdFlow(request.id).first { it?.state?.isFinished == true }
+            check(info?.state == androidx.work.WorkInfo.State.SUCCEEDED)
+        }
 
         fun enqueue(context: Context) {
             runCatching {
