@@ -283,12 +283,15 @@ class AudioUpgradeAndroidTest {
             lateinit var service: ServiceQueue
             service = ServiceQueue(context, scope, { player }, db, settings, recorder, drainPreloads = {
                 // The switch holds ServiceQueue's writer lock while the capture is queued.
+                assertTrue(player.isPlaying)
+                assertEquals(a.id, player.currentMediaItem?.mediaId)
                 player.seekTo(2077)
                 service.capture()
             }) {}
             try {
                 recorder.attach(player)
                 player.volume = 0f
+                player.pauseAtEndOfMediaItems = true
                 fun playingOrder() = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
                 assertTrue(service.generate(TemporaryQueue.Request(filters, all, false)))
                 withTimeout(6000) { while (!player.isPlaying) delay(10) }
@@ -306,27 +309,40 @@ class AudioUpgradeAndroidTest {
                         scan = async { engine.performScan() }
                         store.update(store.read("p").single(), name = "Edited")
                     }
+                    if (step == "rescued") withContext(Dispatchers.Main) {
+                        // Test the handoff while playing even if staging outlasts this short clip.
+                        assertEquals(firstSlot, player.currentMediaItem?.occurrence)
+                        player.seekTo(0)
+                        player.play()
+                        withTimeout(6000) { while (!player.isPlaying) delay(10) }
+                    }
                 }.activate(choice, tree)
+                assertEquals(b.uri, player.currentMediaItem?.localConfiguration?.uri)
+                player.pause()
                 assertEquals(b.uri, scan.await().single { it.id == a.id }.uri)
                 ServiceQueue.refresh(db)
                 assertEquals(b.uri, player.currentMediaItem?.localConfiguration?.uri)
                 assertEquals(listOf(a.id, secondAlbum.id), playingOrder())
                 assertEquals(firstSlot, player.currentMediaItem?.occurrence)
                 assertEquals(a.title, player.currentMediaItem?.mediaMetadata?.title)
-                player.pause()
                 player.seekTo(2317)
                 check(recorder.cutoff())
                 service.capture()
                 ServiceQueue.refresh(db)
                 operation
             } finally {
-                recorder.release()
-                player.release()
-                scope.cancel()
-                TemporaryQueue.active.value = null
+                withContext(NonCancellable) {
+                    try {
+                        recorder.release()
+                        ListeningRecorder.withCutoff(db) {}
+                    } finally {
+                        player.release()
+                        scope.cancel()
+                        TemporaryQueue.active.value = null
+                    }
+                }
             }
         }
-        ListeningRecorder.withCutoff(db) {}
         val switchedQueue = SavedQueue.decode(checkNotNull(saved.load().payload))
         assertEquals(filters, switchedQueue.filters)
         assertEquals(2317L, switchedQueue.position)
