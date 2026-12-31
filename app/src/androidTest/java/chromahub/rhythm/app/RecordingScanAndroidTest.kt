@@ -181,6 +181,22 @@ class RecordingScanAndroidTest {
         }
     }
 
+    @Test fun setupRetriesHeldInventoryAfterTheSameAssetBecomesReadable() = fixture { db, _, engine ->
+        val generation = "setup-retry/inventory"
+        var reads = 0
+        provider.onRead = {
+            if (++reads == 2) throw java.io.IOException("Transient provider read failure")
+        }
+        assertTrue(runCatching { engine.performScan(setup = true, generation = generation) }.isFailure)
+        assertEquals(1, db.workDao().unfinished(generation))
+        val song = db.songDao().getAllSongs().single()
+        val binding = checkNotNull(db.recordingDao().binding(song.id))
+
+        assertEquals(song.id, engine.performScan(setup = true, generation = generation).single().id)
+        assertEquals(binding, db.recordingDao().binding(song.id))
+        assertEquals(0, db.workDao().unfinished(generation))
+    }
+
     @Test fun receiptsSurviveWorkerExitReopenAndTenThousandRacingEntries() = fixture { db, settings, engine ->
         val original = engine.performScan().single()
         val record = checkNotNull(db.recordingDao().recording(original.id))

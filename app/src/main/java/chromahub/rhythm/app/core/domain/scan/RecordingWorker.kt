@@ -63,7 +63,7 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
             RestoreSession(app, original).use { session ->
                 InitialSetup(app, original, session, metadata = inputData.getBoolean("metadata", false), progress = {
                     setProgressAsync(workDataOf("phase" to it.job.substringBefore('/'), "done" to it.done, "total" to it.total))
-                }).start(false, inputData.getString("keep"), budget = 256)
+                }).start(false, inputData.getString("keep"), budget = 4_096)
             }
             Result.success()
         } catch (next: SetupContinuation) {

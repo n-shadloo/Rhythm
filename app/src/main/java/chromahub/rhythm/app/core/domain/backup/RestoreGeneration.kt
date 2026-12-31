@@ -433,7 +433,13 @@ internal class RestoreGeneration(base: Context, val root: File) : ContextWrapper
                 }
             }
             db.query("SELECT songId,ordinal FROM personal_favorites ORDER BY ordinal").use { rows ->
-                while (rows.moveToNext()) check(rows.getString(0).isNotBlank() && rows.getLong(1) == rows.position.toLong())
+                // Confirmed deletion removes a favorite without renumbering the survivors.
+                var previous = -1L
+                while (rows.moveToNext()) {
+                    val ordinal = rows.getLong(1)
+                    check(rows.getString(0).isNotBlank() && ordinal > previous)
+                    previous = ordinal
+                }
             }
             db.query("""SELECT 1 FROM personal_recordings r
                 LEFT JOIN personal_bindings b ON b.recordingId=r.id AND b.active=1

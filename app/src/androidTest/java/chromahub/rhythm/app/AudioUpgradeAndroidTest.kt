@@ -17,6 +17,8 @@ import chromahub.rhythm.app.core.domain.backup.*
 import chromahub.rhythm.app.core.domain.scan.*
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.AssetEvidence
+import chromahub.rhythm.app.features.local.data.database.entity.AudioBookmarkEntity
+import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.features.local.data.repository.*
 import chromahub.rhythm.app.infrastructure.service.player.*
 import chromahub.rhythm.app.network.Field
@@ -102,7 +104,7 @@ class AudioUpgradeAndroidTest {
         }
     }
 
-    private fun wave(): ByteArray {
+    private fun wave(frequency: Int = 162): ByteArray {
         val size = 44100 * 12 * 4
         val data = ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN)
         data.put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
@@ -111,7 +113,7 @@ class AudioUpgradeAndroidTest {
         repeat(size / 2) { i ->
             val t = i / 2.0 / 44100
             val band = (5000 * sin(2 * PI * (18000 * t + 90 * t * t))).toInt()
-            data.putShort(((16000 * sin(2 * PI * (162 * t + 45 * t * t))).toInt() + band).toShort())
+            data.putShort(((16000 * sin(2 * PI * (frequency * t + 45 * t * t))).toInt() + band).toShort())
         }
         return data.array()
     }
@@ -146,10 +148,8 @@ class AudioUpgradeAndroidTest {
             val low = full.clone()
             for (i in 44 until low.size step 2) low[i] = (low[i].toInt() and 0xf0).toByte()
             val first = insert("a", low)
-            if (importFirst) {
-                settings.setMediaScanMode(chromahub.rhythm.app.shared.data.model.MediaScanMode.WHITELIST)
-                settings.addFolderToWhitelist(android.os.Environment.getExternalStorageDirectory().resolve("Music/$folder").path)
-            }
+            settings.setMediaScanMode(chromahub.rhythm.app.shared.data.model.MediaScanMode.WHITELIST)
+            settings.addFolderToWhitelist(android.os.Environment.getExternalStorageDirectory().resolve("Music/$folder").path)
             MediaScanEngine(context, db, settings).performScan()
             if (importFirst) {
                 val target = importCopy("first")
@@ -201,7 +201,7 @@ class AudioUpgradeAndroidTest {
         db = (context as? RestoreGeneration)?.database() ?: RhythmDatabase.openLibrary(context)
     }
 
-    private suspend fun importCopy(name: String): RestoreGeneration {
+    private suspend fun importCopy(name: String, keepReviews: Set<String> = emptySet()): RestoreGeneration {
         val archive = ForkArchive.publish(temp.root, "fixture") {
             SnapshotCapture(context, db).capture(it, null) { null }
         }.file
@@ -212,7 +212,19 @@ class AudioUpgradeAndroidTest {
             RestoreSession(destination, original).use { session ->
                 repeat(2) { archive.inputStream().use { session.restore(it, "fixture") } }
                 assertNull(installedRun(destination))
-                val ready = InitialSetup(destination, original, session).start(false)
+                val setup = InitialSetup(destination, original, session)
+                val choices = keepReviews.mapTo(mutableSetOf()) { "review/$it" }
+                var keep: String? = null
+                var ready: SetupRun? = null
+                while (ready == null) {
+                    try {
+                        ready = setup.start(false, keep)
+                    } catch (blocked: SearchBlocked) {
+                        assertNull(installedRun(destination))
+                        keep = session.catalog.setup().jobs().single { it.outcome == "review" }.name
+                        if (!blocked.candidate || !choices.remove(keep)) throw blocked
+                    }
+                }
                 assertNotNull(ready.source)
                 assertEquals(ready, installedRun(destination))
                 RestoreGeneration(destination, RestoreSession.directory(destination).resolve(ready.id))
@@ -225,57 +237,133 @@ class AudioUpgradeAndroidTest {
         play(a.id, 1, midnight - 90000, checkNotNull(db.recordingDao().binding(a.id)).version)
         val history = PlaybackStatsRepository(StatsStore(context, db, zone))
         val before = history.history(a.id).single()
+        val midnightDay = java.time.Instant.ofEpochMilli(midnight).atZone(zone).toLocalDate()
+        val priorDay = history.calendar(midnightDay.minusDays(1), midnightDay)
+        val nextDay = history.calendar(midnightDay, midnightDay.plusDays(1))
+        assertEquals(listOf(90000L, 90000L), listOf(priorDay.totalDurationMs, nextDay.totalDurationMs))
+        assertEquals(listOf(1L, 0L), listOf(priorDay.totalPlayCount, nextDay.totalPlayCount))
+        assertEquals("پیوند", a.title)
+        val date = db.recordingDao().recording(a.id)?.originalMs
+        assertNotNull(date)
+        val lyrics = LyricsRepositoryDelegate(context, db)
+        val privateText = "تمرین آزمایشی · Lab verse"
+        lyrics.save(a.id, privateText, LyricsData(plainLyrics = privateText, syncedLyrics = "[00:00.50]$privateText"), 217)
+        val bookmark = AudioBookmarkEntity(24, a.id, a.title, 327, "نشان · Cue", midnight)
+        db.audioBookmarkDao().upsert(bookmark)
         val saved = SavedLibrary(context, settings, db)
+        settings.setQueuePersistenceEnabled(true)
         saved.favorites { it.add(a.id) }
+        val engine = MediaScanEngine(context, db, settings, upgradeFiles = files)
+        val secondAlbumUri = insert("second-album", wave(211))
+        val otherGenreUri = insert("other-genre", wave(257))
+        val scanned = engine.performScan()
+        suspend fun retag(uri: Uri, title: String, album: String, genre: String): Song {
+            val id = scanned.single { it.uri == uri }.id
+            val input = checkNotNull(db.reviewTarget(context, id))
+            val edition = fixtureEdition.copy(title = title, album = album, genres = listOf(genre), duration = 12000)
+            val accepted = listOf(Field.TITLE, Field.ARTIST, Field.ALBUM, Field.GENRE)
+                .associateWith { Decision.ACCEPT }
+            check(db.decide(context, settings, input, input.review(edition, listOf(edition)), accepted))
+            return checkNotNull(db.songDao().getSongById(id)).toSong()
+        }
+        val secondAlbum = retag(secondAlbumUri, "Second · دوم", "Second collection", "Hip-Hop")
+        val otherGenre = retag(otherGenreUri, "Outside", a.album, "Ambient")
+        saved.favorites { it.add(otherGenre.id) }
         val artist = db.songArtistDao().getAllSongArtists(false).first { it.songId == a.id }.artistName
-        val filters = QueueFilters(artists = setOf(artist.lowercase()), albums = listOf(Release.of(a)),
+        val filters = QueueFilters(artists = setOf(artist.lowercase()), albums = listOf(Release.of(a), Release.of(secondAlbum)),
             genres = setOf("hip-hop"), favorites = true)
         assertEquals(a.id, db.queueCatalog(settings).match(filters).songs.single().id)
-        val queue = SavedQueue.import(listOf(a.id), listOf(a.id), 0, 100, "Mix", false, 0)!!.copy(filters = filters)
-        checkNotNull(saved.save(saved.load(), queue, emptyList()))
         val store = PlaylistStore(db)
-        store.create(Playlist("p", "Before", listOf(a)))
-        val engine = MediaScanEngine(context, db, settings, upgradeFiles = files)
+        store.create(Playlist("p", "Before", listOf(secondAlbum, a, otherGenre)))
+        val all = listOf(otherGenre.id, secondAlbum.id, b.id, a.id)
         val op = withContext(Dispatchers.Main) {
             val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
             val player = ExoPlayer.Builder(app).build()
             val recorder = ListeningRecorder(db, scope, snapshotSourceId(context), zone) { error("Writer failed") }
-            val service = ServiceQueue(context, scope, { player }, db, settings, recorder) {}
+            lateinit var service: ServiceQueue
+            service = ServiceQueue(context, scope, { player }, db, settings, recorder, drainPreloads = {
+                // The switch holds ServiceQueue's writer lock while the capture is queued.
+                assertTrue(player.isPlaying)
+                assertEquals(a.id, player.currentMediaItem?.mediaId)
+                player.seekTo(2077)
+                service.capture()
+            }) {}
             try {
                 recorder.attach(player)
-                assertTrue(service.restore().getBoolean("restored"))
                 player.volume = 0f
-                player.play()
+                player.pauseAtEndOfMediaItems = true
+                fun playingOrder() = List(player.mediaItemCount) { player.getMediaItemAt(it).mediaId }
+                assertTrue(service.generate(TemporaryQueue.Request(filters, all, false)))
                 withTimeout(6000) { while (!player.isPlaying) delay(10) }
+                val firstSlot = player.currentMediaItem?.occurrence
+                assertNotNull(firstSlot)
+                saved.favorites { it.add(secondAlbum.id) }
+                ServiceQueue.refresh(db)
+                assertEquals(listOf(a.id), playingOrder())
+                assertTrue(service.generate(TemporaryQueue.Request(filters, all, null)))
+                assertEquals(listOf(a.id, secondAlbum.id), playingOrder())
+                assertEquals(firstSlot, player.currentMediaItem?.occurrence)
                 lateinit var scan: Deferred<List<Song>>
                 val operation = upgrades { step ->
                     if (step == "reserved") {
                         scan = async { engine.performScan() }
                         store.update(store.read("p").single(), name = "Edited")
                     }
+                    if (step == "rescued") withContext(Dispatchers.Main) {
+                        // Test the handoff while playing even if staging outlasts this short clip.
+                        assertEquals(firstSlot, player.currentMediaItem?.occurrence)
+                        player.seekTo(0)
+                        player.play()
+                        withTimeout(6000) { while (!player.isPlaying) delay(10) }
+                    }
                 }.activate(choice, tree)
+                assertEquals(b.uri, player.currentMediaItem?.localConfiguration?.uri)
+                player.pause()
                 assertEquals(b.uri, scan.await().single { it.id == a.id }.uri)
                 ServiceQueue.refresh(db)
                 assertEquals(b.uri, player.currentMediaItem?.localConfiguration?.uri)
-                player.pause()
+                assertEquals(listOf(a.id, secondAlbum.id), playingOrder())
+                assertEquals(firstSlot, player.currentMediaItem?.occurrence)
+                assertEquals(a.title, player.currentMediaItem?.mediaMetadata?.title)
+                player.seekTo(2317)
                 check(recorder.cutoff())
+                service.capture()
+                ServiceQueue.refresh(db)
                 operation
             } finally {
-                recorder.release()
-                player.release()
-                scope.cancel()
-                TemporaryQueue.active.value = null
+                withContext(NonCancellable) {
+                    try {
+                        recorder.release()
+                        ListeningRecorder.withCutoff(db) {}
+                    } finally {
+                        player.release()
+                        scope.cancel()
+                        TemporaryQueue.active.value = null
+                    }
+                }
             }
         }
-        ListeningRecorder.withCutoff(db) {}
+        val switchedQueue = SavedQueue.decode(checkNotNull(saved.load().payload))
+        assertEquals(filters, switchedQueue.filters)
+        assertEquals(2317L, switchedQueue.position)
+        assertEquals(listOf(a.id, secondAlbum.id), switchedQueue.originalIds())
+        assertEquals(setOf(a.id, secondAlbum.id, otherGenre.id), saved.favorites())
+        assertEquals(date, db.recordingDao().recording(a.id)?.originalMs)
+        assertEquals(217, lyrics.read(a.id)?.editOffsetMs)
+        assertEquals(listOf(bookmark), db.audioBookmarkDao().getBookmarksForSong(a.id))
         val expected = history.loadSummary(StatsTimeRange.ALL_TIME)
         assertTrue(expected.totalDurationMs > 180000)
         val reject = upgrades().request(op, a.id)
         upgrades().result(op, a.id, reject.attempt, false)
+        val facts = history.history(a.id)
+        assertTrue(facts.contains(before))
         reopen()
         upgrades().recover()
         assertEquals(1, files.requests)
         assertEquals("Edited", PlaylistStore(db).read("p").single().name)
+        assertEquals(listOf(secondAlbum.id, a.id, otherGenre.id), db.playlistDao().getSongIdsForPlaylist("p"))
+        assertEquals(switchedQueue, SavedQueue.decode(checkNotNull(SavedLibrary(context, settings, db).load().payload)))
+        assertEquals(facts, PlaybackStatsRepository(StatsStore(context, db, zone)).history(a.id))
         val approval = upgrades().request(op, a.id)
         assertEquals(1, resolver.delete(a.uri, null, null))
         check(uris.remove(a.uri))
@@ -288,17 +376,37 @@ class AudioUpgradeAndroidTest {
         check(uris.remove(survivor.uri))
         assertTrue(deletion.result(intent.operation, true))
         repeat(2) { MediaScanEngine(context, db, settings, upgradeFiles = files).performScan() }
-        importCopy("replayed").let { copy ->
+        val remainingFavorites = listOf(otherGenre.id, secondAlbum.id)
+        fun favoriteOrdinals(library: RhythmDatabase) = library.openHelper.readableDatabase.query(
+            "SELECT ordinal FROM personal_favorites ORDER BY ordinal"
+        ).use { rows -> buildList { while (rows.moveToNext()) add(rows.getInt(0)) } }
+        assertEquals(remainingFavorites, db.savedStateDao().favorites())
+        assertEquals(listOf(1, 2), favoriteOrdinals(db))
+        importCopy("replayed", setOf(secondAlbum.id, otherGenre.id)).let { copy ->
             copy.read { library ->
                 val stats = PlaybackStatsRepository(StatsStore(copy, library, zone))
                 val actual = stats.loadSummary(StatsTimeRange.ALL_TIME)
                 assertEquals(expected.totalDurationMs, actual.totalDurationMs)
                 assertEquals(expected.totalPlayCount, actual.totalPlayCount)
-                assertTrue(stats.history(a.id).any { it.token == before.token && it.start == before.start })
+                assertEquals(expected.daily, actual.daily)
+                assertEquals(facts, stats.history(a.id))
                 assertEquals(a.title, library.recordingDao().recording(a.id)?.song?.title)
+                assertEquals(date, library.recordingDao().recording(a.id)?.originalMs)
                 assertEquals("deleted", library.recordingDao().recording(a.id)?.status)
                 assertNull(library.recordingDao().binding(a.id))
-                assertTrue(library.playlistDao().members("p").isEmpty())
+                assertEquals(listOf(secondAlbum.id, otherGenre.id), library.playlistDao().getSongIdsForPlaylist("p"))
+                assertEquals(remainingFavorites, library.savedStateDao().favorites())
+                assertEquals(listOf(1, 2), favoriteOrdinals(library))
+                assertEquals(listOf(bookmark), library.audioBookmarkDao().getBookmarksForSong(a.id))
+                val privateLyric = library.workDao().lyrics(a.id).single()
+                assertEquals(217, privateLyric.offsetMs)
+                assertEquals(privateText, LyricsRepositoryDelegate(copy, library).read(a.id)?.plainLyrics)
+                val queue = SavedQueue.decode(checkNotNull(library.savedStateDao().checkpoint()?.payload))
+                val secondSlot = switchedQueue.slots.single { it.id == secondAlbum.id }
+                assertEquals(switchedQueue.copy(slots = listOf(secondSlot), original = listOf(secondSlot.token),
+                    index = 0, position = 0, listenToken = null), queue)
+                val restoredSettings = AppSettings(copy, setup = true)
+                assertEquals(listOf(secondAlbum.id), library.queueCatalog(restoredSettings).match(filters).songs.map { it.id })
             }
         }
     }

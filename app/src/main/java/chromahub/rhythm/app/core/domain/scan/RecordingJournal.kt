@@ -76,6 +76,10 @@ internal class RecordingJournal(private val db: RhythmDatabase, private val inst
             check(dao.subjects(work.id).map { it.copy(reserved = null) } == subjects.sortedBy { it.subject })
             check(dao.children(work.id).map { WorkEffect(it.operation, it.name, it.expected) } ==
                 children.sortedBy { it.name })
+            // A new inventory can recheck the same read-only observation.
+            if (existing.kind == "inventory" && existing.state == "held" && !existing.cancelled) {
+                dao.update(existing.copy(state = "queued"))
+            }
         }
     }
 

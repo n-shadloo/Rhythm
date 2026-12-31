@@ -32,6 +32,7 @@ jobs:
             caches/modules-2
             caches/build-cache-1
           gradle-home-cache-excludes: |
+            caches/*/transforms
             caches/**/*.properties
             **/gradle.properties
             **/local.properties
@@ -44,13 +45,20 @@ jobs:
             **/*.key
             **/*.apk
             **/*.aab
-      - name: Set aside incomplete Gradle distributions
+      - name: Set aside incomplete Gradle distributions and restored transforms
         shell: bash
         run: |
           # Older cache entries kept the wrapper's completion marker but stripped module descriptors.
           for dist in "$GRADLE_USER_HOME"/wrapper/dists/gradle-9.9.3-bin/*/gradle-9.9.3; do
             if [[ -d "$dist" && ! -f "$dist/lib/ant.properties" ]]; then
               mv "${dist%/*}" "$RUNNER_TEMP/"
+            fi
+          done
+          # Older cache entries can restore transforms without their original contents.
+          for transforms in "$GRADLE_USER_HOME"/caches/*/transforms; do
+            if [[ -d "$transforms" ]]; then
+              version=${transforms%/transforms}
+              mv "$transforms" "$RUNNER_TEMP/gradle-transforms-${version##*/}"
             fi
           done
       - name: Install Android build tools

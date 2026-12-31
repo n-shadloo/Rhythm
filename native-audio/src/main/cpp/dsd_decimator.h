@@ -31,8 +31,8 @@ public:
         std::size_t blockBytesPerChannel,
         float* outPcm) noexcept;
 
-    [[nodiscard]] std::size_t maxOutputFrames(std::size_t inputByteFrames) const noexcept {
-        return stepBytes_ == 0 ? 0 : (inputByteFrames + bytePhase_ + stepBytes_ - 1) / stepBytes_;
+    [[nodiscard]] std::size_t outputFrames(std::size_t inputByteFrames) const noexcept {
+        return (inputByteFrames + bytePhase_) / stepBytes_;
     }
 
     [[nodiscard]] std::int32_t channelCount() const noexcept { return channelCount_; }

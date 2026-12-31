@@ -640,6 +640,7 @@ class InitialSetupAndroidTest {
 
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun serviceRestoresExactPausedOccurrenceAndRebindsPreloadedQueue() = withAudio { db, _, row ->
+        isolate(context)
         val settings = AppSettings(context, setup = true)
         val engine = MediaScanEngine(context, db, settings)
         val song = engine.performScan().single { it.uri.lastPathSegment == row }
@@ -722,11 +723,11 @@ class InitialSetupAndroidTest {
                 assertEquals(427L, player.currentPosition)
                 withContext(Dispatchers.IO) {
                     check(context.contentResolver.update(song.uri, ContentValues().apply {
-                        put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/step06/")
+                        put(MediaStore.Audio.Media.RELATIVE_PATH, "Music/${temp.root.name}/step06/")
                         put(MediaStore.Audio.Media.DISPLAY_NAME, "moved-${temp.root.name}.wav")
                     }, null, null) == 1)
                     val moved = engine.performScan().single { it.id == song.id }
-                    assertTrue(moved.path!!.contains("/Music/step06/"))
+                    assertTrue(moved.path!!.contains("/Music/${temp.root.name}/step06/"))
                     assertNull(CurrentAsset(context, db).preview(song))
                     assertEquals(moved.id, CurrentAsset(context, db).preview(moved)?.id)
                 }
@@ -871,9 +872,11 @@ class InitialSetupAndroidTest {
     @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
     @Test fun temporaryQueueRegeneratesWithoutRestartingOrAdmittingOutsiders() = withAudio { db, _, row ->
         withClip("next") { other ->
+            isolate(context)
             val settings = AppSettings(context, setup = true)
             settings.setQueuePersistenceEnabled(true)
             val songs = MediaScanEngine(context, db, settings).performScan()
+            assertEquals(2, songs.size)
             val a = songs.single { it.uri.lastPathSegment == row }
             val b = songs.single { it.uri.lastPathSegment == other }
             val library = SavedLibrary(context, settings, db)
