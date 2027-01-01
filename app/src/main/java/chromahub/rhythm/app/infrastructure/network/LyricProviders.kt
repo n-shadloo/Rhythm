@@ -3,6 +3,8 @@ package chromahub.rhythm.app.network
 import chromahub.rhythm.app.shared.data.model.LyricsApiPriority
 import chromahub.rhythm.app.shared.data.model.LyricsData
 import chromahub.rhythm.app.shared.data.model.LyricOutcome
+import chromahub.rhythm.app.util.RhythmLyricsParser
+import com.google.gson.Gson
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -57,4 +59,14 @@ internal suspend fun resolveLyrics(
         }
     }
     return plain ?: LyricsData.unavailable(failure ?: if (searched) LyricOutcome.MISS else LyricOutcome.DISABLED)
+}
+
+internal fun BetterLyricsResponse.toLyricsData(): LyricsData? {
+    if (ttml.isNullOrBlank()) return null
+    val lines = RhythmLyricsParser.parseTtmlLyrics(ttml)
+    if (lines.isEmpty()) throw ProviderFailure(Block.MALFORMED)
+    val json = Gson().toJson(lines)
+    val parsed = RhythmLyricsParser.parseWordByWordLyrics(json)
+    return LyricsData(RhythmLyricsParser.toPlainText(parsed), RhythmLyricsParser.toLRCFormat(parsed),
+        json.takeIf { RhythmLyricsParser.hasWordTiming(parsed) }, "Better Lyrics", isCorrected = true)
 }

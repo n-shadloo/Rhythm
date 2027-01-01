@@ -35,6 +35,7 @@ import chromahub.rhythm.app.network.LrcLibLyrics
 import chromahub.rhythm.app.network.ProviderFailure
 import chromahub.rhythm.app.network.lyricOrder
 import chromahub.rhythm.app.network.resolveLyrics
+import chromahub.rhythm.app.network.toLyricsData
 import chromahub.rhythm.app.core.domain.scan.confirmedEdition
 import chromahub.rhythm.app.shared.data.model.LyricOutcome
 import chromahub.rhythm.app.network.DeezerApiService
@@ -4271,7 +4272,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val language = if ((titles + title + artists + artist).any(RecordingComparison::persianScript)) "fa" else "en"
         val length = record?.song?.duration ?: durationMs
         val release = (record?.song?.album ?: album)?.takeUnless {
-            RecordingComparison.key(it) in setOf("", "<unknown>", "unknown album", "unknown")
+            RecordingComparison.key(it) in setOf("", "<unknown>", "unknown album", "unknown", "telegram", "telegram channel")
         }
         val cacheKey = providerKey()
         val key = LyricSearch.Key(cacheKey, artist, title, language, album = release,
@@ -4374,9 +4375,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     else LyricsData(it.plainLyrics, it.syncedLyrics, source = "LRCLIB")
                 }
                 LyricsApiPriority.BETTERLYRICS_FIRST -> {
-                    // TTML alone supplies no independent edition, credit or duration evidence.
-                    val ttml = checkNotNull(betterLyricsApiService).getLyrics(key.artist, key.title).ttml
-                    throw ProviderFailure(if (ttml.isNullOrBlank()) Block.MALFORMED else Block.REJECTED)
+                    checkNotNull(betterLyricsApiService).getLyrics(key.artist, key.title).toLyricsData()
                 }
                 LyricsApiPriority.LYRICALLY_FIRST -> {
                     val result = lyricSearch.lookup(key.copy(recording = key.recording + "Lyrically"), refresh) { artist, title ->
