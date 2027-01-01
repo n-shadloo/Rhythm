@@ -411,6 +411,54 @@ class AudioUpgradeAndroidTest {
         }
     }
 
+    @Test fun realMediaRefreshReusesHighResolutionUnchangedFiles() = fixture {
+        var reads = 0
+        val inventory = object : MediaInventory(context) {
+            override suspend fun fingerprint(uri: Uri, expectedSize: Long): Pair<String, String?> {
+                if (uri == a.uri || uri == b.uri) reads++
+                return super.fingerprint(uri, expectedSize)
+            }
+        }
+        val engine = MediaScanEngine(context, db, settings, inventory)
+        val ids = setOf(a.id, b.id)
+        assertEquals(ids, engine.performScan().map { it.id }.toSet())
+        reads = 0
+        assertEquals(ids, MediaScanEngine(context, db, settings, inventory).performScan().map { it.id }.toSet())
+        assertEquals(0, reads)
+        resolver.openOutputStream(b.uri, "wt")!!.use { it.write(wave(221)) }
+        val indexed = CompletableDeferred<Uri?>()
+        android.media.MediaScannerConnection.scanFile(context, arrayOf(checkNotNull(b.path)), null) { _, uri ->
+            indexed.complete(uri)
+        }
+        assertEquals(b.uri.lastPathSegment, withTimeout(15000) { indexed.await() }?.lastPathSegment)
+        assertFalse(engine.performScan().any { it.id == b.id })
+        assertTrue(reads > 0)
+    }
+
+    @Test fun restoredAudioRetriesOnlyAnUnstableTimestampAndStillRequiresTheOriginalDigest() = fixture {
+        val asset = checkNotNull(db.recordingDao().binding(a.id)).asset
+        var attempts = 0
+        var changes = 1
+        val inventory = object : MediaInventory(context) {
+            override suspend fun fingerprint(uri: Uri, expectedSize: Long): Pair<String, String?> {
+                if (++attempts <= changes) throw UnstableFileTimestamp()
+                return super.fingerprint(uri, expectedSize)
+            }
+        }
+        val target = UpgradeFiles(context, settings, inventory)
+        assertEquals(asset.sha256, target.restored(asset, a.uri).sha256)
+        assertEquals(2, attempts)
+        attempts = 0
+        changes = 2
+        assertTrue(runCatching { target.restored(asset, a.uri) }.exceptionOrNull() is UnstableFileTimestamp)
+        assertEquals(2, attempts)
+        attempts = 0
+        changes = 0
+        val wrong = asset.copy(sha256 = "0".repeat(64))
+        assertTrue(runCatching { target.restored(wrong, a.uri) }.exceptionOrNull() is IllegalStateException)
+        assertEquals(1, attempts)
+    }
+
     @Test fun preserveBothListsEveryTimestampAndFiltersAcrossRestartDenialAndExternalSuccess() = fixture {
         val base = System.currentTimeMillis() - 86400000
         play(a.id, 40, base)

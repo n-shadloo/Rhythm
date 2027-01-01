@@ -160,4 +160,5 @@
     <string name="lookup_error">The lyric lookup failed. Try again.</string>
     <string name="lookup_bulk">Allow background lookups for enabled providers on unmetered Wi-Fi after scans. Review suggestions in Song Info.</string>
     <string name="lookup_keep">Keep local lyrics</string>
+    <string-array name="verified_retags" translatable="false"></string-array>
 </resources>

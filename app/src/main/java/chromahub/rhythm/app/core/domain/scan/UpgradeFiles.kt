@@ -149,7 +149,14 @@ internal open class UpgradeFiles(
 
     open suspend fun restored(before: AssetEvidence, uri: Uri): AssetEvidence {
         val columns = arrayOf("_id", "_data", "generation_added", "generation_modified", "date_modified", "date_added")
-        val (digest, key) = inventory.fingerprint(uri, before.size)
+        val (digest, key) = try {
+            inventory.fingerprint(uri, before.size)
+        } catch (_: UnstableFileTimestamp) {
+            // MediaStore can finish indexing just after IS_PENDING clears. Discard the
+            // entire read and require a stable descriptor and the original digest.
+            kotlinx.coroutines.delay(150)
+            inventory.fingerprint(uri, before.size)
+        }
         check(digest == before.sha256)
         val asset = checkNotNull(resolver.query(uri, columns, null, null, null)).use {
             check(it.count == 1 && it.moveToFirst() && it.getString(1) == before.path)

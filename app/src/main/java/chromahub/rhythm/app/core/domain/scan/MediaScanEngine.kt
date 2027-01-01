@@ -10,6 +10,9 @@ import android.content.Context
 import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.util.OrphanedLyricsCleaner
 import android.net.Uri
+import android.util.AtomicFile
+import chromahub.rhythm.app.core.domain.backup.hex
+import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
 import android.os.Build
 import android.provider.MediaStore
 import chromahub.rhythm.app.core.domain.backup.snapshotSourceId
@@ -46,6 +49,35 @@ class MediaScanEngine internal constructor(
 ) {
     companion object {
         internal val scanLock = Mutex()
+    }
+
+    // The cache contains only digests of already verified bindings. Setup, playback
+    // resolution, writes and deletion always use their independent verification.
+    private class ScanCache(context: Context, val bindings: Map<String, AssetBinding>,
+                            val songs: Map<String, SongEntity>) {
+        val file = AtomicFile(File(context.noBackupFilesDir, "scan-stamps-v1"))
+        val known = try {
+            file.openRead().bufferedReader().useLines { it.toHashSet() }
+        } catch (_: java.io.IOException) { emptySet<String>() }
+        val next = mutableSetOf<String>()
+
+        fun token(asset: AssetEvidence, stamp: String) =
+            java.security.MessageDigest.getInstance("SHA-256").digest("$asset/$stamp".toByteArray()).hex()
+
+        fun save() {
+            if (known == next) return
+            try {
+                val stream = file.startWrite()
+                try {
+                    stream.write(next.joinToString("\n").toByteArray())
+                    file.finishWrite(stream)
+                } catch (e: java.io.IOException) {
+                    file.failWrite(stream)
+                }
+            } catch (_: java.io.IOException) {
+                // A failed cache write only makes the next scan slower.
+            }
+        }
     }
 
     private val _report = MutableStateFlow<ScanReport?>(null)
@@ -96,8 +128,10 @@ class MediaScanEngine internal constructor(
                 check(names.isNotEmpty() && names.containsAll(baseline.map { it.volume })) { "Missing volume" }
                 val candidates = mutableListOf<Candidate>()
                 val paths = mutableSetOf<Pair<String, String>>()
+                val cache = if (setup) null else ScanCache(context, database.recordingDao().latest()
+                    .filter { it.active == true }.associateBy { it.asset.locator }, previous)
                 for (stamp in volumes) {
-                    scanVolume(stamp, source, filter, paths, rows, candidates)
+                    scanVolume(stamp, source, filter, paths, rows, candidates, cache)
                 }
                 if (filter.mode == MediaScanMode.WHITELIST) {
                     scanFolders(volumes, source, filter, paths, rows, candidates)
@@ -108,13 +142,15 @@ class MediaScanEngine internal constructor(
                 _scanProgress.value = ScanProgress(rows.size, rows.size, ScanPhase.SavingDb, 0)
                 val complete = ScanReport(filter, volumes, rows, true)
                 val result = database.publishInventory(appSettings, previous, complete, candidates, setup, batch,
-                    restored = context is chromahub.rhythm.app.core.domain.backup.RestoreGeneration)
+                    restored = context is chromahub.rhythm.app.core.domain.backup.RestoreGeneration,
+                    retags = if (setup) emptyMap() else inventory.retags)
                 if (awaitCompletion) {
                     try {
                         check(result.report.unresolved.isEmpty())
                         RecordingWorker.drain(context, database, inventory)
                         check(database.workDao().unfinished(batch) == 0)
-                        LibraryLookups(context, database, appSettings).complete()
+                        if (setup || context.applicationContext !is RhythmApplication)
+                            LibraryLookups(context, database, appSettings).complete()
                     } finally {
                         if (context.applicationContext is RhythmApplication) {
                             if (database.workDao().pending(source).isNotEmpty()) RecordingWorker.schedule(context)
@@ -130,6 +166,7 @@ class MediaScanEngine internal constructor(
                 }
                 val completed = if (awaitCompletion) result.copy(songs = database.songDao().getAllSongs(),
                     report = result.report.copy(catalogRevision = database.recordingDao().revision())) else result
+                cache?.save()
                 _report.value = completed.report
                 context.getSharedPreferences("library_scan_metadata", Context.MODE_PRIVATE).edit {
                     putInt("last_scan_mediastore_count", rows.count { it.source == "media" })
@@ -158,7 +195,8 @@ class MediaScanEngine internal constructor(
 
     private suspend fun scanVolume(
         stamp: VolumeStamp, installation: String, filter: ScanScope,
-        paths: MutableSet<Pair<String, String>>, rows: MutableList<MediaObservation>, candidates: MutableList<Candidate>
+        paths: MutableSet<Pair<String, String>>, rows: MutableList<MediaObservation>, candidates: MutableList<Candidate>,
+        cache: ScanCache?
     ) {
         val collection = MediaStore.Audio.Media.getContentUri(stamp.volume)
         val projection = mutableListOf(
@@ -231,7 +269,30 @@ class MediaScanEngine internal constructor(
                     dateModified, audio && filter.accepts(path, duration))
                 rows.add(row)
                 if (!row.eligible) continue
-                val evidence = evidence(row, stamp, installation, id, optionalLong(colDateAdded))
+                val rawAdded = optionalLong(colDateAdded)
+                val version = if (cache == null) null else inventory.fileStamp(row)
+                var reused: AssetEvidence? = null
+                if (cache != null && version != null) {
+                    val binding = cache.bindings[contentUri]
+                    val old = binding?.asset
+                    val saved = binding?.let { cache.songs[it.recordingId] }
+                    if (old != null && saved != null && old.installation == installation && old.namespace == row.source &&
+                        old.epoch == stamp.epoch && old.volume == stamp.volume && old.alias == id && old.path == path &&
+                        old.fileKey == version.substringBefore('/') && old.size == row.size && old.modifiedMs == dateModified &&
+                        old.rawAdded == rawAdded && old.generationAdded == row.generationAdded &&
+                        old.generationModified == row.generationModified && saved.duration == duration) {
+                        val token = cache.token(old, version)
+                        if (token in cache.known) {
+                            cache.next.add(token)
+                            // Reuse only the verified bytes. The saved album ID can refer
+                            // to an accepted release, not the MediaStore artwork source.
+                            reused = old
+                        }
+                    }
+                }
+                val evidence = reused ?: evidence(row, stamp, installation, id, rawAdded)
+                if (reused == null && cache != null && version != null && evidence.fileKey == version.substringBefore('/') &&
+                    inventory.fileStamp(row) == version) cache.next.add(cache.token(evidence, version))
                 val preferSongArtwork = appSettings.preferSongArtwork.value
                 val losslessArtwork = appSettings.isLosslessArtworkActive.value
                 val rawTitle = cursor.getString(colTitle) ?: "Unknown Title"
@@ -267,7 +328,7 @@ class MediaScanEngine internal constructor(
                 var year = rawYear
 
                 // Fallback tag extraction for missing year or FLAC/audio files where MediaStore failed
-                if ((year == 0 || trackNumber == 0 || albumArtist.isNullOrBlank() || path?.lowercase()?.endsWith(".flac") == true) && !path.isNullOrBlank()) {
+                if (reused == null && (year == 0 || trackNumber == 0 || albumArtist.isNullOrBlank() || path?.lowercase()?.endsWith(".flac") == true) && !path.isNullOrBlank()) {
                     try {
                         val file = File(path)
                         if (file.exists() && file.canRead()) {
