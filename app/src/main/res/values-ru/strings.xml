@@ -928,9 +928,6 @@
     <string name="bottomsheet_lyrics_later">Позже</string>
     <string name="bottomsheet_lyrics_load">Загрузить тексты песен</string>
     <string name="bottomsheet_lyrics_save">Сохранить текст</string>
-    <string name="bottomsheet_lyrics_embed">Встроить в файл</string>
-    <string name="lyrics_embed_success">Текст успешно встроен в файл</string>
-    <string name="lyrics_embed_failed">Не удалось встроить текст песни в файл</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">Установите конкретную продолжительность времени</string>
     <string name="bottomsheet_timer_custom_title">Установка пользовательского времени</string>
@@ -1677,8 +1674,6 @@
     <string name="settings_lyrics_show_translation_desc">Отобразить переведенные тексты песен, если они доступны</string>
     <string name="settings_lyrics_show_romanization">Показывать романизацию</string>
     <string name="settings_lyrics_show_romanization_desc">Отображать латинизированные тексты песен, если они доступны</string>
-    <string name="settings_embed_lyrics_in_file">Встроить текст песни в файл</string>
-    <string name="settings_embed_lyrics_in_file_desc">Записывайте тексты песен непосредственно в метаданные аудиофайла</string>
     <string name="settings_playback_pitch">Тон воспроизведения</string>
     <string name="settings_player_gradient">Наложение градиента</string>
     <string name="settings_player_gradient_desc">Отображение наложения градиента на обложке альбома</string>
@@ -1788,10 +1783,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">Порядок разделов и видимость сброшены до значений по умолчанию</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">Порядок и видимость разделов главного экрана сохранены</string>
     <string name="languageswitcher_select_language">Выбор языка</string>
-    <string name="localnavigation_metadata_saved_successfully">Метаданные успешно сохранены!</string>
-    <string name="localnavigation_permission_denied_changes_saved">Разрешение отклонено. Изменения сохранены только в библиотеке.</string>
-    <string name="localnavigation_metadata_saved_successfully_to">Метаданные успешно сохранены в файл!</string>
-    <string name="localnavigation_permission_required_to_modify">Для изменения метаданных файла требуется разрешение</string>
     <string name="localnavigation_stats">Статистика</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">Выберите мелодию, которую хотите добавить…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">Нажмите на песни, чтобы выбрать несколько, а затем добавьте их все сразу</string>
@@ -1910,7 +1901,6 @@
     <string name="universalsearchscreen_artist_not_found">Исполнитель не найден</string>
     <string name="expressiveplayerscreen_more">Подробнее</string>
     <string name="expressiveplayerscreen_device">Устройство</string>
-    <string name="materialplayerscreen_permission_denied_could_not">Доступ запрещён. Не удалось сохранить текст в файл.</string>
     <string name="materialplayerscreen_unable_to_share_file">Невозможно поделиться файлом</string>
     <string name="playerscreen_select_artist">Выбор исполнителя</string>
     <string name="playerscreen_open_artist">Открыть исполнителя</string>
@@ -1990,7 +1980,6 @@
     <string name="added_to_queue">%1$s добавлен в очередь</string>
     <string name="added_to_queue_simple">Добавлено в очередь: %1$s</string>
     <string name="playing_next_simple">Далее: %1$s</string>
-    <string name="failed_to_request_permission">Не удалось запросить разрешение: %1$s</string>
     <string name="unexpected_error">Непредвиденная ошибка: %1$s</string>
     <string name="album_artwork_description">Обложка альбома %1$s</string>
     <string name="error_fetching_artwork">Ошибка при загрузке обложки: %1$s</string>
@@ -2859,10 +2848,7 @@
     <string name="content_desc_artwork_preview">Предпросмотр обложки</string>
     <string name="materialplayerscreen_canvas">Canvas</string>
     <string name="expressiveplayerscreen_artwork_auto_fetched">Обложка загружена автоматически</string>
-    <string name="expressiveplayerscreen_artwork_auto_fetched_msg">Обложка из сети автоматически применена в вашей библиотеке для «%1$s». Хотите встроить её в аудиофайл на диске?</string>
-    <string name="expressiveplayerscreen_embed_in_file">Встроить в файл</string>
     <string name="expressiveplayerscreen_keep_library_only">Только в библиотеке</string>
-    <string name="expressiveplayerscreen_artwork_embedded_toast">Обложка встроена в файл на диске!</string>
     <string name="expressiveplayerscreen_artwork_applied_toast">Обложка применена в библиотеке!</string>
     <string name="expressiveplayerscreen_artwork_applied">Обложка применена!</string>
     <string name="expressiveplayerscreen_no_artwork_found">Для этой песни не найдена обложка</string>
@@ -3272,17 +3258,6 @@
     <string name="share_lyrics_randomize">Случайный стиль карточки</string>
     <string name="share_lyrics_unavailable">Для этого трека текст не найден</string>
     <string name="duplicate_tracks_title">Дубликаты треков</string>
-    <string name="duplicate_tracks_no_duplicates">Дубликаты не найдены</string>
-    <plurals name="duplicate_tracks_no_duplicates_desc">
-        <item quantity="one">Все %1$d трек в вашей библиотеке — уникальная копия.</item>
-        <item quantity="few">Все %1$d трека в вашей библиотеке — уникальные копии.</item>
-        <item quantity="many">Все %1$d треков в вашей библиотеке — уникальные копии.</item>
-        <item quantity="other">All %1$d tracks in your library are unique copies.</item>
-    </plurals>
-    <string name="duplicate_tracks_delete_title">Удалить дубликат?</string>
-    <string name="duplicate_tracks_delete_message">Удалить «%1$s» (%2$s) с устройства?</string>
-    <string name="duplicate_tracks_cd_delete">Удалить дубликат</string>
-    <string name="duplicate_tracks_cd_best_copy">Копия лучшего качества</string>
     <string name="audio_bookmarks_title">Закладки</string>
     <string name="audio_bookmarks_cd_delete">Удалить закладку</string>
     <string name="signal_path_title">Сигнальный путь</string>

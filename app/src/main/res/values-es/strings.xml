@@ -3313,16 +3313,6 @@
     <string name="share_lyrics_randomize">Aleatorizar estilo de tarjeta</string>
     <string name="share_lyrics_unavailable">No se encontró letra para esta pista</string>
     <string name="duplicate_tracks_title">Pistas duplicadas</string>
-    <string name="duplicate_tracks_no_duplicates">No se encontraron duplicados</string>
-    <plurals name="duplicate_tracks_no_duplicates_desc">
-        <item quantity="one">La %1$d pista de tu biblioteca es una copia única.</item>
-        <item quantity="many">Todas las %1$d pistas de tu biblioteca son copias únicas.</item>
-        <item quantity="other">Todas las %1$d pistas de tu biblioteca son copias únicas.</item>
-    </plurals>
-    <string name="duplicate_tracks_delete_title">¿Eliminar copia duplicada?</string>
-    <string name="duplicate_tracks_delete_message">¿Eliminar \"%1$s\" (%2$s) de tu dispositivo?</string>
-    <string name="duplicate_tracks_cd_delete">Eliminar duplicado</string>
-    <string name="duplicate_tracks_cd_best_copy">Copia de mayor calidad</string>
     <string name="audio_bookmarks_title">Marcadores</string>
     <string name="audio_bookmarks_cd_delete">Eliminar marcador</string>
     <string name="signal_path_title">Ruta de señal</string>

@@ -895,9 +895,6 @@
     <string name="bottomsheet_lyrics_later">遅らせる</string>
     <string name="bottomsheet_lyrics_load">歌詞を読み込む</string>
     <string name="bottomsheet_lyrics_save">歌詞を保存</string>
-    <string name="bottomsheet_lyrics_embed">ファイルに埋め込む</string>
-    <string name="lyrics_embed_success">歌詞をファイルに埋め込みました</string>
-    <string name="lyrics_embed_failed">歌詞をファイルに埋め込めませんでした</string>
     <!-- Bottom Sheet: Sleep Timer -->
     <string name="bottomsheet_timer_custom_desc">時間を指定します</string>
     <string name="bottomsheet_timer_custom_title">カスタム時間を設定</string>
@@ -1632,8 +1629,6 @@
     <string name="settings_lyrics_show_translation_desc">利用可能な場合は翻訳歌詞を表示します</string>
     <string name="settings_lyrics_show_romanization">ローマ字表記を表示</string>
     <string name="settings_lyrics_show_romanization_desc">利用可能な場合はローマ字表記の歌詞を表示します</string>
-    <string name="settings_embed_lyrics_in_file">ファイルに歌詞を埋め込む</string>
-    <string name="settings_embed_lyrics_in_file_desc">オーディオファイルのメタデータに歌詞を直接書き込みます</string>
     <string name="settings_playback_pitch">再生ピッチ</string>
     <string name="settings_player_gradient">グラデーションオーバーレイ</string>
     <string name="settings_player_gradient_desc">アルバムアートワークにグラデーションオーバーレイを表示します</string>
@@ -1743,10 +1738,6 @@
     <string name="homesectionorderbottomsheet_section_order_and_visibility">セクションの順序と表示をデフォルトにリセットしました</string>
     <string name="homesectionorderbottomsheet_home_section_order_and">ホームセクションの順序と表示を保存しました</string>
     <string name="languageswitcher_select_language">言語を選択</string>
-    <string name="localnavigation_metadata_saved_successfully">メタデータを保存しました！</string>
-    <string name="localnavigation_permission_denied_changes_saved">権限が拒否されました。変更はライブラリにのみ保存されました。</string>
-    <string name="localnavigation_metadata_saved_successfully_to">メタデータをファイルに保存しました！</string>
-    <string name="localnavigation_permission_required_to_modify">ファイルのメタデータを変更するには権限が必要です</string>
     <string name="localnavigation_stats">統計</string>
     <string name="addtoplaylistscreen_pick_a_tune_to">追加する曲を選んでください…</string>
     <string name="addtoplaylistscreen_tap_songs_to_select">曲をタップして複数選択し、まとめて追加できます</string>
@@ -1865,7 +1856,6 @@
     <string name="universalsearchscreen_artist_not_found">アーティストが見つかりません</string>
     <string name="expressiveplayerscreen_more">その他</string>
     <string name="expressiveplayerscreen_device">デバイス</string>
-    <string name="materialplayerscreen_permission_denied_could_not">権限が拒否されました。歌詞を埋め込めませんでした。</string>
     <string name="materialplayerscreen_unable_to_share_file">ファイルを共有できません</string>
     <string name="playerscreen_select_artist">アーティストを選択</string>
     <string name="playerscreen_open_artist">アーティストを開く</string>
@@ -1942,7 +1932,6 @@
     <string name="added_to_queue">%1$sをキューに追加しました</string>
     <string name="added_to_queue_simple">キューに追加しました：%1$s</string>
     <string name="playing_next_simple">次に再生：%1$s</string>
-    <string name="failed_to_request_permission">権限のリクエストに失敗しました：%1$s</string>
     <string name="unexpected_error">予期しないエラー：%1$s</string>
     <string name="album_artwork_description">%1$sのアルバムアートワーク</string>
     <string name="error_fetching_artwork">アートワークの取得エラー：%1$s</string>
@@ -2466,7 +2455,6 @@
     <string name="audio_routing_system">システム強制</string>
     <string name="audio_routing_system_desc">標準のプラットフォーム音声ルーティングを強制します。</string>
     <string name="expressiveplayerscreen_artwork_auto_fetched">アートワークを自動取得しました</string>
-    <string name="expressiveplayerscreen_embed_in_file">ファイルに埋め込む</string>
     <string name="expressiveplayerscreen_keep_library_only">ライブラリのみに保持</string>
     <string name="onboarding_configure_desc">この端末に保存された音声を再生するか、自分のサーバーからストリーミングしてください。</string>
     <string name="widget_tip_stats_widget">統計ウィジェットに表示する期間と下部のバッジを選択してください</string>
@@ -2814,8 +2802,6 @@
     <string name="content_desc_edit_image">画像を編集</string>
     <string name="content_desc_artwork_preview">アートワークのプレビュー</string>
     <string name="materialplayerscreen_canvas">キャンバス</string>
-    <string name="expressiveplayerscreen_artwork_auto_fetched_msg">オンラインのアートワークが「%1$s」用にライブラリへ自動適用されました。このアートワークをディスク上の音声ファイルに埋め込みますか？</string>
-    <string name="expressiveplayerscreen_artwork_embedded_toast">アートワークをディスク上のファイルに埋め込みました！</string>
     <string name="expressiveplayerscreen_artwork_applied_toast">アートワークをライブラリに適用しました！</string>
     <string name="expressiveplayerscreen_artwork_applied">アートワークを適用しました！</string>
     <string name="expressiveplayerscreen_no_artwork_found">この曲のアートワークが見つかりません</string>
@@ -3215,15 +3201,6 @@
     <string name="share_lyrics_randomize">カードのスタイルをランダム化</string>
     <string name="share_lyrics_unavailable">この曲の歌詞が見つかりません</string>
     <string name="duplicate_tracks_title">重複する曲</string>
-    <string name="duplicate_tracks_no_duplicates">重複は見つかりませんでした</string>
-    <plurals name="duplicate_tracks_no_duplicates_desc">
-        <item quantity="one">The %1$d track in your library is a unique copy.</item>
-        <item quantity="other">ライブラリ内の%1$d曲はすべて重複のないコピーです。</item>
-    </plurals>
-    <string name="duplicate_tracks_delete_title">重複コピーを削除しますか？</string>
-    <string name="duplicate_tracks_delete_message">「%1$s」（%2$s）を端末から削除しますか？</string>
-    <string name="duplicate_tracks_cd_delete">重複を削除</string>
-    <string name="duplicate_tracks_cd_best_copy">最高音質のコピー</string>
     <string name="audio_bookmarks_title">ブックマーク</string>
     <string name="audio_bookmarks_cd_delete">ブックマークを削除</string>
     <string name="signal_path_title">信号経路</string>
