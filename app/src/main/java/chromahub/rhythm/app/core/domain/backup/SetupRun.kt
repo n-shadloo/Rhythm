@@ -43,7 +43,7 @@ internal data class SetupJob(
     val detail: String? = null
 )
 
-internal val SetupJob.finished get() = outcome in setOf("verified", "kept", "excluded", "no-match", "unsupported")
+internal val SetupJob.finished get() = outcome in setOf("verified", "kept", "excluded", "no-match", "unsupported", "deferred")
 
 @Dao
 internal abstract class SetupDao {
@@ -131,9 +131,12 @@ internal abstract class SetupDao {
             selected.checkpoint == if (source == null) "original" else "active")
         val all = jobs()
         check(expected.enrollment == fingerprint(all) && all.isNotEmpty())
+        val deferred = source != null && all.single { it.name == "source" }.detail == "defer-analysis"
         check(all.all {
             it.runId == expected.id && it.revision == revision && when (it.outcome) {
                 "verified" -> true
+                "deferred" -> deferred && it.parent == "scan" &&
+                    (it.name.startsWith("quality/") || it.name == "duplicates")
                 "unsupported" -> it.name.startsWith("quality/")
                 "excluded", "no-match", "kept" -> it.name.substringBefore('/') in
                     setOf("lyrics", "review", "duplicates", "export", "identify", "cover")

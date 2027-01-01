@@ -1,6 +1,12 @@
 package chromahub.rhythm.app
 
 import android.content.ContentValues
+import chromahub.rhythm.app.core.domain.backup.checkReferences
+import chromahub.rhythm.app.features.local.data.database.entity.PlaylistEntity
+import chromahub.rhythm.app.features.local.data.database.entity.PlaylistSongEntity
+import chromahub.rhythm.app.features.local.data.database.entity.Recording
+import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
+import chromahub.rhythm.app.features.local.data.repository.PlaylistStore
 import android.os.Bundle
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
@@ -15,6 +21,7 @@ import androidx.media3.common.Player
 import chromahub.rhythm.app.features.local.data.database.entity.toSong
 import chromahub.rhythm.app.features.local.data.database.entity.toEntity
 import chromahub.rhythm.app.infrastructure.service.player.Release
+import chromahub.rhythm.app.core.domain.scan.setupStopCode
 import chromahub.rhythm.app.core.domain.scan.decide
 import chromahub.rhythm.app.core.domain.scan.reviewTarget
 import chromahub.rhythm.app.core.domain.scan.undoReview
@@ -167,6 +174,12 @@ class InitialSetupAndroidTest {
             assertEquals(0, dao.settle(job.name, "other", "one", "verified"))
             assertEquals(1, dao.settle(job.name, run.id, "one", "verified"))
         }
+        for (name in listOf("quality/7", "duplicates", "history")) {
+            val db = session.catalog.openHelper.writableDatabase
+            db.execSQL("UPDATE setup_job SET outcome='deferred' WHERE name=?", arrayOf(name))
+            assertThrows(IllegalStateException::class.java) { dao.publish(run, "one", null) }
+            db.execSQL("UPDATE setup_job SET outcome='verified' WHERE name=?", arrayOf(name))
+        }
         // With all other work verified, withhold just the final receipt of each producer.
         for (job in jobs) {
             session.catalog.openHelper.writableDatabase.execSQL(
@@ -181,6 +194,21 @@ class InitialSetupAndroidTest {
         assertEquals(start.id, dao.admitted("here", null)?.id)
         assertNull(dao.admitted("copied", null))
         assertThrows(IllegalStateException::class.java) { dao.publish(run, "one", null) }
+    }
+
+    @Test fun interruptedHistoryShowsOnlyTheCheckpointAndResumes() = fixture { db, session ->
+        isolate(context)
+        val setup = InitialSetup(context, db, session, { "one" }, progress = {
+            if (it.job == "history") throw java.io.IOException("private file name")
+        })
+        val failure = runCatching { setup.start(false) }.exceptionOrNull()
+        assertEquals("H1-IO", setupStopCode(setup.checkpoint, failure as Exception))
+        assertEquals("audio-ACCESS", setupStopCode("audio/private-id", SecurityException("private path")))
+        assertEquals("start-CHECK", setupStopCode("private title", IllegalStateException("private value")))
+        assertNull(installedRun(context))
+        val id = session.catalog.setup().run()!!.id
+        assertEquals(id, InitialSetup(context, db, session, { "one" }).start(false).id)
+        assertEquals(id, installedRun(context)?.id)
     }
 
     @Test fun unavailableVolumeKeepsTheOriginalSourceChoiceAndRun() = fixture { db, session ->
@@ -221,6 +249,38 @@ class InitialSetupAndroidTest {
         assertEquals(final, InitialSetup(context, db, session, progress = { error("replayed") }).start(false))
         context.noBackupFilesDir.resolve("installation").writeText("another")
         assertNull(installedRun(context))
+    }
+
+    @Test fun officialMissingSlotIsPreservedButNeverPlayable() = fixture { db, session ->
+        val source = RestoreGeneration(context, temp.newFolder("official"))
+        isolate(source)
+        source.filesDir.mkdirs()
+        val file = source.read { library ->
+            val playlists = library.playlistDao()
+            playlists.insertPlaylist(PlaylistEntity("owner", "Old", 1, 2, null))
+            playlists.insertPlaylistSongs(listOf(PlaylistSongEntity("owner", "42", 0)))
+            // A broken reference without a preserved recording must still block setup.
+            assertTrue(runCatching { checkReferences(source, library) }.isFailure)
+            val song = SongEntity("42", "Absent", "Artist", "Album", "7", 90000,
+                "unavailable:42", null, 1, 0, null, 1000, 1000, null, null, null, null, null,
+                path = "/storage/emulated/0/Music/Absent.flac")
+            library.recordingDao().insert(listOf(Recording(song, null, 1000, "official_missing", "unresolved", 1, 1)))
+            checkReferences(source, library)
+            ForkArchive.publish(temp.root, "synthetic") {
+                SnapshotCapture(source, library).capture(it, null) { null }
+            }.file
+        }
+        file.inputStream().use { session.restore(it, "synthetic") }
+        val run = InitialSetup(context, db, session, { "one" }).start(false)
+        assertEquals(run, installedRun(context))
+        RestoreGeneration(context, RestoreSession.directory(context).resolve(run.id)).read { library ->
+            val list = PlaylistStore(library).read("owner").single()
+            assertEquals(1, list.unavailableCount)
+            assertTrue(list.songs.isEmpty())
+            assertEquals(listOf("42"), library.playlistDao().getSongIdsForPlaylist("owner"))
+            assertEquals("Absent", library.recordingDao().recording("42")?.song?.title)
+            assertNull(library.recordingDao().binding("42"))
+        }
     }
 
     @Test fun sealedImportOpensOnlyItsVerifiedCopyAndReexportsWithoutAuthority() = fixture { db, session ->
@@ -423,6 +483,29 @@ class InitialSetupAndroidTest {
         repeat(2) { assertTrue(refresh().none { it.path?.contains("incremental-${temp.root.name}") == true }) }
         assertEquals("synthetic", privateLyrics.readText())
         assertEquals(preserved, copies())
+    }
+
+    @Test fun deferredImportSurvivesRestartAndStillVerifiesTheTrack() = withAudio { db, session, _ ->
+        val source = RestoreGeneration(context, temp.newFolder("snapshot"))
+        source.filesDir.mkdirs()
+        isolate(source)
+        val file = source.read { library ->
+            MediaScanEngine(source, library, AppSettings(source, setup = true)).performScan().single()
+            ForkArchive.publish(temp.root, "synthetic") { SnapshotCapture(source, library).capture(it, null) { null } }.file
+        }
+        file.inputStream().use { session.restore(it, "synthetic") }
+        val interrupted = runCatching {
+            InitialSetup(context, db, session).start(false, budget = 1, deferAnalysis = true)
+        }
+        assertTrue(interrupted.exceptionOrNull() is chromahub.rhythm.app.core.domain.backup.SetupContinuation)
+        assertNull(installedRun(context))
+        val final = InitialSetup(context, db, session).start(false)
+        assertEquals(final, installedRun(context))
+        val jobs = session.catalog.setup().jobs()
+        assertEquals(listOf("duplicates", "quality"), jobs.filter { it.outcome == "deferred" }
+            .map { it.name.substringBefore('/') })
+        for (step in listOf("history", "scan", "audio", "playlists", "queue", "verify"))
+            assertEquals("verified", jobs.single { it.name.substringBefore('/') == step }.outcome)
     }
 
     @Test fun activeArchiveRebindsVerifiedBytesWithoutInheritingAuthority() = withAudio { db, session, _ ->

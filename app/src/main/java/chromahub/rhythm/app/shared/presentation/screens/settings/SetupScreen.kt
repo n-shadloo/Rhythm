@@ -1,5 +1,8 @@
 package chromahub.rhythm.app.shared.presentation.screens.settings
 
+import chromahub.rhythm.app.ui.theme.RhythmTheme
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.text.font.FontWeight
 import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -42,6 +45,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import chromahub.rhythm.app.R
 import chromahub.rhythm.app.core.domain.scan.RecordingWorker
+import chromahub.rhythm.app.core.domain.scan.SetupStopped
 import chromahub.rhythm.app.core.domain.backup.RestoreGeneration
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
 import chromahub.rhythm.app.core.domain.backup.SetupProgress
@@ -67,7 +71,8 @@ internal data class SetupUi(
     val progress: SetupProgress? = null,
     val review: Boolean = false,
     val accept: Boolean = false,
-    val ready: SetupRun? = null
+    val ready: SetupRun? = null,
+    val canPause: Boolean = false
 )
 
 internal class SetupModel(application: Application) : AndroidViewModel(application) {
@@ -81,14 +86,17 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
     init { operate() }
 
     fun operate(uri: Uri? = null, password: String = "", start: Boolean = false,
-                keep: String? = null, reset: Boolean = false, metadata: Boolean = false) {
+                keep: String? = null, reset: Boolean = false,
+                deferAnalysis: Boolean = false) {
         ui.value = SetupUi()
         viewModelScope.launch(Dispatchers.IO) {
             operations.withLock {
                 try {
                     RestoreSession.directory(app).mkdirs()
-                    RecordingWorker.awaitSetup(app, start, keep, metadata) {
-                        ui.value = SetupUi(progress = it, running = true)
+                    RecordingWorker.awaitSetup(app, start, keep, deferAnalysis, waiting = {
+                        ui.value = ui.value.copy(canPause = true)
+                    }) {
+                        ui.value = SetupUi(progress = it, running = true, canPause = true)
                     }
                     val original = RhythmDatabase.openLibrary(app)
                     try {
@@ -114,7 +122,8 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
                                 held != null -> app.getString(if (held.outcome == "review") R.string.setup_review else R.string.setup_offline)
                                 run?.published != null -> app.getString(R.string.setup_complete,
                                     jobs.count { it.outcome == "no-match" }, jobs.count { it.outcome == "kept" },
-                                    jobs.count { it.outcome == "unsupported" })
+                                    jobs.count { it.outcome == "unsupported" }) +
+                                    if (jobs.any { it.outcome == "deferred" }) "\n" + app.getString(R.string.setup_deferred) else ""
                                 run != null -> app.getString(R.string.setup_count, done, jobs.size - done)
                                 else -> session.summary(app, R.string.setup_selected).first
                             }
@@ -139,7 +148,7 @@ internal class SetupModel(application: Application) : AndroidViewModel(applicati
                         else -> R.string.setup_problem
                     }
                     ui.value = ui.value.copy(busy = false, blocked = true, running = start,
-                        message = app.getString(message))
+                        message = app.getString(message) + if (e is SetupStopped) "\n[${e.code}]" else "")
                 }
             }
         }
@@ -173,7 +182,6 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
     val model = viewModel<SetupModel>()
     val ui by model.ui.collectAsState()
     val password = remember { TextFieldState() }
-    var metadata by remember { mutableStateOf(false) }
     var access by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         access = context.checkSelfPermission(audioPermission) == PackageManager.PERMISSION_GRANTED
@@ -183,28 +191,38 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) model.operate(uri, password.text.toString())
     }
-    MaterialTheme {
+    RhythmTheme {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(stringResource(R.string.setup_heading), Modifier.semantics { heading() },
-                    style = MaterialTheme.typography.headlineMedium)
-                Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                    ui.progress?.let {
-                        Text(stringResource(phase(it.job)))
-                        it.title?.let { title -> Text(title) }
-                        Text(stringResource(R.string.setup_count, it.done, it.total - it.done))
+                    style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+                Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Column(Modifier.padding(20.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ui.progress?.let {
+                            Text(stringResource(phase(it.job)), style = MaterialTheme.typography.titleMedium)
+                            if (it.total > 0) androidx.compose.material3.LinearProgressIndicator(
+                                progress = { it.done.toFloat() / it.total }, modifier = Modifier.fillMaxWidth())
+                            it.title?.let { title -> Text(title) }
+                            Text(stringResource(R.string.setup_count, it.done, it.total - it.done))
+                        }
+                        if (ui.message.isNotEmpty()) Text(ui.message)
+                        else if (ui.progress == null) Text(stringResource(R.string.restore_checking))
                     }
-                    if (ui.message.isNotEmpty()) Text(ui.message)
-                    else if (ui.progress == null) Text(stringResource(R.string.restore_checking))
                 }
                 val ready = ui.ready
                 if (ready != null) {
-                    Button(onClick = { open(ready) }) { Text(stringResource(R.string.setup_open)) }
+                    Button(modifier = Modifier.fillMaxWidth(), onClick = { open(ready) }) { Text(stringResource(R.string.setup_open)) }
+                } else if (ui.busy && ui.canPause) {
+                    TextButton(onClick = { RecordingWorker.pauseSetup(context) }) {
+                        Text(stringResource(R.string.setup_pause))
+                    }
                 } else if (!ui.busy) {
                     if (!access) {
                         Text(stringResource(R.string.setup_access))
-                        Button(onClick = { grant.launch(audioPermission) }) { Text(stringResource(R.string.setup_audio)) }
+                        Button(modifier = Modifier.fillMaxWidth(), onClick = { grant.launch(audioPermission) }) { Text(stringResource(R.string.setup_audio)) }
                         TextButton(onClick = {
                             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", context.packageName, null)))
@@ -212,13 +230,10 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
                     }
                     if (!ui.running) {
                         Text(stringResource(R.string.setup_local))
-                        androidx.compose.material3.FilterChip(selected = metadata, onClick = { metadata = !metadata },
-                            label = { Text(stringResource(R.string.setup_musicbrainz)) })
-                        Text(stringResource(if (metadata) R.string.setup_musicbrainz_detail else R.string.setup_local_only))
-                        Text(stringResource(R.string.lookup_rights))
+                        Text(stringResource(R.string.setup_local_only))
                     }
                     if (!ui.blocked || ui.running) {
-                        Button(enabled = access, onClick = { model.operate(start = true, metadata = metadata) }) {
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = access, onClick = { model.operate(start = true) }) {
                             Text(stringResource(when {
                                 ui.running -> R.string.setup_resume
                                 ui.imported -> R.string.setup_import
@@ -226,13 +241,19 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
                             }))
                         }
                     }
+                    if (ui.imported && !ui.running && !ui.blocked) {
+                        Text(stringResource(R.string.setup_defer_detail))
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = access, onClick = { model.operate(start = true, deferAnalysis = true) }) {
+                            Text(stringResource(R.string.setup_defer))
+                        }
+                    }
                     if (ui.accept) {
-                        Button(enabled = access, onClick = {
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = access, onClick = {
                             model.operate(start = true, keep = "accept/${ui.progress?.job}")
                         }) { Text(stringResource(R.string.setup_accept)) }
                     }
                     if (ui.review) {
-                        Button(enabled = access, onClick = {
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = access, onClick = {
                             model.operate(start = true, keep = ui.progress?.job)
                         }) { Text(stringResource(when (ui.progress?.job?.substringBefore('/')) {
                             "duplicates" -> R.string.setup_separate
@@ -241,14 +262,18 @@ internal fun SetupScreen(open: (SetupRun) -> Unit) {
                         })) }
                     }
                     if (!ui.running && !ui.imported) {
-                        OutlinedSecureTextField(state = password,
+                        OutlinedSecureTextField(state = password, modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.large,
                             label = { Text(stringResource(R.string.backup_passphrase_label)) })
-                        Button(onClick = { picker.launch(arrayOf("*/*")) }) {
+                        Button(modifier = Modifier.fillMaxWidth(), onClick = { picker.launch(arrayOf("*/*")) }) {
                             Text(stringResource(R.string.settings_restore_file))
                         }
                     }
                     if (ui.blocked || ui.imported || ui.running) {
-                        TextButton(onClick = { model.operate(reset = true) }) {
+                        TextButton(onClick = {
+                            password.edit { replace(0, length, "") }
+                            model.operate(reset = true)
+                        }) {
                             Text(stringResource(R.string.setup_reset))
                         }
                     }

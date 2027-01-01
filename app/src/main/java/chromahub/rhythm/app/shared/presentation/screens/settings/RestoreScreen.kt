@@ -1,5 +1,8 @@
 package chromahub.rhythm.app.shared.presentation.screens.settings
 
+import chromahub.rhythm.app.ui.theme.RhythmTheme
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.ui.text.font.FontWeight
 import android.content.Context
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.R
 import chromahub.rhythm.app.shared.presentation.screens.HistoryReview
 import chromahub.rhythm.app.core.domain.backup.RestoreSession
+import chromahub.rhythm.app.core.domain.backup.officialGaps
+import chromahub.rhythm.app.core.domain.backup.countRecords
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
 import kotlinx.coroutines.CancellationException
@@ -84,8 +89,13 @@ internal suspend fun RestoreSession.summary(context: Context, selectedMessage: I
         }
         val settings = scope.getSharedPreferences("rhythm_preferences", 0).all.size
         val files = scope.filesDir.walkTopDown().count { it.isFile }
-        context.getString(R.string.restore_counts, songs, db.listeningStatsDao().getSpanCount(),
+        val summary = context.getString(R.string.restore_counts, songs, db.listeningStatsDao().getSpanCount(),
             db.playlistDao().getAllPlaylists().size, settings, files)
+        val gaps = db.officialGaps()
+        val slots = db.playlistDao().getAllPlaylists().flatMap { db.playlistDao().getSongIdsForPlaylist(it.id) }
+        val history = scope.filesDir.resolve("playback_history.json")
+        val events = if (history.isFile) countRecords(history.bufferedReader()) else 0L
+        summary + context.getString(R.string.restore_history_slots, events, slots.size, slots.count { it in gaps })
     }
     return context.getString(message) + details to (state.active != null)
 }
@@ -145,18 +155,22 @@ internal fun RestoreScreen() {
             }
         }
     }
-    MaterialTheme {
+    RhythmTheme {
         Surface(Modifier.fillMaxSize()) {
             Column(
                 Modifier.safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                Text(stringResource(R.string.restore_review), style = MaterialTheme.typography.headlineMedium)
+                Text(stringResource(R.string.restore_review), style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
                 Text(stringResource(R.string.restore_paused))
-                Text(if (busy) stringResource(R.string.restore_checking) else message)
-                OutlinedSecureTextField(state = password, enabled = !busy,
+                Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge,
+                    color = MaterialTheme.colorScheme.surfaceContainer) {
+                    Text(if (busy) stringResource(R.string.restore_checking) else message, Modifier.padding(20.dp))
+                }
+                OutlinedSecureTextField(state = password, modifier = Modifier.fillMaxWidth(),
+                            shape = MaterialTheme.shapes.large, enabled = !busy,
                     label = { Text(stringResource(R.string.backup_passphrase_label)) })
-                Button(enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) {
+                Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = { picker.launch(arrayOf("*/*")) }) {
                     Text(stringResource(R.string.settings_restore_file))
                 }
                 if (legacy && !busy) {
@@ -167,7 +181,7 @@ internal fun RestoreScreen() {
                     )
                 }
                 if (ready) {
-                    Button(enabled = !busy && password.text.isNotBlank(), onClick = {
+                    Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && password.text.isNotBlank(), onClick = {
                         destination.launch("Rhythm-${System.currentTimeMillis()}.rhythm-personal")
                     }) { Text(stringResource(R.string.snapshot_export)) }
                 }

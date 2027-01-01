@@ -6,7 +6,6 @@ import chromahub.rhythm.app.core.domain.scan.Decision
 import chromahub.rhythm.app.core.domain.scan.Review
 import chromahub.rhythm.app.core.domain.scan.decide
 import chromahub.rhythm.app.core.domain.scan.reviewTarget
-import chromahub.rhythm.app.core.domain.scan.tagIds
 import chromahub.rhythm.app.core.domain.scan.transferredReview
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.data.database.entity.SongEntity
@@ -21,14 +20,6 @@ internal class SetupReviews(
     private val context: Context, private val db: RhythmDatabase, settings: AppSettings, private val run: SetupRun
 ) {
     private val local = settings
-    private val releases by lazy {
-        val access = ProviderAccess(authorize = {
-            if (it != Purpose.MUSICBRAINZ || run.provider != "musicbrainz") Block.DISABLED
-            else settings.providers.connection(bulk = true, wifiOnly = true)
-        })
-        ReleaseLookup(access.client(Purpose.MUSICBRAINZ))
-    }
-
     suspend fun resolve(song: SongEntity, job: SetupJob, choice: String?): String {
         val target = checkNotNull(db.reviewTarget(context, song.id))
         val binding = checkNotNull(db.recordingDao().binding(song.id))
@@ -41,17 +32,8 @@ internal class SetupReviews(
         }
         if (choice == job.name && job.outcome in setOf("offline", "rights")) return "kept"
         val transferred = if (run.source != null && target.state.pending == null) db.transferredReview(target) else null
-        val offer = prior ?: target.state.pending ?: transferred ?: run {
-            if (run.provider == null) return "excluded"
-            check(CurrentAsset(context, db).resolve(song.id, binding.version) != null)
-            val editions = try {
-                releases.lookup(song, binding.tagIds())
-            } catch (e: java.io.IOException) {
-                throw SearchBlocked(false)
-            }
-            if (editions.isEmpty()) return "no-match"
-            editions.map { target.review(it, editions) }.firstOrNull { it.offers.isNotEmpty() } ?: return "verified"
-        }
+        // Retain decisions already in a restored library or interrupted setup.
+        val offer = prior ?: target.state.pending ?: transferred ?: return "excluded"
         if (prior == null || choice != job.name && choice != "accept/${job.name}")
             throw SearchBlocked(true, detail = Gson().toJson(offer))
         check(CurrentAsset(context, db).resolve(song.id, binding.version) != null)

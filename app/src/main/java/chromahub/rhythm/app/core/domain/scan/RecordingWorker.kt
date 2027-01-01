@@ -26,6 +26,31 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal class SetupStopped(val code: String) : IllegalStateException()
+
+// WorkManager persists output. Only fixed labels may cross this boundary.
+internal fun setupStopCode(checkpoint: String?, failure: Exception): String {
+    val step = when (val name = checkpoint?.substringBefore('/')) {
+        "history" -> "H1"
+        "source", "H2", "H3", "H4", "H5", "scan", "audio", "quality", "identify", "review",
+        "art", "cover", "lyrics", "duplicates", "artists", "playlists", "references", "queue",
+        "effects", "export", "preferences", "lookups", "verify" -> name
+        else -> "start"
+    }
+    val reason = when (failure) {
+        is android.database.sqlite.SQLiteFullException -> "FULL"
+        is android.database.sqlite.SQLiteException -> "SQL"
+        is SecurityException -> "ACCESS"
+        is java.io.FileNotFoundException -> "FILE"
+        is java.io.IOException -> "IO"
+        is ClassCastException -> "TYPE"
+        is IllegalArgumentException -> "DATA"
+        is IllegalStateException -> "CHECK"
+        else -> "OTHER"
+    }
+    return "$step-$reason"
+}
+
 class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         if (inputData.getBoolean("wake", false)) {
@@ -58,12 +83,14 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
     private suspend fun setup(): Result {
         if (RhythmApplication.installed) return Result.success()
         val app = applicationContext
+        var setup: InitialSetup? = null
         val original = RhythmDatabase.openLibrary(app)
         return try {
             RestoreSession(app, original).use { session ->
-                InitialSetup(app, original, session, metadata = inputData.getBoolean("metadata", false), progress = {
+                InitialSetup(app, original, session, progress = {
                     setProgressAsync(workDataOf("phase" to it.job.substringBefore('/'), "done" to it.done, "total" to it.total))
-                }).start(false, inputData.getString("keep"), budget = 4_096)
+                }).also { setup = it }.start(false, inputData.getString("keep"), budget = 4_096,
+                    deferAnalysis = inputData.getBoolean("deferAnalysis", false))
             }
             Result.success()
         } catch (next: SetupContinuation) {
@@ -71,7 +98,7 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 enqueue(app, inputData)
             } else {
                 val attempts = inputData.getInt("changes", 0)
-                if (attempts >= 2) return Result.success(workDataOf("blocked" to true))
+                if (attempts >= 2) return Result.success(workDataOf("blocked" to true, "code" to "verify-CHANGED"))
                 // Keep the durable source and grants, never replay an answer on a changed input.
                 enqueue(app, workDataOf("setup" to true, "changes" to attempts + 1))
             }
@@ -80,8 +107,8 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
             Result.success()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            Result.success(workDataOf("blocked" to true))
+        } catch (e: Exception) {
+            Result.success(workDataOf("blocked" to true, "code" to setupStopCode(setup?.checkpoint, e)))
         } finally {
             original.close()
         }
@@ -109,12 +136,19 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
         internal fun schedule(context: Context, after: Long = 0, startup: Boolean = false) =
             enqueue(context, androidx.work.Data.EMPTY, after, startup)
 
-        internal suspend fun awaitSetup(context: Context, start: Boolean, keep: String?, metadata: Boolean,
+        internal fun pauseSetup(context: Context) {
+            if (!RhythmApplication.installed) WorkManager.getInstance(context).cancelUniqueWork(QUEUE)
+        }
+
+        internal suspend fun awaitSetup(context: Context, start: Boolean, keep: String?,
+                                        deferAnalysis: Boolean, waiting: () -> Unit,
                                         progress: (SetupProgress) -> Unit) {
             val manager = WorkManager.getInstance(context)
             val prior = manager.getWorkInfosForUniqueWorkFlow(QUEUE).first().filter { it.state.isFinished }.map { it.id }.toSet()
-            if (start) enqueue(context, workDataOf("setup" to true, "keep" to keep, "metadata" to metadata))
+            if (start) enqueue(context, workDataOf("setup" to true, "keep" to keep,
+                "deferAnalysis" to deferAnalysis))
             val finished = manager.getWorkInfosForUniqueWorkFlow(QUEUE).first { infos ->
+                if (infos.any { !it.state.isFinished }) waiting()
                 val active = infos.firstOrNull { it.state == WorkInfo.State.RUNNING }
                 active?.progress?.let { data ->
                     data.getString("phase")?.let { phase ->
@@ -123,8 +157,11 @@ class RecordingWorker(context: Context, params: WorkerParameters) : CoroutineWor
                 }
                 infos.none { !it.state.isFinished }
             }
-            if (start) check(finished.none { it.id !in prior &&
-                (it.outputData.getBoolean("blocked", false) || it.state != WorkInfo.State.SUCCEEDED) })
+            InitialSetup.awaitIdle()
+            if (start) finished.firstOrNull { it.id !in prior &&
+                (it.outputData.getBoolean("blocked", false) || it.state == WorkInfo.State.FAILED) }?.let {
+                throw SetupStopped(it.outputData.getString("code") ?: "worker-STOP")
+            }
         }
 
         internal suspend fun drain(context: Context, db: RhythmDatabase, inventory: MediaInventory,

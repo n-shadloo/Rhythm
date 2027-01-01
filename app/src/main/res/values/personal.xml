@@ -24,13 +24,12 @@
     <string name="restore_overlap">These libraries may overlap. Both are preserved separately. No history was merged. Review the originals or use a blank installation.</string>
     <string name="restore_interrupted">Restore stopped before the switch. Choose the file again or return to the previous library.</string>
     <string name="restore_selected">Verified library selected for review. You can export it now. Pending submissions and playback remain inactive.</string>
+    <string name="restore_history_slots">\nHistory records · %1$d\nPlaylist entries · %2$d\nUnavailable entries kept in place · %3$d</string>
     <string name="restore_counts">\nSongs · %1$d\nListening spans · %2$d\nPlaylists · %3$d\nSettings · %4$d\nPrivate files · %5$d</string>
     <string name="restore_recheck">Check selected library again</string>
     <string name="restore_return">Return to previous library and close</string>
     <string name="setup_heading">Set up Rhythm Personal</string>
     <string name="setup_local">Playback is paused. Scan local audio and keep any existing library, or choose a Personal snapshot to verify before importing. Setup will not change your audio files.</string>
-    <string name="setup_musicbrainz">Review MusicBrainz matches</string>
-    <string name="setup_musicbrainz_detail">During setup, send song titles, artists and release identifiers to MusicBrainz over unmetered Wi-Fi. Review changes before saving them to the library.</string>
     <string name="setup_local_only">Local only. Online lookups are off. Your music and playlists stay on this device.</string>
     <string name="setup_offers">Suggested changes for %1$s\n%2$s</string>
     <string name="setup_protected"> (kept)</string>
@@ -47,6 +46,10 @@
     <string name="setup_settings">Open app settings</string>
     <string name="setup_fresh">Start fresh without a backup</string>
     <string name="setup_import">Use verified library</string>
+    <string name="setup_pause">Pause verification</string>
+    <string name="setup_defer_detail">For a faster import, verify the files, listening history, queue and playlists now. Leave audio quality and duplicate analysis for later. All copies stay separate.</string>
+    <string name="setup_defer">Import and defer analysis</string>
+    <string name="setup_deferred">Audio quality and duplicate analysis deferred. All copies kept separate.</string>
     <string name="setup_reset">Return to source selection</string>
     <string name="setup_resume">Resume verification</string>
     <string name="setup_count">Completed · %1$d  /  Remaining · %2$d</string>

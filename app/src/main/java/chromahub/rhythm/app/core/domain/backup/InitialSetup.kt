@@ -37,12 +37,14 @@ internal class InitialSetup(
     private val session: RestoreSession,
     private val revision: () -> String = { inventory(context) },
     private val lookup: (suspend (SongEntity) -> Boolean)? = null,
-    private val metadata: Boolean = false,
     private val progress: (SetupProgress) -> Unit = {}
 ) {
     private val dao = session.catalog.setup()
+    internal var checkpoint = "start"
+        private set
 
-    suspend fun start(search: Boolean, keep: String? = null, budget: Int = Int.MAX_VALUE): SetupRun = lock.withLock {
+    suspend fun start(search: Boolean, keep: String? = null, budget: Int = Int.MAX_VALUE,
+                      deferAnalysis: Boolean = false): SetupRun = lock.withLock {
         val state = session.state()
         check(state.pending == null && state.checkpoint in setOf("active", "original"))
         val before = dao.run()
@@ -58,7 +60,7 @@ internal class InitialSetup(
         val token = UUID.fromString(identity.readText()).toString()
         if (before?.published != null) return checkNotNull(installedRun(context))
         var run = before ?: SetupRun(installation = token, source = state.active, search = search,
-            cutoff = System.currentTimeMillis(), revision = "", provider = if (metadata) "musicbrainz" else null).also(dao::begin)
+            cutoff = System.currentTimeMillis(), revision = "", provider = null).also(dao::begin)
         check(run.installation == token && run.source == state.active)
         val input = revision()
         check(input.isNotEmpty())
@@ -77,6 +79,7 @@ internal class InitialSetup(
             if (job.finished) return
             if (remaining-- <= 0 || budget != Int.MAX_VALUE && android.os.SystemClock.elapsedRealtime() >= deadline)
                 throw SetupContinuation()
+            checkpoint = name.substringBefore('/')
             if (name != "verify") progress(SetupProgress(name, done, jobs.size, title))
             val result = try {
                 action()
@@ -95,10 +98,11 @@ internal class InitialSetup(
 
         val target = if (run.source == null) null else RestoreGeneration(context,
             RestoreSession.directory(context).resolve(run.id).apply { mkdirs() })
-        work("source") {
+        work("source", receipt = { if (deferAnalysis && target != null) "defer-analysis" else null }) {
             if (target != null) session.selected { source, _ -> source.copyLibrary(target) }
             "verified"
         }
+        val deferred = target != null && jobs.getValue("source").detail == "defer-analysis"
         val scope = target ?: context
         if (target != null) check(target.root.resolve("library.db").isFile)
         val db = target?.database() ?: original
@@ -115,11 +119,15 @@ internal class InitialSetup(
                 if (target != null) session.selected { source, sourceDb ->
                     verifyPreservation(source, sourceDb, target, db)
                 }
+                checkpoint = "H2"
                 checkHistory(scope, db, run.cutoff, run.zone)
+                checkpoint = "H3"
                 history.activate(scope, zone, run.cutoff)
+                checkpoint = "H4"
                 db.prepareReaders(scope, settings, run.cutoff)
                 "verified"
             }
+            checkpoint = "H5"
             run = dao.pin(run, db.setupBaseline(scope, run))
             val generation = "${run.id}/$input"
             work("scan") {
@@ -148,11 +156,11 @@ internal class InitialSetup(
             val reviews = SetupReviews(scope, db, settings, run)
             for (song in initial) {
                 work("quality/${song.id}", song.title) {
+                    if (deferred) return@work "deferred"
                     val binding = checkNotNull(db.recordingDao().binding(song.id))
                     if (LocalFingerprints.measure(scope, db, binding) == null) "unsupported" else "verified"
                 }
                 work("identify/${song.id}", song.title) {
-                    // Fingerprint submission requires credentials and its own grant after setup.
                     "excluded"
                 }
                 val review = "review/${song.id}"
@@ -204,6 +212,7 @@ internal class InitialSetup(
             }
             val songs = db.songDao().getAllSongs().sortedBy { it.id }
             work("duplicates") {
+                if (deferred) return@work "deferred"
                 val groups = DuplicateScan(scope, db).scan(inputs.keys) {}
                 val summary = groups.joinToString("\n") { group -> group.songs.joinToString(" · ") { it.title } }
                 if (groups.isEmpty()) "verified"
@@ -257,6 +266,7 @@ internal class InitialSetup(
                 }
                 "verified"
             }
+            checkpoint = "verify"
             progress(SetupProgress("verify", done, jobs.size))
             if (target != null) session.selected { source, sourceDb ->
                 verifyPreservation(source, sourceDb, target, db)
@@ -302,6 +312,9 @@ internal class InitialSetup(
 
     companion object {
         private val lock = Mutex()
+
+        // WorkManager can report cancellation before the worker has released its database.
+        suspend fun awaitIdle() = lock.withLock { Unit }
     }
 }
 
