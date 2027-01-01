@@ -195,7 +195,7 @@ fun DuplicateTracksSheet(songs: List<Song>, onPlaySong: (Song) -> Unit, onDismis
                     }
                 } else {
                     items(operations, key = { it.id }) { op ->
-                        Card(Modifier.fillMaxWidth()) {
+                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
                             Column(Modifier.padding(16.dp)) {
                                 Text(when (op.state) {
                                     "active" -> "Preferred audio active · originals backed up"
@@ -251,18 +251,23 @@ fun DuplicateTracksSheet(songs: List<Song>, onPlaySong: (Song) -> Unit, onDismis
                         }
                     }
                     items(groups, key = { it.copies.first().id }) { group ->
-                        Card(Modifier.fillMaxWidth()) {
+                        Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp)) {
                             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text(group.comparison.reason, style = MaterialTheme.typography.titleSmall)
+                                Text(if (group.listenFirst != null) "Similar audio · compare both before deciding"
+                                else group.comparison.reason, style = MaterialTheme.typography.titleSmall)
                                 group.copies.forEach { copy ->
                                     val audio = copy.audio
-                                    Text("${copy.song.artist} — ${copy.song.title}")
+                                    Text("${copy.song.artist} — ${copy.song.title}", style = MaterialTheme.typography.titleMedium)
                                     Text(copy.song.path ?: copy.song.uri.toString(), style = MaterialTheme.typography.bodySmall)
                                     if (audio != null) Text("${audio.codec} · ${audio.rate} Hz · ${audio.channels} ch · " +
                                         "${audio.bitsPerSecond / 1000} kbps measured" +
                                         if (audio.lossless && (audio.narrow || audio.precision < 16))
                                             " · Possible limited bandwidth or padded bits" else "")
                                     if (group.recommendedKeepId == copy.id) Text("Verified improvement")
+                                    if (group.listenFirst == copy.id) Text(
+                                        if (audio?.lossless == true) "Listen first · lossless format"
+                                        else "Listen first · higher measured bitrate",
+                                        color = MaterialTheme.colorScheme.primary)
                                     TextButton(enabled = !busy, onClick = { onPlaySong(copy.song) }) { Text("Listen") }
                                 }
                                 val arrival = runCatching { AudioChoice.arrival(group) }.getOrNull()

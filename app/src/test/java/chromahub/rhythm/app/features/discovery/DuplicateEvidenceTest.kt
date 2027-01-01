@@ -47,6 +47,24 @@ class DuplicateEvidenceTest {
         return Copy(song, 1, AssetBinding(id, 1, asset, 1, null, true), TagIds("performance", "release", "track"), data, confirmedEdition = true)
     }
 
+    @Test fun similarEncodesOfferOnlyAListeningSuggestion() {
+        val full = audio(16).copy(clipped = false, narrow = false, fingerprint = "low")
+        val low = copy("a", full.copy(codec = "audio/mpeg", bitsPerSecond = 128000))
+        val high = copy("b", full.copy(codec = "audio/mpeg", bitsPerSecond = 320000, pcm = "different",
+            reduced8 = "other", fingerprint = "high", frames = full.frames + 100))
+        fun group(other: Copy) = DuplicateFinder.index(listOf(low,
+            other.copy(song = other.song.copy(title = low.song.title)))).single()
+        assertEquals(high.id, group(high).listenFirst)
+        assertNull(group(high).recommendedKeepId)
+        assertFalse(group(high).comparison.equivalent)
+        assertEquals(high.id, group(high.copy(audio = high.audio!!.copy(codec = "audio/flac"))).listenFirst)
+        assertNull(group(high.copy(audio = high.audio.copy(bitsPerSecond = 129000))).listenFirst)
+        assertNull(group(high.copy(audio = high.audio.copy(clipped = true))).listenFirst)
+        assertNull(group(high.copy(song = high.song.copy(album = "Live"))).listenFirst)
+        assertNull(group(high.copy(audio = high.audio.copy(regions =
+            full.regions.map { it.copy(left = 0, right = 0) }))).listenFirst)
+    }
+
     @Test fun fullProgramDerivativesWithPaddingHaveOneDirectWinnerRegardlessOfNominalRate() {
         val source = copy("z", audio(16, 290, 513))
         val a = copy("a", audio(8))
