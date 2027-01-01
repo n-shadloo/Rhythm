@@ -5292,17 +5292,13 @@ private fun FloatingNavSearchButton(
 internal fun NavGraphBuilder.statsDetail(
     nav: androidx.navigation.NavController, repo: PlaybackStatsRepository, settings: AppSettings
 ) {
-    composable(STATS_DETAIL, arguments = listOf(navArgument("song") {
-        type = NavType.StringType
-        nullable = true
-        defaultValue = null
-    })) { entry ->
+    composable(STATS_DETAIL) { entry ->
         val args = requireNotNull(entry.arguments)
         val hours by settings.useHoursInTimeFormat.collectAsState()
         SlideUpCornerWrapper {
             StatsDetail(nav, repo, CategoryDimension.valueOf(requireNotNull(args.getString("category"))),
                 requireNotNull(args.getString("period")), StatsOrder.valueOf(requireNotNull(args.getString("order"))),
-                args.getString("song"), hours)
+                hours)
         }
     }
 }

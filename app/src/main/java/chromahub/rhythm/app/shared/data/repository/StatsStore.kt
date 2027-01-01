@@ -198,8 +198,11 @@ internal class StatsStore(private val context: Context, val db: RhythmDatabase, 
             val edge = split?.start(zone)
             if (edge != null) entries.removeAll { it.end <= edge && (it.qualification ?: Long.MIN_VALUE) < edge }
             val catalog = db.recordingDao()
-            for (chunk in tags.keys.filter { it.startsWith("local_") }.chunked(450)) {
+            for (chunk in tags.keys.chunked(450)) {
                 for (record in catalog.forStats(chunk)) {
+                    // Only an explicitly migrated, verified recording may supply
+                    // credits for an old ID. A matching provider ID is insufficient.
+                    if (!record.song.id.startsWith("local_") && record.dateSource != "official_export") continue
                     tags[record.song.id] = Credits(record.song)
                     if (record.status == "active") available.add(record.song.id)
                     if (record.status == "deleted") deleted.add(record.song.id)

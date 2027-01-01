@@ -77,12 +77,69 @@ class StatsNavigationAndroidTest {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     StatsResults(repo, period, StatsOrder.DURATION) {
                         CategoryMetricsSection(it.stats, category, { next -> category = next }, true,
-                            { selected, song -> controller.openStats(selected, period, StatsOrder.DURATION, song) })
+                            { selected -> controller.openStats(selected, period, StatsOrder.DURATION) })
                     }
                 }
             }
             statsDetail(controller, repo, AppSettings.getInstance(app))
         }
+    }
+
+    @Test fun originalOverviewKeepsTheMusicAndDropsDiagnosticLabels() {
+        assertEquals(StatsTab.TODAY, overviewRanges.first())
+        assertEquals(listOf(StatsTab.TODAY, StatsTab.WEEK, StatsTab.MONTH, StatsTab.YEAR, StatsTab.ALL_TIME, StatsTab.CUSTOM), overviewRanges)
+        val data = runBlocking { repo.year(2024) }
+        compose.setContent {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                ListeningOverviewCard(data, null, true)
+                OverviewCategories(data, emptyList(), true) { }
+            }
+        }
+        await(hasText("Track 103"))
+        compose.onNodeWithText("Track 104").assertDoesNotExist()
+        for (text in listOf("Days covered", "Partial history", " ms", "Available", "See all", "Album artists"))
+            compose.onAllNodes(hasText(text, substring = true)).assertCountEquals(0)
+        compose.onNodeWithText("Artists").performScrollTo().performClick()
+        await(hasText(app.getString(R.string.settings_top_artists)))
+        compose.onNodeWithText("Albums").performScrollTo().performClick()
+        await(hasText("Top Albums"))
+        compose.onAllNodes(hasScrollToIndexAction())[0].performScrollToIndex(3)
+        compose.onNodeWithText("Genres").performScrollTo().performClick()
+        await(hasText("Top Genres"))
+    }
+
+    @Test fun seeMoreFromStandardOverviewKeepsThePeriodAndLoadsTheLastRank() {
+        compose.setContent {
+            val controller = rememberNavController()
+            nav = controller
+            NavHost(controller, "overview") {
+                composable("overview") {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        StatsResults(repo, period, StatsOrder.DURATION) {
+                            OverviewCategories(it.stats, emptyList(), true, open = { category ->
+                                controller.openStats(category, period, StatsOrder.DURATION)
+                            })
+                        }
+                    }
+                }
+                statsDetail(controller, repo, AppSettings.getInstance(app))
+            }
+        }
+        await(hasText("Track 103"))
+        compose.onNodeWithText("Track 104").assertDoesNotExist()
+        compose.onNodeWithText("See more").performScrollTo().performClick()
+        await(hasTestTag("stats-list"))
+        compose.onNodeWithTag("stats-list").performScrollToIndex(101)
+        await(hasContentDescription("Rank 102") and hasText("Track 200"))
+        compose.onNodeWithText("Track 200").assertHasNoClickAction()
+        compose.onNodeWithText("2024-02-28 – 2024-03-01").assertExists()
+        compose.runOnIdle { nav.popBackStack() }
+        await(hasText("See more"))
+        compose.onNodeWithText("Artists").performScrollTo().performClick()
+        await(hasText(app.getString(R.string.settings_top_artists)))
+        compose.onNodeWithText("See more").performScrollTo().performClick()
+        await(hasTestTag("stats-list"))
+        compose.onNodeWithText(app.getString(CategoryDimension.ARTIST.title)).assertExists()
     }
 
     @Test fun previewOpensAllRanks() {
@@ -103,10 +160,10 @@ class StatsNavigationAndroidTest {
         compose.onNodeWithText("Plays").performClick()
         await(hasText("Plays") and isSelected())
         rank(51, "Track 149")
-        compose.onNodeWithText("Track 149").performClick()
-        await(hasText("1 play · 5000 ms"))
-        compose.onNodeWithText("2024-02-28 – 2024-03-01 · Z").assertExists()
-        compose.runOnIdle { nav.popBackStack() }
+        compose.onNodeWithText("Track 149").assertHasNoClickAction().performTouchInput { click() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("stats-list").assertExists()
+        compose.onNodeWithText("2024-02-28 – 2024-03-01").assertExists()
         await(hasText("Track 149") and hasContentDescription("Rank 51"))
         compose.onNodeWithText("Plays").assertIsSelected()
         val before = compose.activity
@@ -163,13 +220,14 @@ class StatsNavigationAndroidTest {
             compose.mainClock.advanceTimeByFrame()
         }
         await(hasText("Total 0"))
+        compose.onNodeWithText("Listening time by day").assertDoesNotExist()
         compose.onNodeWithText("Daily totals").performScrollTo().performClick()
-        await(hasText("2024-03-01 · 0 plays · 0 ms"))
+        await(hasText("2024-03-01 · 0 plays · 0 min"))
         compose.runOnUiThread { selection.value = period }
         await(hasText("Total 9000"))
         compose.onNodeWithText("Earlier").performScrollTo().performClick()
         await(hasContentDescription("2024-02-28 · No coverage"))
-        compose.onNodeWithContentDescription("2024-02-29 · Partial · 102 plays · 9000 ms").assertExists()
+        compose.onNodeWithContentDescription("2024-02-29 · Partial · 102 plays · 9 s").assertExists()
     }
 
     @Test fun saveExcludesUnavailableRowsWithoutFillingFromSixth() = runBlocking {
@@ -179,6 +237,19 @@ class StatsNavigationAndroidTest {
         }
         assertEquals(listOf("Track 100", "Track 101", "Track 102", "Track 103"),
             stats.previewSongs(library).map { it.title })
+    }
+
+    @Test fun customDatesPreserveInclusiveUtcDays() {
+        val start = LocalDate.of(2024, 2, 29)
+        val end = start.plusDays(1)
+        val today = end.plusDays(1)
+        val early = start.toEpochDay() * 86400000L
+        val late = end.toEpochDay() * 86400000L
+        assertEquals("$start..$end", customPeriod(early, late, today))
+        assertEquals("$start..$start", customPeriod(early, early, today))
+        assertEquals(null, customPeriod(late, early, today))
+        assertEquals(null, customPeriod(null, late, today))
+        assertEquals(null, customPeriod(early, late + 172800000L, today))
     }
 
     @Test fun invalidCalendarInputCannotBeApplied() {

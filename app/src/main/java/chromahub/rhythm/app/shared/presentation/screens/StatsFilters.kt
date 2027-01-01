@@ -1,9 +1,9 @@
 package chromahub.rhythm.app.shared.presentation.screens
 
+import chromahub.rhythm.app.shared.presentation.components.common.SmallTabAnimation
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -77,41 +77,37 @@ internal fun DateSelector(value: String, today: LocalDate, onApply: (String) -> 
 @Composable
 internal fun OrderChips(order: StatsOrder, select: (StatsOrder) -> Unit) {
     Row {
-        FilterChip(order == StatsOrder.DURATION, { select(StatsOrder.DURATION) },
-            label = { Text(stringResource(R.string.stats_duration)) })
-        Spacer(Modifier.width(8.dp))
-        FilterChip(order == StatsOrder.PLAYS, { select(StatsOrder.PLAYS) },
-            label = { Text(stringResource(R.string.stats_plays)) })
+        StatsOrder.entries.forEachIndexed { index, item ->
+            val title = stringResource(if (item == StatsOrder.DURATION) R.string.stats_duration else R.string.stats_plays)
+            SmallTabAnimation(index = index, selectedIndex = order.ordinal, title = title,
+                modifier = Modifier.padding(2.dp), unselectedColor = MaterialTheme.colorScheme.surfaceContainer,
+                onClick = { select(item) }) {
+                Text(title, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.labelLarge)
+            }
+        }
     }
 }
 
 internal data class StatsReport(
     val stats: PlaybackStatsRepository.PlaybackStatsSummary,
-    val previous: PlaybackStatsRepository.PlaybackStatsSummary? = null,
-    val history: List<PlaybackStatsRepository.HistoryPlay> = emptyList()
+    val previous: PlaybackStatsRepository.PlaybackStatsSummary? = null
 )
 
 @Composable
 internal fun StatsResults(
     repo: PlaybackStatsRepository, period: String, order: StatsOrder,
-    song: String? = null, compare: Boolean = false, content: @Composable (StatsReport) -> Unit
+    compare: Boolean = false, content: @Composable (StatsReport) -> Unit
 ) {
-    var report by remember(repo, period, order, song) { mutableStateOf<StatsReport?>(null) }
-    var failed by remember(repo, period, order, song) { mutableStateOf(false) }
-    LaunchedEffect(repo, period, order, song) {
+    var report by remember(repo, period, order) { mutableStateOf<StatsReport?>(null) }
+    var failed by remember(repo, period, order) { mutableStateOf(false) }
+    LaunchedEffect(repo, period, order) {
         try {
             repo.changes.collectLatest {
                 val now = System.currentTimeMillis()
                 val preset = StatsTimeRange.entries.find { it.name == period }
                 val dates = if (preset == null) calendarDates(period, now.dateIn(repo.zone)) else null
                 report = when {
-                    song != null -> {
-                        val window = if (dates != null) Window(dates.first.start(repo.zone),
-                            minOf(now, dates.second.plusDays(1).start(repo.zone)))
-                        else Window(requireNotNull(preset).resolveBounds(now, repo.zone).first, now, preset)
-                        val (stats, history) = repo.songTimeline(song, window, now)
-                        StatsReport(stats, history = history)
-                    }
                     dates != null -> StatsReport(repo.calendar(dates.first, dates.second.plusDays(1), now, order))
                     compare -> {
                         val (stats, previous) = repo.comparison(requireNotNull(preset), now, order)
@@ -134,4 +130,33 @@ internal fun StatsResults(
         result == null -> CircularProgressIndicator()
         else -> content(result)
     }
+}
+
+// Material pickers represent a calendar date as midnight UTC, independent of the listening time zone.
+internal fun customPeriod(start: Long?, end: Long?, today: LocalDate): String? {
+    if (start == null || end == null) return null
+    val value = "${LocalDate.ofEpochDay(start / 86400000L)}..${LocalDate.ofEpochDay(end / 86400000L)}"
+    return value.takeIf { calendarDates(it, today) != null }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CustomDates(period: String, today: LocalDate, dismiss: () -> Unit, apply: (String) -> Unit) {
+    val dates = checkNotNull(calendarDates(period, today))
+    val state = rememberDateRangePickerState(
+        initialSelectedStartDateMillis = dates.first.toEpochDay() * 86400000L,
+        initialSelectedEndDateMillis = dates.second.toEpochDay() * 86400000L,
+        yearRange = 1900..today.year,
+        selectableDates = remember(today) {
+            object : SelectableDates {
+                override fun isSelectableDate(utcTimeMillis: Long) = utcTimeMillis <= today.toEpochDay() * 86400000L
+            }
+        }
+    )
+    val value = customPeriod(state.selectedStartDateMillis, state.selectedEndDateMillis, today)
+    DatePickerDialog(onDismissRequest = dismiss, confirmButton = {
+        TextButton(enabled = value != null, onClick = { value?.let(apply) }) { Text(stringResource(android.R.string.ok)) }
+    }, dismissButton = {
+        TextButton(onClick = dismiss) { Text(stringResource(android.R.string.cancel)) }
+    }) { DateRangePicker(state, title = { Text(stringResource(R.string.stats_custom), Modifier.padding(16.dp)) }) }
 }
