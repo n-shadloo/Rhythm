@@ -62,6 +62,7 @@ import chromahub.rhythm.app.core.domain.backup.SetupJob
 import chromahub.rhythm.app.core.domain.backup.SetupRun
 import chromahub.rhythm.app.core.domain.backup.SnapshotCapture
 import chromahub.rhythm.app.core.domain.backup.installedRun
+import chromahub.rhythm.app.core.domain.scan.LocalFingerprints
 import chromahub.rhythm.app.core.domain.scan.MediaScanEngine
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.shared.data.model.AppSettings
@@ -465,7 +466,11 @@ class InitialSetupAndroidTest {
             val receipts = db.lookups().rows(added.id)
             assertEquals(4, receipts.size)
             val revision = db.recordingDao().revision()
-            val cache = context.noBackupFilesDir.resolve("fingerprints").listFiles()!!.single { it.name.startsWith("quality-") }
+            val fingerprints = context.noBackupFilesDir.resolve("fingerprints")
+            assertTrue(fingerprints.listFiles().orEmpty().none { it.name.startsWith("quality-") })
+            val binding = checkNotNull(db.recordingDao().binding(added.id))
+            LocalFingerprints.measure(context, db, binding)
+            val cache = fingerprints.listFiles()!!.single { it.name.startsWith("quality-") }
             check(cache.setLastModified(100000L))
             repeat(2) {
                 assertEquals(added, refresh().single { it.id == added.id })
