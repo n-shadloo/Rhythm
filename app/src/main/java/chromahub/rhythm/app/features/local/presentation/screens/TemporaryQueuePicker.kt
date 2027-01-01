@@ -1,6 +1,10 @@
 package chromahub.rhythm.app.features.local.presentation.screens
 
+import chromahub.rhythm.app.shared.presentation.components.common.SmallTabAnimation
+import chromahub.rhythm.app.shared.presentation.components.bottomsheets.RhythmAdaptiveModalSheet
+import chromahub.rhythm.app.shared.presentation.components.bottomsheets.StandardBottomSheetHeader
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -18,6 +22,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.R
+import chromahub.rhythm.app.util.windowScreenHeightDp
 import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import chromahub.rhythm.app.features.local.data.database.RhythmDatabase
 import chromahub.rhythm.app.features.local.presentation.viewmodel.MusicViewModel
@@ -125,65 +130,83 @@ internal fun QueuePickerContent(
     val albumOptions = remember(catalog, review) {
         catalog.albums.keys.map { it to label(it) }.sortedBy { it.second.lowercase() }
     }
-    ModalBottomSheet(onDismissRequest = cancel, sheetState = rememberBottomSheetState(
-        initialValue = SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.9f).padding(horizontal = 16.dp)) {
-            Text(stringResource(R.string.temporary_queue), style = MaterialTheme.typography.titleLarge)
-            LazyColumn(Modifier.weight(1f)) {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        item {
-                            FilterChip(filters.favorites, { change(filters.copy(favorites = !filters.favorites)) },
-                                { Text(stringResource(R.string.temporary_queue_favorites)) })
-                        }
-                        items(filters.artists.toList()) { id ->
-                            InputChip(true, { change(filters.copy(artists = filters.artists - id)) },
-                                { Text("$mode · ${names[id] ?: id} ×") })
-                        }
-                        itemsIndexed(filters.albums) { i, release ->
-                            InputChip(true, { change(filters.copy(albums = filters.albums - release)) },
-                                { Text("${i + 1} · ${label(release)} ×") })
-                        }
-                        items(filters.genres.toList()) { id ->
-                            InputChip(true, { change(filters.copy(genres = filters.genres - id)) },
-                                { Text("${catalog.genres[id] ?: id} ×") })
-                        }
+    val compact = windowScreenHeightDp() < 500
+    RhythmAdaptiveModalSheet(onDismissRequest = cancel, showCloseButton = !compact) {
+        if (!compact) StandardBottomSheetHeader(title = stringResource(R.string.temporary_queue))
+        Column(Modifier.fillMaxWidth().fillMaxHeight(if (compact) 1f else 0.9f).padding(horizontal = 20.dp)) {
+            val filterControls = @Composable {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item {
+                        FilterChip(filters.favorites, { change(filters.copy(favorites = !filters.favorites)) },
+                            { Text(stringResource(R.string.temporary_queue_favorites)) })
                     }
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(mode, stringResource(R.string.settings_tab_albums),
-                            stringResource(R.string.temporary_queue_genres)).forEachIndexed { index, name ->
-                            FilterChip(tab == index, { tab = index; query = "" }, { Text(name) })
-                        }
+                    items(filters.artists.toList()) { id ->
+                        InputChip(true, { change(filters.copy(artists = filters.artists - id)) },
+                            { Text("$mode · ${names[id] ?: id} ×") })
                     }
-                    if (tab == 0) {
-                        Choice(stringResource(R.string.settings_tab_album_artists), filters.albumArtists) {
-                            change(filters.copy(albumArtists = !filters.albumArtists))
-                        }
-                        if (!split) Text(stringResource(R.string.temporary_queue_literal))
+                    itemsIndexed(filters.albums) { i, release ->
+                        InputChip(true, { change(filters.copy(albums = filters.albums - release)) },
+                            { Text("${i + 1} · ${label(release)} ×") })
                     }
-                    OutlinedTextField(query, { query = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-                        label = { Text(stringResource(R.string.search)) })
+                    items(filters.genres.toList()) { id ->
+                        InputChip(true, { change(filters.copy(genres = filters.genres - id)) },
+                            { Text("${catalog.genres[id] ?: id} ×") })
+                    }
                 }
-                if (tab == 1) {
-                    items(albumOptions.filter { it.second.contains(query.trim(), true) }) { (album, text) ->
-                        val selected = album in filters.albums
-                        Choice(text, selected) {
-                            change(filters.copy(albums = if (selected) filters.albums - album else filters.albums + album))
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(mode, stringResource(R.string.settings_tab_albums),
+                        stringResource(R.string.temporary_queue_genres)).forEachIndexed { index, name ->
+                        SmallTabAnimation(index = index, selectedIndex = tab, title = name,
+                            unselectedColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            onClick = { tab = index; query = "" }) {
+                            Text(name, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.labelLarge)
                         }
                     }
-                } else {
-                    val values = if (tab == 0) names else catalog.genres
-                    val selected = if (tab == 0) filters.artists else filters.genres
-                    items(values.keys.filter { it.contains(query.trim(), true) }.sorted()) { id ->
-                        Choice(values.getValue(id), id in selected) {
-                            val next = if (id in selected) selected - id else selected + id
-                            change(if (tab == 0) filters.copy(artists = next) else filters.copy(genres = next))
+                }
+                if (tab == 0) {
+                    Choice(stringResource(R.string.settings_tab_album_artists), filters.albumArtists) {
+                        change(filters.copy(albumArtists = !filters.albumArtists))
+                    }
+                    if (!split) Text(stringResource(R.string.temporary_queue_literal))
+                }
+            }
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                if (compact) {
+                    Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                        Text(stringResource(R.string.temporary_queue), style = MaterialTheme.typography.titleLarge)
+                        filterControls()
+                    }
+                }
+                LazyColumn(Modifier.weight(1f)) {
+                    item {
+                        if (!compact) filterControls()
+                        OutlinedTextField(query, { query = it }, singleLine = true, modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                            shape = MaterialTheme.shapes.extraLarge,
+                            label = { Text(stringResource(R.string.search)) })
+                    }
+                    if (tab == 1) {
+                        items(albumOptions.filter { it.second.contains(query.trim(), true) }) { (album, text) ->
+                            val selected = album in filters.albums
+                            Choice(text, selected) {
+                                change(filters.copy(albums = if (selected) filters.albums - album else filters.albums + album))
+                            }
+                        }
+                    } else {
+                        val values = if (tab == 0) names else catalog.genres
+                        val selected = if (tab == 0) filters.artists else filters.genres
+                        items(values.keys.filter { it.contains(query.trim(), true) }.sorted()) { id ->
+                            Choice(values.getValue(id), id in selected) {
+                                val next = if (id in selected) selected - id else selected + id
+                                change(if (tab == 0) filters.copy(artists = next) else filters.copy(genres = next))
+                            }
                         }
                     }
                 }
             }
             if (matches == null) LinearProgressIndicator(Modifier.fillMaxWidth())
-            else Text(stringResource(R.string.temporary_queue_counts, matches.songs.size, matches.unavailable))
+            else Text(stringResource(R.string.temporary_queue_counts, matches.songs.size, matches.unavailable),
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = cancel) { Text(stringResource(R.string.action_cancel)) }
