@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -69,6 +69,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import chromahub.rhythm.app.R
 import chromahub.rhythm.app.features.local.presentation.screens.equalizer.ViperEngineStatusSheet
+import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.infrastructure.audio.viper.FireEqualizerConfig
 import chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor
 import chromahub.rhythm.app.infrastructure.audio.viper.ViperDdcConfig
@@ -97,7 +98,7 @@ import chromahub.rhythm.app.shared.presentation.components.viper.formatDb
 import chromahub.rhythm.app.shared.presentation.components.viper.formatHz
 import chromahub.rhythm.app.shared.presentation.components.viper.formatPercent
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.HapticUtils
 import chromahub.rhythm.app.util.safeGetQuantityString
@@ -161,6 +162,11 @@ fun ViperSettingsScreen(
 
     val viperRepo = remember { ViperSettingsRepository.getInstance(context) }
     val viperConfig by viperRepo.configFlow.collectAsState()
+    val appSettings = remember { AppSettings.getInstance(context) }
+    val isOffloadEnforced by appSettings.isOffloadEnforced.collectAsState()
+    val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    val isBitPerfect = audioRoutingMode == "app"
+    val dspBlocked = isBitPerfect || isOffloadEnforced
 
     var openSheet by rememberSaveable { mutableStateOf<ViperSheet?>(null) }
     var showMenu by rememberSaveable { mutableStateOf(false) }
@@ -271,7 +277,8 @@ fun ViperSettingsScreen(
         }
     }
 
-    val masterEnabled = viperConfig.masterEnabled
+    val rawMasterEnabled = viperConfig.masterEnabled
+    val masterEnabled = rawMasterEnabled && !dspBlocked
     val uiMode = viperConfig.uiMode
     val onUpdate: ((ViperMasterConfig) -> ViperMasterConfig) -> Unit = { transform ->
         viperRepo.updateConfig(transform)
@@ -1373,7 +1380,7 @@ fun ViperSettingsScreen(
                         MaterialTheme.colorScheme.surfaceContainer
                     }
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(masterEnabled),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
@@ -1395,22 +1402,40 @@ fun ViperSettingsScreen(
                         modifier = Modifier.size(35.dp)
                     )
                     Spacer(modifier = Modifier.width(16.dp))
-                    Text(
-                        text = if (masterEnabled) {
-                            stringResource(R.string.common_active)
-                        } else {
-                            stringResource(R.string.common_disabled)
-                        },
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = when {
+                                isBitPerfect -> "Disabled (Bit-Perfect)"
+                                isOffloadEnforced -> "Disabled (Lite Mode)"
+                                masterEnabled -> stringResource(R.string.common_active)
+                                else -> stringResource(R.string.common_disabled)
+                            },
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (isBitPerfect) {
+                            Text(
+                                text = stringResource(R.string.audio_routing_bit_perfect_disabled_effect),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else if (isOffloadEnforced) {
+                            Text(
+                                text = stringResource(R.string.replay_gain_disabled_battery),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                     TunerAnimatedSwitch(
                         checked = masterEnabled,
                         onCheckedChange = { isChecked ->
-                            HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
-                            viperRepo.setMasterEnabled(isChecked)
-                        }
+                            if (!dspBlocked) {
+                                HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
+                                viperRepo.setMasterEnabled(isChecked)
+                            }
+                        },
+                        enabled = !dspBlocked
                     )
                 }
             }

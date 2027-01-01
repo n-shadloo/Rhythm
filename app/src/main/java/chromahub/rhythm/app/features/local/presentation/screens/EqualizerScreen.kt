@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -267,7 +267,7 @@ import chromahub.rhythm.app.shared.presentation.components.dialogs.CreatePlaylis
 import chromahub.rhythm.app.shared.presentation.components.dialogs.QueueActionDialog
 import chromahub.rhythm.app.shared.presentation.components.player.MiniPlayer
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons.Delete
 import chromahub.rhythm.app.features.local.presentation.screens.LibraryScreen
 import chromahub.rhythm.app.shared.presentation.components.common.SmallTabAnimation
@@ -348,10 +348,7 @@ fun EqualizerScreen(
     val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
     val isBitPerfectActive = audioRoutingMode == "app"
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
-    val batterySaverEnabled by appSettings.batterySaverEnabled.collectAsState()
-    val batterySaverMode by appSettings.batterySaverMode.collectAsState()
-    val batterySaverEnableOffload by appSettings.batterySaverEnableOffload.collectAsState()
-    val isOffloadEnforced = batterySaverEnabled && (batterySaverMode == "auto" || (batterySaverMode == "manual" && batterySaverEnableOffload))
+    val isOffloadEnforced by appSettings.isOffloadEnforced.collectAsState()
 
     // Update spatialization and bass boost availability when screen is shown
     LaunchedEffect(Unit) {
@@ -773,7 +770,7 @@ fun EqualizerScreen(
                     else
                         MaterialTheme.colorScheme.surfaceContainer
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(isEqualizerEnabled && !isOffloadEnforced && !isBitPerfectActive),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = if (isTablet) 28.dp else 24.dp)

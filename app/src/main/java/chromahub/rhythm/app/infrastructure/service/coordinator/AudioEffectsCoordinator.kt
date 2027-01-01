@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -87,21 +87,23 @@ object AudioEffectsCoordinator {
     fun shouldAttachPlatformEqualizer(
         audioRoutingMode: String,
         doublePrecisionPeqEnabled: Boolean,
-        equalizerEnabled: Boolean
+        equalizerEnabled: Boolean,
+        isOffloadEnforced: Boolean = false
     ): Boolean {
-        return audioRoutingMode != "app" && !doublePrecisionPeqEnabled && equalizerEnabled
+        return audioRoutingMode != "app" && !isOffloadEnforced && !doublePrecisionPeqEnabled && equalizerEnabled
     }
 
     fun resolvePlatformEqualizerAction(
         shouldAttach: Boolean,
         targetSessionId: Int,
         attachedSessionId: Int,
-        hasAttachedEffect: Boolean
+        hasAttachedEffect: Boolean,
+        forceReattach: Boolean = false
     ): PlatformEqualizerAction {
         if (!shouldAttach || targetSessionId <= 0) {
             return PlatformEqualizerAction.DETACH
         }
-        if (!hasAttachedEffect || attachedSessionId != targetSessionId) {
+        if (forceReattach || !hasAttachedEffect || attachedSessionId != targetSessionId) {
             return PlatformEqualizerAction.ATTACH_AND_ENABLE
         }
         return PlatformEqualizerAction.KEEP_ENABLED

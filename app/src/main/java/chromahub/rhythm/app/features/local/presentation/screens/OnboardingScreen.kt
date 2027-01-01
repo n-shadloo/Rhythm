@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -11,6 +11,7 @@ import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.dialogs.FdroidUpdateWarningDialog
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
@@ -134,7 +135,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.ClipData
+import chromahub.rhythm.app.core.domain.backup.BackupArchive
+import chromahub.rhythm.app.core.domain.backup.BackupClipboard
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -234,7 +236,9 @@ import chromahub.rhythm.app.util.HapticType
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.alpha
@@ -2158,12 +2162,12 @@ fun EnhancedBackupRestoreContent(
                         appSettings.setLastBackupTimestamp(System.currentTimeMillis())
                         appSettings.setBackupLocation(uri.toString())
 
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText(context.getString(R.string.backup_clip_label), backupJson)
-                        clipboard.setPrimaryClip(clip)
+                        val copied = BackupClipboard.copyIfSmall(context, backupJson)
 
                         backupStatusIsError = false
-                        backupStatusMessage = context.getString(R.string.backup_copied_to_clipboard)
+                        backupStatusMessage = context.getString(
+                            if (copied) R.string.backup_copied_to_clipboard else R.string.settings_backup_created
+                        )
                         showRestartHint = false
                     } catch (e: Exception) {
                         backupStatusIsError = true

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -136,8 +136,13 @@ fun ViperSegmentedRow(
 
         val optionRows = if (options.size <= 3) listOf(options) else options.chunked(3)
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            var chunkStart = 0
+            var nextStart = 0
             optionRows.forEach { chunk ->
+                // A click handler runs long after this loop has finished. It must use this row's own
+                // start, not the running counter, which by then holds the total number of options:
+                // every tap used to report an index past the end, so the choice stuck on the last one.
+                val chunkStart = nextStart
+                nextStart += chunk.size
                 ExpressiveButtonGroup(
                     items = chunk,
                     selectedIndex = if (selectedIndex in chunkStart until chunkStart + chunk.size) {
@@ -155,7 +160,6 @@ fun ViperSegmentedRow(
                     showCheckIcon = false,
                     enabled = enabled
                 )
-                chunkStart += chunk.size
             }
         }
     }

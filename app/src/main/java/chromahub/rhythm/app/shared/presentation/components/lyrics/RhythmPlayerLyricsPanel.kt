@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -75,6 +75,7 @@ internal fun RhythmPlayerLyricsPanel(
     onLyricsSeek: ((Long) -> Unit)?,
     isPlaying: Boolean = true,
     positionProvider: (() -> Long)? = null,
+    syncOffset: Long = 0L,
     textSizeMultiplier: Float,
     onRetryLyrics: () -> Unit,
     onShowLyricsEditor: () -> Unit,
@@ -254,6 +255,7 @@ internal fun RhythmPlayerLyricsPanel(
                             positionProvider = positionProvider,
                             modifier = Modifier.fillMaxSize(),
                             onSeek = onLyricsSeek,
+                            syncOffset = syncOffset,
                             onTapLyricsView = onTapLyricsView,
                             lyricsSource = lyrics.source,
                             textSizeMultiplier = textSizeMultiplier,
@@ -307,6 +309,7 @@ internal fun RhythmPlayerLyricsPanel(
                                 modifier = Modifier.fillMaxSize(),
                                 parsedLyricsInput = parsedLyrics,
                                 onSeek = onLyricsSeek,
+                                syncOffset = syncOffset,
                                 onTapLyricsView = onTapLyricsView,
                                 showTranslation = showTranslation,
                                 showRomanization = showRomanization,

@@ -1,11 +1,10 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 package chromahub.rhythm.app.infrastructure.service.player
 
-import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import android.content.Context
 import androidx.annotation.OptIn
 import androidx.core.net.toUri
@@ -24,6 +23,7 @@ import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.features.streaming.data.provider.UserTrustManager
 import chromahub.rhythm.app.features.streaming.di.StreamingMusicModule
 import chromahub.rhythm.app.infrastructure.audio.codec.AiffMedia3Extractor
+import chromahub.rhythm.app.core.domain.scan.CurrentAsset
 import kotlinx.coroutines.runBlocking
 import java.util.concurrent.TimeUnit
 
@@ -35,70 +35,67 @@ import java.util.concurrent.TimeUnit
 @OptIn(UnstableApi::class)
 object RhythmMediaDataSourceFactory {
 
-    /**
-     * Creates a [DataSource.Factory] backed by [UserTrustManager]-aware OkHttp,
-     * [AudioCacheManager], and a `streaming://` URL resolver.
-     */
-    internal fun createResolvingDataSourceFactory(
-        context: Context,
-        assets: CurrentAsset = CurrentAsset(context)
-    ): DataSource.Factory {
-        val appContext = context.applicationContext
+    private fun buildUpstreamOkHttpFactory(): OkHttpDataSource.Factory {
         val okHttpClient = UserTrustManager.buildUserTrustingHttpClientBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
-
-        val upstreamFactory = OkHttpDataSource.Factory(okHttpClient)
+        return OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent("Rhythm/${BuildConfig.VERSION_NAME} (Android)")
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(AudioCacheManager.getCache(appContext))
-            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(appContext, upstreamFactory))
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
 
-        val baseDataSourceFactory = DefaultDataSource.Factory(appContext, cacheDataSourceFactory)
-
-        return ResolvingDataSource.Factory(
-            AudioLeases.guard(baseDataSourceFactory),
-            object : ResolvingDataSource.Resolver {
-                override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
-                    val key = dataSpec.key
-                    if (key != null && key.startsWith(ASSET_KEY)) {
-                        val versioned = key.removePrefix(ASSET_KEY)
-                        val target = runBlocking {
-                            assets.resolve(versioned.substringAfter('/'), versioned.substringBefore('/').toLong())
-                        }
-                        if (target == null || target.uri != dataSpec.uri) throw java.io.IOException("Stale audio binding")
+    private fun buildStreamingUrlResolver(appContext: Context, assets: CurrentAsset): ResolvingDataSource.Resolver {
+        return object : ResolvingDataSource.Resolver {
+            override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+                val key = dataSpec.key
+                if (key != null && key.startsWith(ASSET_KEY)) {
+                    val versioned = key.removePrefix(ASSET_KEY)
+                    val target = runBlocking {
+                        assets.resolve(versioned.substringAfter('/'), versioned.substringBefore('/').toLong())
                     }
-                    if (dataSpec.uri.scheme == "streaming") {
-                        val trackId = dataSpec.uri.lastPathSegment
-                        if (!trackId.isNullOrBlank()) {
-                            val repository = StreamingMusicModule.provideStreamingMusicRepository(appContext)
-                            val freshUrl = runBlocking { repository.getStreamingUrl(trackId) }
-                            if (!freshUrl.isNullOrBlank()) {
-                                return dataSpec.buildUpon()
-                                    .setUri(freshUrl.toUri())
-                                    .setKey("streaming_$trackId")
-                                    .build()
-                            }
-                        }
-                    }
-                    return dataSpec
+                    if (target == null || target.uri != dataSpec.uri) throw java.io.IOException("Stale audio binding")
                 }
+                if (dataSpec.uri.scheme == "streaming") {
+                    val trackId = dataSpec.uri.lastPathSegment
+                    if (!trackId.isNullOrBlank()) {
+                        val repository = StreamingMusicModule.provideStreamingMusicRepository(appContext)
+                        val freshUrl = runBlocking { repository.getStreamingUrl(trackId) }
+                        if (!freshUrl.isNullOrBlank()) {
+                            return dataSpec.buildUpon()
+                                .setUri(freshUrl.toUri())
+                                .setKey(dataSpec.key ?: "streaming_$trackId")
+                                .build()
+                        }
+                    }
+                }
+                return dataSpec
             }
-        )
+        }
+    }
+
+    internal fun createResolvingUpstreamDataSourceFactory(context: Context, assets: CurrentAsset = CurrentAsset(context)): DataSource.Factory {
+        val appContext = context.applicationContext
+        val baseDataSourceFactory = DefaultDataSource.Factory(appContext, buildUpstreamOkHttpFactory())
+        return ResolvingDataSource.Factory(AudioLeases.guard(baseDataSourceFactory), buildStreamingUrlResolver(appContext, assets))
     }
 
     /**
-     * Creates a [DefaultMediaSourceFactory] configured with [createResolvingDataSourceFactory]
-     * and extended extractor support (including uncompressed AIFF/AIFC PCM playback).
+     * Creates a [DataSource.Factory] backed by [UserTrustManager]-aware OkHttp,
+     * [AudioCacheManager], and a `streaming://` URL resolver.
      */
-    internal fun createMediaSourceFactory(
-        context: Context,
-        assets: CurrentAsset = CurrentAsset(context)
-    ): DefaultMediaSourceFactory {
+    internal fun createResolvingDataSourceFactory(context: Context, assets: CurrentAsset = CurrentAsset(context)): DataSource.Factory {
+        val appContext = context.applicationContext
+        val cacheDataSourceFactory = CacheDataSource.Factory()
+            .setCache(AudioCacheManager.getCache(appContext))
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(appContext, buildUpstreamOkHttpFactory()))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val baseDataSourceFactory = DefaultDataSource.Factory(appContext, cacheDataSourceFactory)
+        return ResolvingDataSource.Factory(AudioLeases.guard(baseDataSourceFactory), buildStreamingUrlResolver(appContext, assets))
+    }
+
+    fun createExtractorsFactory(): ExtractorsFactory {
         val baseExtractors = DefaultExtractorsFactory()
-        val extractorsFactory = object : ExtractorsFactory {
+        return object : ExtractorsFactory {
             override fun createExtractors(): Array<Extractor> =
                 baseExtractors.createExtractors() +
                     AiffMedia3Extractor() +
@@ -112,7 +109,14 @@ object RhythmMediaDataSourceFactory {
                     AiffMedia3Extractor() +
                     chromahub.rhythm.app.infrastructure.audio.codec.DsdMedia3Extractor()
         }
-        return DefaultMediaSourceFactory(context.applicationContext, extractorsFactory)
+    }
+
+    /**
+     * Creates a [DefaultMediaSourceFactory] configured with [createResolvingDataSourceFactory]
+     * and extended extractor support (including uncompressed AIFF/AIFC PCM playback).
+     */
+    internal fun createMediaSourceFactory(context: Context, assets: CurrentAsset = CurrentAsset(context)): DefaultMediaSourceFactory {
+        return DefaultMediaSourceFactory(context.applicationContext, createExtractorsFactory())
             .setDataSourceFactory(createResolvingDataSourceFactory(context, assets))
     }
 }

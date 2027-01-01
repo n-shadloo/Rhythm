@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -216,6 +216,7 @@ class MediaScanEngine internal constructor(
             MediaStore.Audio.Media.IS_MUSIC,
             MediaStore.Audio.Media.DATA
         ).apply {
+            if (Build.VERSION.SDK_INT >= 29) add(MediaStore.MediaColumns.RELATIVE_PATH)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 add(MediaStore.MediaColumns.GENERATION_ADDED)
                 add(MediaStore.MediaColumns.GENERATION_MODIFIED)
@@ -240,6 +241,13 @@ class MediaScanEngine internal constructor(
             val colDateAdded = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
             val colDateModified = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_MODIFIED)
             val colData = cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+            val relative = if (Build.VERSION.SDK_INT >= 29) cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) else -1
+            val display = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val root by lazy {
+                if (stamp.volume == MediaStore.VOLUME_EXTERNAL_PRIMARY) {
+                    android.os.Environment.getExternalStorageDirectory()
+                } else File(StoragePathUtils.resolveRemovableStoragePath(context, stamp.volume))
+            }
             val colGenre = cursor.getColumnIndex("genre") // MediaStore.Audio.AudioColumns.GENRE (API 30+)
             val colAlbumArtist = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM_ARTIST)
             val colDiscNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) cursor.getColumnIndex(MediaStore.Audio.Media.DISC_NUMBER) else -1
@@ -256,7 +264,15 @@ class MediaScanEngine internal constructor(
                 yield()
                 val id = checkNotNull(optionalLong(colId)).toString()
                 val contentUri = Uri.withAppendedPath(collection, id).toString()
-                val path = if (colData >= 0) cursor.getString(colData)?.takeIf { it.isNotBlank() } else null
+                val path = (if (colData >= 0) cursor.getString(colData) else null)?.takeIf { it.isNotBlank() }
+                    ?: if (relative >= 0 && display >= 0) {
+                        val folder = cursor.getString(relative)
+                        val name = cursor.getString(display)
+                        if (!folder.isNullOrBlank() && ".." !in folder.split('/') &&
+                            !name.isNullOrBlank() && '/' !in name) {
+                            File(File(root, folder), name).takeIf { it.isFile && it.canRead() }?.absolutePath
+                        } else null
+                    } else null
                 if (path != null) check(paths.add(stamp.volume to path)) { "Conflicting provider paths" }
                 val duration = cursor.getLong(colDuration)
                 val rawDateModified = cursor.getLong(colDateModified)
@@ -454,11 +470,16 @@ class MediaScanEngine internal constructor(
         val preferSongArtwork = appSettings.preferSongArtwork.value
         val losslessArtwork = appSettings.isLosslessArtworkActive.value
         val storage = context.getSystemService(android.os.storage.StorageManager::class.java)
+        var inspected = rows.size
         for (folder in filter.includedFolders) {
             val root = File(folder)
             check(root.isDirectory && root.canRead())
             for (file in root.walkTopDown().onFail { _, error -> throw error }
                 .onEnter { filter.hidden || !it.name.startsWith(".") }) {
+                if (++inspected % 32 == 0) {
+                    yield()
+                    _scanProgress.value = ScanProgress(inspected, 0, ScanPhase.Songs, 0)
+                }
                 if (!file.isFile || (!filter.hidden && file.name.startsWith("."))) continue
                 if (file.extension.lowercase(Locale.ROOT) !in (filter.formats ?: defaultAudioExtensions)) continue
                 val path = file.absolutePath

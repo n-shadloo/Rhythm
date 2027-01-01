@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -212,7 +212,6 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
     }
 
     val showLyrics by appSettings.showLyrics.collectAsState()
-    val tapLyricsToFullScreen by appSettings.tapLyricsToFullScreen.collectAsState()
     val tapLyricsToSeek by appSettings.tapLyricsToSeek.collectAsState()
     val keepScreenOnLyrics by appSettings.keepScreenOnLyrics.collectAsState()
     val autoHideLyricsControls by appSettings.autoHideLyricsControls.collectAsState()
@@ -277,19 +276,6 @@ fun LyricsSettingsScreen(onBackClick: () -> Unit) {
                             )
                         )
                         if (showLyrics) {
-                            add(
-                                toMaterial3SettingsItem(
-                                    context = context,
-                                    hapticFeedback = hapticFeedback,
-                                    item = SettingItem(
-                                        icon = MaterialSymbolIcon("fullscreen", filled = true),
-                                        title = stringResource(R.string.playercustomizationsettingsscreen_tap_lyrics_for_immersive),
-                                        description = context.getString(R.string.lyrics_settings_open_fullscreen_desc),
-                                        toggleState = tapLyricsToFullScreen,
-                                        onToggleChange = { appSettings.setTapLyricsToFullScreen(it) }
-                                    )
-                                )
-                            )
                             add(
                                 toMaterial3SettingsItem(
                                     context = context,

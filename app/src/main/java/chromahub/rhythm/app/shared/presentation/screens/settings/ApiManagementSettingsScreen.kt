@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -11,7 +11,7 @@ package chromahub.rhythm.app.shared.presentation.screens.settings
 
 
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import androidx.compose.foundation.layout.PaddingValues
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
@@ -173,6 +173,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
 
     // API states
     val integrationsEnabled by appSettings.integrationsEnabled.collectAsState()
+    val liteModeState by appSettings.liteModeState.collectAsState()
     val deezerApiEnabled by appSettings.deezerApiEnabled.collectAsState()
     val lrclibApiEnabled by appSettings.lrclibApiEnabled.collectAsState()
     val betterLyricsApiEnabled by appSettings.betterLyricsApiEnabled.collectAsState()
@@ -198,7 +199,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                     else
                         MaterialTheme.colorScheme.surfaceContainer
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(integrationsEnabled),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
@@ -400,13 +401,20 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                             item = SettingItem(
                                 icon = null,
                                 title = context.getString(R.string.api_apple_motion_canvas),
-                                description = context.getString(
-                                    R.string.api_apple_motion_canvas_desc,
-                                    when (appleCanvasNetworkMode) {
-                                        chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.WIFI_ONLY -> context.getString(R.string.api_apple_canvas_wifi)
-                                        chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.BOTH -> context.getString(R.string.api_apple_canvas_both)
+                                description = buildString {
+                                    append(
+                                        context.getString(
+                                            R.string.api_apple_motion_canvas_desc,
+                                            when (appleCanvasNetworkMode) {
+                                                chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.WIFI_ONLY -> context.getString(R.string.api_apple_canvas_wifi)
+                                                chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.BOTH -> context.getString(R.string.api_apple_canvas_both)
+                                            }
+                                        )
+                                    )
+                                    if (!liteModeState.allowsHeavyVisuals || !liteModeState.allowsBackgroundMediaNetwork) {
+                                        append(" • Paused in Lite Mode")
                                     }
-                                ),
+                                },
                                 enabled = integrationsEnabled,
                                 toggleState = appleCanvasEnabled,
                                 onToggleChange = { enabled -> appSettings.setAppleCanvasEnabled(enabled) },

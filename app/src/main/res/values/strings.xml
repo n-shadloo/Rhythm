@@ -1912,6 +1912,7 @@
     <string name="fullscreenlyricsview_translation">Translation</string>
     <string name="fullscreenlyricsview_realtime_sync_adjustment">Sync</string>
     <string name="fullscreenlyricsview_reset_offset">Reset Offset</string>
+    <string name="lyrics_options_title">Lyrics Options</string>
     <string name="lyricseditorbottomsheet_str_500ms">500ms</string>
     <string name="lyricseditorbottomsheet_str_100ms">100ms</string>
     <string name="rhythmnavigation_choose_your_experience">Choose Your Experience</string>
@@ -1971,6 +1972,8 @@
     <string name="performancesettingsscreen_disable_text_marquee">Disable Text Marquee</string>
     <string name="performancesettingsscreen_disable_lossless_artwork">Disable Lossless Artwork</string>
     <string name="performancesettingsscreen_disable_auto_fetch_artwork">Disable Auto-Fetch Artwork</string>
+    <string name="performancesettingsscreen_disable_visual_effects">Disable Visual Effects &amp; Shaders</string>
+    <string name="performancesettingsscreen_limit_background_network">Limit Background Network &amp; Preload</string>
     <string name="placeholdersettingsscreen_choose_a_setting_from">Choose a setting from the left panel</string>
     <string name="placeholdersettingsscreen_tap_on_any_setting">Tap a setting to view and change it here</string>
     <string name="playercustomizationsettingsscreen_player_theme">Player Theme</string>
@@ -2524,6 +2527,10 @@
     <string name="performancesettingsscreen_disable_text_marquee_desc">Pause scrolling song titles to save battery</string>
     <string name="performancesettingsscreen_disable_lossless_artwork_desc">Use standard artwork resolution to save memory</string>
     <string name="performancesettingsscreen_disable_auto_fetch_artwork_desc">Pause automatic cover downloads</string>
+    <string name="performancesettingsscreen_visual_effects_detail">Fluid shaders, video canvas, blur motion, and wave animations are paused.</string>
+    <string name="performancesettingsscreen_disable_visual_effects_desc">Pause fluid shaders, Canvas video loops, ambient motion, and wave animations</string>
+    <string name="performancesettingsscreen_background_network_detail">Track preloading, Canvas/Wikipedia lookups, and status bar lyrics are paused.</string>
+    <string name="performancesettingsscreen_limit_background_network_desc">Stop track preloading, Wikipedia/Canvas lookups, and status bar lyrics</string>
     <string name="player_ambient_backdrop">Ambient Background</string>
     <string name="player_ambient_intensity">Ambient Intensity</string>
     <string name="player_ambient_desc">Blurred album art behind the controls</string>
@@ -3435,6 +3442,16 @@
     <string name="library_view_grid_1x1">1 × 1 Grid</string>
     <string name="library_view_grid_2x2">2 × 2 Grid</string>
     <string name="library_view_grid_3x3">3 × 3 Grid</string>
+    <string name="library_view_grid_4x4">4 × 4 Grid</string>
+    <string name="library_view_grid_5x5">5 × 5 Grid</string>
+    <string name="library_view_grid_6x6">6 × 6 Grid</string>
+    <string name="settings_notifications_media_controls_group">Media Notification Controls</string>
+    <string name="settings_notification_show_favorite">Like button</string>
+    <string name="settings_notification_show_favorite_desc">Show a heart button in the media notification</string>
+    <string name="settings_notification_show_shuffle">Shuffle button</string>
+    <string name="settings_notification_show_shuffle_desc">Show a shuffle toggle in the media notification</string>
+    <string name="settings_notification_show_repeat">Repeat button</string>
+    <string name="settings_notification_show_repeat_desc">Show a repeat mode toggle in the media notification</string>
     <string name="library_sort_artist_year">Artist &amp; Year</string>
     <string name="artist_albums_sort_newest">Newest first</string>
     <string name="artist_albums_sort_oldest">Oldest first</string>

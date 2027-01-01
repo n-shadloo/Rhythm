@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -108,5 +108,50 @@ class AudioHeaderInspectorTest {
         assertEquals("Opus", opusInfo?.codec)
         assertEquals(48_000, opusInfo?.sampleRateHz)
         assertEquals(2, opusInfo?.channelCount)
+    }
+
+    @Test
+    fun hasCompleteHeaderInfo_shortCircuitsOnlyWhenRequiredFieldsPresent() {
+        val completeFlac = AudioHeaderInspector.InspectedHeader(
+            codec = "FLAC",
+            isLossless = true,
+            sampleRateHz = 96_000,
+            bitDepth = 24,
+            channelCount = 2,
+            bitrateKbps = 2800
+        )
+        assertTrue(AudioFormatDetector.hasCompleteHeaderInfo(completeFlac))
+
+        val incompleteOpusNoBitrate = AudioHeaderInspector.InspectedHeader(
+            codec = "Opus",
+            isLossless = false,
+            sampleRateHz = 48_000,
+            bitDepth = 16,
+            channelCount = 2,
+            bitrateKbps = 0
+        )
+        assertEquals(false, AudioFormatDetector.hasCompleteHeaderInfo(incompleteOpusNoBitrate))
+        assertTrue(AudioFormatDetector.hasCompleteHeaderInfo(incompleteOpusNoBitrate, songBitrateBps = 192_000))
+
+        val incompleteLosslessNoDepth = AudioHeaderInspector.InspectedHeader(
+            codec = "FLAC",
+            isLossless = true,
+            sampleRateHz = 44_100,
+            bitDepth = 0,
+            channelCount = 2,
+            bitrateKbps = 0
+        )
+        assertEquals(false, AudioFormatDetector.hasCompleteHeaderInfo(incompleteLosslessNoDepth))
+    }
+
+    @Test
+    fun hasRecognizedContainerMagic_coversLosslessAndLegacyContainers() {
+        assertTrue(AudioHeaderInspector.hasRecognizedContainerMagic("wvpk....".toByteArray()))
+        assertTrue(AudioHeaderInspector.hasRecognizedContainerMagic("MAC ....".toByteArray()))
+        assertTrue(AudioHeaderInspector.hasRecognizedContainerMagic("TTA1....".toByteArray()))
+        assertTrue(AudioHeaderInspector.hasRecognizedContainerMagic("tBaK....".toByteArray()))
+        assertTrue(AudioHeaderInspector.hasRecognizedContainerMagic(byteArrayOf(0x30, 0x26, 0xB2.toByte(), 0x75)))
+        assertTrue(AudioHeaderInspector.hasRecognizedContainerMagic(byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())))
+        assertEquals(false, AudioHeaderInspector.hasRecognizedContainerMagic("JUNK".toByteArray()))
     }
 }

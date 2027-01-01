@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -135,14 +135,7 @@ class TransitionController(
 
     private fun isBitPerfectActive(): Boolean = appSettings.audioRoutingMode.value == "app"
 
-    private fun isOffloadEnforced(): Boolean {
-        if (!appSettings.batterySaverEnabled.value) return false
-        return when (appSettings.batterySaverMode.value) {
-            "auto" -> true
-            "manual" -> appSettings.batterySaverEnableOffload.value
-            else -> false
-        }
-    }
+    private fun isOffloadEnforced(): Boolean = appSettings.isOffloadEnforced.value
 
     private fun canSchedule(player: Player = engine.masterPlayer): Boolean {
         return TransitionSchedulingPolicy.shouldSchedule(
@@ -334,13 +327,7 @@ class TransitionController(
             appSettings.audioRoutingMode.collect { reevaluateSchedule() }
         }
         scope.launch {
-            appSettings.batterySaverEnabled.collect { reevaluateSchedule() }
-        }
-        scope.launch {
-            appSettings.batterySaverMode.collect { reevaluateSchedule() }
-        }
-        scope.launch {
-            appSettings.batterySaverEnableOffload.collect { reevaluateSchedule() }
+            appSettings.isOffloadEnforced.collect { reevaluateSchedule() }
         }
     }
 
@@ -526,23 +513,29 @@ class TransitionController(
                 return@launch
             }
 
-            val fullQueue = if (player.mediaItemCount > 0) {
-                (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
-            } else {
-                listOf(nextMediaItem)
-            }
+            val queueSize = player.mediaItemCount
             val targetIdx = if (repeatMode == Player.REPEAT_MODE_ONE) {
                 currentWindowIndex
             } else {
-                nextIndex.takeIf { it in fullQueue.indices } ?: 0
+                nextIndex.takeIf { it in 0 until queueSize } ?: 0
             }
-            val shuffleIndices = if (player.shuffleModeEnabled) {
+            val prebufferFullQueue = TransitionSchedulingPolicy.shouldPrebufferFullQueue(queueSize)
+            val fullQueue = if (prebufferFullQueue) {
+                (0 until queueSize).map { player.getMediaItemAt(it) }
+            } else {
+                null
+            }
+            val shuffleIndices = if (prebufferFullQueue && player.shuffleModeEnabled) {
                 engine.extractShuffleIndices(player)
             } else {
                 null
             }
 
-            Log.d(TAG, "Preparing next track: ${nextMediaItem.mediaId} at targetIndex=$targetIdx (queueSize=${fullQueue.size})")
+            Log.d(
+                TAG,
+                "Preparing next track: ${nextMediaItem.mediaId} at targetIndex=$targetIdx " +
+                    "(queueSize=$queueSize, prebufferFullQueue=$prebufferFullQueue)"
+            )
             setState(TransitionState.PREPARING)
             engine.prepareNext(
                 mediaItem = nextMediaItem,

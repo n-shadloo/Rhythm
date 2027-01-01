@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -9,7 +9,7 @@ package chromahub.rhythm.app.shared.presentation.screens.settings
 
 
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import androidx.compose.foundation.layout.PaddingValues
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
@@ -61,10 +61,7 @@ fun ReplayGainSettingsScreen(
     val replayGainPreamp by appSettings.replayGainPreamp.collectAsState()
     val replayGainPreampUntagged by appSettings.replayGainPreampUntagged.collectAsState()
     val isAudioOffloadActive by appSettings.isAudioOffloadActive.collectAsState()
-    val batterySaverEnabled by appSettings.batterySaverEnabled.collectAsState()
-    val batterySaverMode by appSettings.batterySaverMode.collectAsState()
-    val batterySaverEnableOffload by appSettings.batterySaverEnableOffload.collectAsState()
-    val isOffloadEnforced = batterySaverEnabled && (batterySaverMode == "auto" || (batterySaverMode == "manual" && batterySaverEnableOffload))
+    val isOffloadEnforced by appSettings.isOffloadEnforced.collectAsState()
 
     CollapsibleHeaderScreen(
         title = context.getString(R.string.replay_gain),
@@ -78,7 +75,7 @@ fun ReplayGainSettingsScreen(
                     else
                         MaterialTheme.colorScheme.surfaceContainer
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(replayGain && !isOffloadEnforced),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)

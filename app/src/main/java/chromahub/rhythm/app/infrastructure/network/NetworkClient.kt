@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -52,7 +52,8 @@ object NetworkClient {
             Purpose.DEEZER_RELEASE_ART, Purpose.YOUTUBE_ART -> false
             Purpose.SPOTIFY_SEARCH -> isSpotifyApiEnabled()
             Purpose.SUMMARY -> isWikipediaApiEnabled()
-            Purpose.CANVAS -> settings.appleCanvasEnabled.value
+            Purpose.CANVAS -> settings.appleCanvasEnabled.value && backgroundMediaNetworkAllowed() &&
+                settings.liteModeState.value.allowsHeavyVisuals
             Purpose.MUSICBRAINZ, Purpose.COVER, Purpose.ACOUSTID, Purpose.NOTES, Purpose.SETUP -> false
         }
         if (!enabled) return Block.DISABLED
@@ -94,13 +95,14 @@ object NetworkClient {
     val genericHttpClient: OkHttpClient by lazy { access.client(null) }
 
     private fun integrationsOn(): Boolean = appSettings?.integrationsEnabled?.value ?: false
-    fun isDeezerApiEnabled(): Boolean = BuildConfig.ENABLE_DEEZER && integrationsOn() && (appSettings?.deezerApiEnabled?.value ?: false)
+    private fun backgroundMediaNetworkAllowed(): Boolean = appSettings?.isBackgroundMediaNetworkAllowed?.value ?: true
+    fun isDeezerApiEnabled(): Boolean = BuildConfig.ENABLE_DEEZER && integrationsOn() && backgroundMediaNetworkAllowed() && (appSettings?.deezerApiEnabled?.value ?: false)
     fun isLrcLibApiEnabled(): Boolean = BuildConfig.ENABLE_LRCLIB && integrationsOn() && (appSettings?.lrclibApiEnabled?.value ?: false)
     fun isBetterLyricsApiEnabled(): Boolean = BuildConfig.ENABLE_BETTERLYRICS && integrationsOn() && (appSettings?.betterLyricsApiEnabled?.value ?: false)
     fun isYTMusicApiEnabled(): Boolean = BuildConfig.ENABLE_YOUTUBE_MUSIC && integrationsOn() && (appSettings?.ytMusicApiEnabled?.value ?: false)
     fun isSpotifyApiEnabled(): Boolean = BuildConfig.ENABLE_SPOTIFY_SEARCH && integrationsOn() && (appSettings?.spotifyApiEnabled?.value ?: false)
     fun isLyricallyApiEnabled(): Boolean = BuildConfig.ENABLE_LYRICALLY_API && integrationsOn() && (appSettings?.lyricallyApiEnabled?.value ?: false)
-    fun isWikipediaApiEnabled(): Boolean = BuildConfig.ENABLE_WIKIPEDIA && integrationsOn() && (appSettings?.wikipediaApiEnabled?.value ?: false)
+    fun isWikipediaApiEnabled(): Boolean = BuildConfig.ENABLE_WIKIPEDIA && integrationsOn() && backgroundMediaNetworkAllowed() && (appSettings?.wikipediaApiEnabled?.value ?: false)
 
     // Get Spotify API credentials
     fun getSpotifyClientId(): String = appSettings?.spotifyClientId?.value ?: ""

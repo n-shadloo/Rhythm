@@ -56,7 +56,7 @@ private fun AppSettings.inputs(song: SongEntity, audio: String, edit: Long, side
         job("lyrics", digest(audio, text, edit, sidecars, getSongCustomLrcFile(song.id), getSongLyricsPreference(song.id),
             lyricsSourcePreference.value, lyricsApiPriority.value, lyricsApiFallbackRetry.value, integrationsEnabled.value,
             lrclibApiEnabled.value, betterLyricsApiEnabled.value, lyricallyApiEnabled.value,
-            ProviderSettings.BULK in providers.choices.value, RecordingComparison.VERSION))
+            isBackgroundMediaNetworkAllowed.value && ProviderSettings.BULK in providers.choices.value, RecordingComparison.VERSION))
     )
 }
 
@@ -179,7 +179,7 @@ internal class LibraryLookups(
                 return LookupResult("local")
             }
             "lyrics" -> {
-                val online = ProviderSettings.BULK in settings.providers.choices.value &&
+                val online = settings.isBackgroundMediaNetworkAllowed.value && ProviderSettings.BULK in settings.providers.choices.value &&
                     settings.providers.connection(bulk = true, wifiOnly = true) == null
                 val result = repository.fetchLyrics(song.artist, song.title, id, song.toSong().uri,
                     settings.lyricsSourcePreference.value, localOnly = !online) ?: return LookupResult("held")

@@ -760,8 +760,7 @@ class InitialSetupAndroidTest {
             val session = MediaSession.Builder(app, player).setCallback(callback).setId("synthetic-rebind").build()
             val future = androidx.media3.session.MediaController.Builder(app, session.token).buildAsync()
             val controller = withContext(Dispatchers.IO) { future.get(10, java.util.concurrent.TimeUnit.SECONDS) }
-            val preload = PreloadController(app, settings,
-                RhythmMediaDataSourceFactory.createMediaSourceFactory(app, assets))
+            val preload = PreloadController(app, settings)
             suspend fun requestQueue(): Bundle {
                 val reply = controller.sendCustomCommand(command, Bundle.EMPTY)
                 val result = withContext(Dispatchers.IO) { reply.get(10, java.util.concurrent.TimeUnit.SECONDS) }
@@ -789,7 +788,7 @@ class InitialSetupAndroidTest {
                 val before = List(3) { player.getMediaItemAt(it) }
                 preload.addOrUpdateQueue(before)
                 preload.setPlayingIndex(1)
-                assertTrue(preload.getPreloadedMediaSource(before[2]) != null)
+                assertTrue(preload.holdsQueueItem(before[2]))
                 assertEquals(queue.listenToken, recorder.token)
                 player.seekTo(2, 100)
                 player.play()
@@ -824,8 +823,8 @@ class InitialSetupAndroidTest {
                 assertTrue(rebound.size >= 2 && rebound.distinct().size == 1)
                 val after = List(3) { player.getMediaItemAt(it) }
                 preload.addOrUpdateQueue(after)
-                assertNull(preload.getPreloadedMediaSource(before[2]))
-                assertTrue(preload.getPreloadedMediaSource(after[2]) != null)
+                assertFalse(preload.holdsQueueItem(before[2]))
+                assertTrue(preload.holdsQueueItem(after[2]))
                 assertEquals(before.map { it.occurrence }, after.map { it.occurrence })
                 assertTrue(after.all { it.localConfiguration?.uri == song.uri })
                 assertTrue(after.all { it.localConfiguration?.customCacheKey?.endsWith("/2/${song.id}") == true })

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -100,6 +100,7 @@ import chromahub.rhythm.app.shared.presentation.components.common.M3PlaceholderT
 import chromahub.rhythm.app.shared.presentation.components.dialogs.SwitchModeDialog
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
 import chromahub.rhythm.app.util.GenreUtils
+import chromahub.rhythm.app.util.foldForSearch
 import chromahub.rhythm.app.util.HapticUtils
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.ImageUtils
@@ -261,33 +262,39 @@ fun UniversalSearchScreen(
     val matchedLocalSongs = remember(query, localSongs, filterSongs) {
         if (!filterSongs || query.isBlank()) emptyList()
         else {
-            val lowerQuery = query.lowercase()
+            val foldedQuery = query.foldForSearch()
             localSongs.filter {
-                it.title.lowercase().contains(lowerQuery) ||
-                        it.artist.lowercase().contains(lowerQuery) ||
-                        it.album.lowercase().contains(lowerQuery) ||
-                        GenreUtils.matchesGenreQuery(it.genre, lowerQuery)
+                it.title.foldForSearch().contains(foldedQuery) ||
+                        it.artist.foldForSearch().contains(foldedQuery) ||
+                        it.album.foldForSearch().contains(foldedQuery) ||
+                        GenreUtils.matchesGenreQuery(it.genre, foldedQuery)
             }
         }
     }
     val matchedLocalAlbums = remember(query, fullLocalAlbums, filterAlbums) {
         if (!filterAlbums || query.isBlank()) emptyList()
         else {
-            val lowerQuery = query.lowercase()
+            val foldedQuery = query.foldForSearch()
             fullLocalAlbums.filter { album ->
-                album.title.contains(query, true) ||
-                album.artist.contains(query, true) ||
-                album.songs.any { it.title.lowercase().contains(lowerQuery) }
+                album.title.foldForSearch().contains(foldedQuery) ||
+                album.artist.foldForSearch().contains(foldedQuery) ||
+                album.songs.any { it.title.foldForSearch().contains(foldedQuery) }
             }
         }
     }
     val matchedLocalArtists = remember(query, localArtists, filterArtists) {
         if (!filterArtists || query.isBlank()) emptyList()
-        else localArtists.filter { it.name.contains(query, true) }
+        else {
+            val foldedQuery = query.foldForSearch()
+            localArtists.filter { it.name.foldForSearch().contains(foldedQuery) }
+        }
     }
     val matchedLocalPlaylists = remember(query, localPlaylists, filterPlaylists) {
         if (!filterPlaylists || query.isBlank()) emptyList()
-        else localPlaylists.filter { it.name.contains(query, true) }
+        else {
+            val foldedQuery = query.foldForSearch()
+            localPlaylists.filter { it.name.foldForSearch().contains(foldedQuery) }
+        }
     }
 
     val matchedStreamingSongs = if (filterSongs && isGoModeActive) streamingResults.songs else emptyList()

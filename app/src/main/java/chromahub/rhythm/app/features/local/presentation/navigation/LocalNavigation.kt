@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -166,6 +166,7 @@ import chromahub.rhythm.app.features.streaming.presentation.screens.toLibraryAlb
 import chromahub.rhythm.app.features.streaming.presentation.screens.toLibraryArtist
 import chromahub.rhythm.app.features.streaming.presentation.screens.toLibraryPlaylist
 import chromahub.rhythm.app.features.streaming.presentation.screens.toLibrarySong
+import chromahub.rhythm.app.features.streaming.presentation.screens.toStreamingSongFallback
 import chromahub.rhythm.app.features.streaming.presentation.model.StreamingServiceOptions
 import chromahub.rhythm.app.features.streaming.presentation.viewmodel.StreamingMusicViewModel
 import androidx.core.net.toUri
@@ -479,7 +480,7 @@ fun LocalNavigation(
     val playlists by viewModel.playlists.collectAsState()
     val currentSong by viewModel.currentSong.collectAsState()
     val isPlaying by viewModel.isPlaying.collectAsState()
-    val progress by viewModel.progress.collectAsState()
+    val progressState = viewModel.progress.collectAsState()
     val isShuffleEnabled by viewModel.isShuffleEnabled.collectAsState()
     val repeatMode by viewModel.repeatMode.collectAsState()
     val isFavorite by viewModel.isFavorite.collectAsState()
@@ -774,7 +775,7 @@ fun LocalNavigation(
                     currentSong = currentSong,
                     currentRoute = currentRoute,
                     isPlaying = isPlaying,
-                    progress = { progress },
+                    progress = { progressState.value },
                     onPlayPause = onPlayPause,
                     onPlayerClick = onPlayerClick,
                     onSkipNext = onSkipNext,
@@ -882,7 +883,7 @@ fun LocalNavigation(
                 currentSong = currentSong,
                 currentRoute = currentRoute,
                 isPlaying = isPlaying,
-                progress = { progress },
+                progress = { progressState.value },
                 onPlayPause = onPlayPause,
                 onPlayerClick = onPlayerClick,
                 onSkipNext = onSkipNext,
@@ -1070,7 +1071,10 @@ private fun LocalNavigationContent(
     }
     val playStreamingMappedQueue: (List<chromahub.rhythm.app.shared.data.model.Song>, Int, Boolean) -> Unit =
         { mappedSongs, startIndex, shuffle ->
-            val originals = mappedSongs.mapNotNull { streamingSongById[it.id] }
+            val fallbackSource = streamingMusicViewModel.currentService.value
+            val originals = mappedSongs.map { song ->
+                streamingSongById[song.id] ?: song.toStreamingSongFallback(fallbackSource)
+            }
             if (originals.isNotEmpty()) {
                 streamingMusicViewModel.playQueue(originals, startIndex, shuffle, pinStartIndex = shuffle)
             }
@@ -1371,6 +1375,7 @@ private fun LocalNavigationContent(
                 val showPlayerSheet = currentSong != null && (showMiniPlayer || currentRoute == Screen.Player.route)
                 if (showPlayerSheet) {
                     val bottomBarHeightPx = with(LocalDensity.current) { MusicDimensions.bottomNavigationHeight.roundToPx() }
+                    val queueState by viewModel.currentQueue.collectAsState()
                     RhythmPlayerSheet(
                         isExpanded = currentRoute == Screen.Player.route,
                         onExpand = {
@@ -1399,8 +1404,8 @@ private fun LocalNavigationContent(
                         isPlaying = isPlaying,
                         progress = progress,
                         location = currentDevice,
-                        queuePosition = viewModel.currentQueue.collectAsState().value.currentIndex + 1,
-                        queueTotal = viewModel.currentQueue.collectAsState().value.songs.size,
+                        queuePosition = queueState.currentIndex + 1,
+                        queueTotal = queueState.songs.size,
                         onPlayPause = onPlayPause,
                         onSkipNext = onSkipNext,
                         onSkipPrevious = onSkipPrevious,
@@ -4017,27 +4022,23 @@ private fun LocalNavigationContent(
                             }
                         },
                         onStreamingPlayNext = { song ->
-                            streamingSongById[song.id]?.let { original ->
-                                streamingMusicViewModel.playNext(original, viewModel)
-                            }
+                            val resolved = streamingSongById[song.id] ?: song.toStreamingSongFallback(streamingMusicViewModel.currentService.value)
+                            streamingMusicViewModel.playNext(resolved, viewModel)
                         },
                         onStreamingAddToQueue = { song ->
-                            streamingSongById[song.id]?.let { original ->
-                                streamingMusicViewModel.addSongToQueue(original, viewModel)
-                            }
+                            val resolved = streamingSongById[song.id] ?: song.toStreamingSongFallback(streamingMusicViewModel.currentService.value)
+                            streamingMusicViewModel.addSongToQueue(resolved, viewModel)
                         },
                         onStreamingToggleFavorite = if (isStreamingMode) ({ song ->
-                            streamingSongById[song.id]?.let { original ->
-                                val isLiked = streamingLikedSongIds.contains(original.id)
-                                if (isLiked) streamingMusicViewModel.unlikeSong(original)
-                                else streamingMusicViewModel.likeSong(original)
-                            }
+                            val resolved = streamingSongById[song.id] ?: song.toStreamingSongFallback(streamingMusicViewModel.currentService.value)
+                            val isLiked = streamingLikedSongIds.contains(resolved.id)
+                            if (isLiked) streamingMusicViewModel.unlikeSong(resolved)
+                            else streamingMusicViewModel.likeSong(resolved)
                         }) else null,
                         onStreamingSetFavorite = if (isStreamingMode) ({ song, shouldLike ->
-                            streamingSongById[song.id]?.let { original ->
-                                if (shouldLike) streamingMusicViewModel.likeSong(original)
-                                else streamingMusicViewModel.unlikeSong(original)
-                            }
+                            val resolved = streamingSongById[song.id] ?: song.toStreamingSongFallback(streamingMusicViewModel.currentService.value)
+                            if (shouldLike) streamingMusicViewModel.likeSong(resolved)
+                            else streamingMusicViewModel.unlikeSong(resolved)
                         }) else null,
                         streamingFavoriteSongIds = streamingLikedSongIds,
                         streamingDownloadedSongIds = streamingDownloadedSongIds,
@@ -4046,14 +4047,17 @@ private fun LocalNavigationContent(
                             if (streamingDownloadedSongIds.contains(song.id)) {
                                 streamingMusicViewModel.removeDownload(song.id)
                             } else {
-                                val orig = streamingSongById[song.id]
-                                if (orig != null) {
-                                    streamingMusicViewModel.downloadSong(orig)
-                                } else {
-                                    streamingMusicViewModel.downloadSongById(song.id)
-                                }
+                                val orig = streamingSongById[song.id] ?: song.toStreamingSongFallback(streamingMusicViewModel.currentService.value)
+                                streamingMusicViewModel.downloadSong(orig)
                             }
-                        }) else null
+                        }) else null,
+                        streamingServiceId = streamingServiceId,
+                        onLoadRemoteFolder = { folderId ->
+                            streamingMusicViewModel.getRemoteFolderContents(folderId)
+                        },
+                        onCollectRemoteFolderSongs = { folderId ->
+                            streamingMusicViewModel.collectRemoteFolderSongs(folderId).map { it.toLibrarySong() }
+                        }
                     )
                 }
 
