@@ -361,7 +361,8 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         private const val KEY_SPOTIFY_API_ENABLED = "spotify_api_enabled"
         private const val KEY_SPOTIFY_CLIENT_ID = "spotify_client_id"
         private const val KEY_SPOTIFY_CLIENT_SECRET = "spotify_client_secret"
-        private const val KEY_LYRICALLY_API_ENABLED = "lyrically_api_enabled"
+        // The combined toggle now also authorizes iTunes track-ID searches.
+        private const val KEY_LYRICALLY_API_ENABLED = "lyrically_with_track_ids"
         private const val KEY_WIKIPEDIA_API_ENABLED = "wikipedia_api_enabled"
         private const val KEY_AUTO_FETCH_ARTWORK = "auto_fetch_artwork"
         private const val KEY_ARTIST_ARTWORK_SOURCE = "artist_artwork_source"

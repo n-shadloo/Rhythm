@@ -885,7 +885,7 @@
     <string name="settings_backup_restore_title">Backup &amp; Restore</string>
     <string name="settings_backup_restore_desc">Back up and restore playlists and settings</string>
     <string name="settings_api_management">Integrations</string>
-    <string name="settings_api_management_desc">Lyrics, artwork, and scrobbling services</string>
+    <string name="settings_api_management_desc">Online lyrics, artwork and network preferences</string>
     <string name="settings_section_updates_info">Updates &amp; Info</string>
     <string name="settings_updates_title">Updates</string>
     <string name="settings_updates_desc">App updates</string>
@@ -2461,7 +2461,7 @@
     <string name="about_copy_system_info">Copy System Info</string>
     <string name="about_copy_system_info_desc">Copy all version and hardware details to clipboard</string>
     <string name="about_copied_format">%1$s copied!</string>
-    <string name="api_deezer_desc">Artist images and album artwork</string>
+    <string name="api_deezer_desc">Artist images</string>
     <string name="api_lrclib_desc">Line-by-line synchronized lyrics</string>
     <string name="api_betterlyrics_desc">Word-by-word synchronized lyrics</string>
     <string name="api_lyrically_desc">Word-by-word synchronized lyrics</string>

@@ -26,9 +26,6 @@ import java.io.File
 private val gson = Gson()
 private fun digest(vararg fields: Any?) = gson.toJson(fields).historyHash()
 
-internal fun AppSettings.bulkEnabled(provider: String) = integrationsEnabled.value &&
-    ProviderSettings.BULK in providers.choices.value && provider in providers.choices.value
-
 internal fun AppSettings.sidecars(song: SongEntity): String {
     val file = File(song.path ?: return "")
     if (file.parentFile == null) return ""
@@ -48,13 +45,14 @@ private suspend fun RhythmDatabase.audioKey(binding: AssetBinding) =
     workDao().timing(binding.recordingId, binding.asset.sha256) ?: binding.asset.sha256
 
 private fun AppSettings.inputs(song: SongEntity, audio: String, edit: Long, sidecars: String): List<LibraryLookup> {
-    val identify = digest(audio, chromahub.rhythm.nativeaudio.NativeFingerprint.ALGORITHM, bulkEnabled(ProviderSettings.ACOUSTID))
+    // Keep retired lookup flags false so existing local receipts still match.
+    val identify = digest(audio, chromahub.rhythm.nativeaudio.NativeFingerprint.ALGORITHM, false)
     val text = digest(song.title, song.artist, song.album, song.albumId, song.duration)
     fun job(kind: String, hash: String) = LibraryLookup(song.id, kind, hash)
     return listOf(
         job("identify", identify),
-        job("review", digest(identify, text, song.discNumber, song.trackNumber, bulkEnabled(ProviderSettings.MUSICBRAINZ))),
-        job("cover", digest(audio, song.albumId, song.artworkUri, bulkEnabled(ProviderSettings.COVER))),
+        job("review", digest(identify, text, song.discNumber, song.trackNumber, false)),
+        job("cover", digest(audio, song.albumId, song.artworkUri, false)),
         job("lyrics", digest(audio, text, edit, sidecars, getSongCustomLrcFile(song.id), getSongLyricsPreference(song.id),
             lyricsSourcePreference.value, lyricsApiPriority.value, lyricsApiFallbackRetry.value, integrationsEnabled.value,
             lrclibApiEnabled.value, betterLyricsApiEnabled.value, lyricallyApiEnabled.value,
@@ -167,56 +165,24 @@ internal class LibraryLookups(
         val sidecars = if (job.kind == "lyrics") settings.sidecars(song) else ""
         val input = settings.inputs(song, db.audioKey(binding), db.workDao().lyricRevision(id), sidecars)
         if (input.none { it.kind == job.kind && it.input == job.input }) return LookupResult("held")
-        fun wifi() {
-            settings.providers.connection(true, true)?.let { throw ProviderFailure(it) }
-        }
-        fun evidence(value: Any): LookupResult {
-            val json = gson.toJson(value)
-            require(json.toByteArray().size <= 512 * 1024)
-            return LookupResult("review", json)
-        }
         when (job.kind) {
             "identify" -> {
-                val measured = LocalFingerprints.measure(context, db, binding)
                 inspectAudio(context, db, settings, song)
-                if (!settings.bulkEnabled(ProviderSettings.ACOUSTID)) return LookupResult("excluded")
-                wifi()
-                val fingerprint = measured?.let { AudioFingerprint(it.fingerprint, it.durationMs) }
-                    ?: LocalFingerprints.read(context, song.toSong()) ?: return LookupResult("unsupported")
-                val hits = NetworkClient.bulkAcoustId.lookup(fingerprint).hits
-                return if (hits.isEmpty()) LookupResult("miss") else evidence(hits)
+                return LookupResult("excluded")
             }
-            "review" -> {
-                if (!settings.bulkEnabled(ProviderSettings.MUSICBRAINZ)) return LookupResult("excluded")
-                val parent = dao.rows(id).single { it.kind == "identify" }
-                if (parent.state == "queued") return LookupResult("retry", delay = parent.afterMs - System.currentTimeMillis())
-                wifi()
-                check(CurrentAsset(context, db).resolve(id, binding.version) != null)
-                val hits = parent.evidence?.let { gson.fromJson(it, Array<AcoustIdHit>::class.java).toList() }
-                val offers = NetworkClient.bulkReleases.lookup(song, binding.tagIds(), hits.orEmpty())
-                return if (offers.isEmpty()) LookupResult("miss") else evidence(offers)
-            }
+            "review" -> return LookupResult("excluded")
             "cover" -> {
                 val target = db.reviewTarget(context, id) ?: return LookupResult("held")
                 if (target.manualArt || Field.FRONT in target.state.locked) return LookupResult("kept")
                 check(CurrentAsset(context, db).readable(song.toSong()))
                 inspectArtwork(context, song)
-                if (!settings.bulkEnabled(ProviderSettings.COVER)) return LookupResult("local")
-                val edition = db.confirmedEdition(record, binding.version) ?: return LookupResult("review")
-                wifi()
-                if (target.state.pending != null) return LookupResult("review")
-                val front = NetworkClient.bulkCovers.front(edition)
-                val offer = target.review(edition, listOf(edition), front)
-                val review = offer.copy(offers = offer.offers.filter { it.field == Field.FRONT })
-                if (review.offers.isNotEmpty()) db.withTransaction {
-                    check(job in dao.rows(id) && settings.bulkEnabled(ProviderSettings.COVER))
-                    check(db.decide(context, settings, target, review, emptyMap(), front))
-                }
-                return LookupResult("review")
+                return LookupResult("local")
             }
             "lyrics" -> {
+                val online = ProviderSettings.BULK in settings.providers.choices.value &&
+                    settings.providers.connection(bulk = true, wifiOnly = true) == null
                 val result = repository.fetchLyrics(song.artist, song.title, id, song.toSong().uri,
-                    settings.lyricsSourcePreference.value, localOnly = ProviderSettings.BULK !in settings.providers.choices.value) ?: return LookupResult("held")
+                    settings.lyricsSourcePreference.value, localOnly = !online) ?: return LookupResult("held")
                 return LookupResult(when (result.outcome) {
                     LyricOutcome.ERROR, LyricOutcome.THROTTLED, LyricOutcome.OFFLINE, LyricOutcome.WAITING -> "retry"
                     LyricOutcome.ACCESS, LyricOutcome.RIGHTS -> "blocked"
@@ -227,12 +193,4 @@ internal class LibraryLookups(
             else -> error("Unknown lookup")
         }
     }
-}
-
-internal suspend fun RhythmDatabase.suggestions(settings: AppSettings, song: SongEntity): List<Edition>? {
-    val binding = recordingDao().binding(song.id) ?: return null
-    val key = settings.inputs(song, audioKey(binding), 0, "").single { it.kind == "review" }
-    return lookups().rows(song.id).singleOrNull {
-        it.kind == "review" && it.input == key.input && it.state == "review"
-    }?.evidence?.let { gson.fromJson(it, Array<Edition>::class.java).toList() }
 }

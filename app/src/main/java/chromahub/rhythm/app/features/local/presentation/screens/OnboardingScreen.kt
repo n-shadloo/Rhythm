@@ -9181,7 +9181,6 @@ fun EnhancedIntegrationsContent(
     val lrclibApiEnabled by appSettings.lrclibApiEnabled.collectAsState()
     val lyricallyApiEnabled by appSettings.lyricallyApiEnabled.collectAsState()
     val betterLyricsApiEnabled by appSettings.betterLyricsApiEnabled.collectAsState()
-    val ytMusicApiEnabled by appSettings.ytMusicApiEnabled.collectAsState()
     val spotifyApiEnabled by appSettings.spotifyApiEnabled.collectAsState()
     val wikipediaApiEnabled by appSettings.wikipediaApiEnabled.collectAsState()
     val broadcastStatusEnabled by appSettings.broadcastStatusEnabled.collectAsState()
@@ -9248,7 +9247,6 @@ fun EnhancedIntegrationsContent(
                     lrclibApiEnabled = lrclibApiEnabled,
                     lyricallyApiEnabled = lyricallyApiEnabled,
                     betterLyricsApiEnabled = betterLyricsApiEnabled,
-                    ytMusicApiEnabled = ytMusicApiEnabled,
                     spotifyApiEnabled = spotifyApiEnabled,
                     wikipediaApiEnabled = wikipediaApiEnabled,
                     broadcastStatusEnabled = broadcastStatusEnabled,
@@ -9259,7 +9257,6 @@ fun EnhancedIntegrationsContent(
                     onLrcLibChange = { appSettings.setLrcLibApiEnabled(it) },
                     onLyricallyChange = { appSettings.setLyricallyApiEnabled(it) },
                     onBetterLyricsChange = { appSettings.setBetterLyricsApiEnabled(it) },
-                    onYtMusicChange = { appSettings.setYTMusicApiEnabled(it) },
                     onSpotifyChange = { appSettings.setSpotifyApiEnabled(it) },
                     onWikipediaChange = { appSettings.setWikipediaApiEnabled(it) },
                     onBroadcastChange = { appSettings.setBroadcastStatusEnabled(it) },
@@ -9311,7 +9308,6 @@ fun EnhancedIntegrationsContent(
                 lrclibApiEnabled = lrclibApiEnabled,
                 lyricallyApiEnabled = lyricallyApiEnabled,
                 betterLyricsApiEnabled = betterLyricsApiEnabled,
-                ytMusicApiEnabled = ytMusicApiEnabled,
                 spotifyApiEnabled = spotifyApiEnabled,
                 wikipediaApiEnabled = wikipediaApiEnabled,
                 broadcastStatusEnabled = broadcastStatusEnabled,
@@ -9322,7 +9318,6 @@ fun EnhancedIntegrationsContent(
                 onLrcLibChange = { appSettings.setLrcLibApiEnabled(it) },
                 onLyricallyChange = { appSettings.setLyricallyApiEnabled(it) },
                 onBetterLyricsChange = { appSettings.setBetterLyricsApiEnabled(it) },
-                onYtMusicChange = { appSettings.setYTMusicApiEnabled(it) },
                 onSpotifyChange = { appSettings.setSpotifyApiEnabled(it) },
                 onWikipediaChange = { appSettings.setWikipediaApiEnabled(it) },
                 onBroadcastChange = { appSettings.setBroadcastStatusEnabled(it) },
@@ -9351,7 +9346,6 @@ private fun IntegrationsSettingsCards(
     lrclibApiEnabled: Boolean,
     lyricallyApiEnabled: Boolean,
     betterLyricsApiEnabled: Boolean,
-    ytMusicApiEnabled: Boolean,
     spotifyApiEnabled: Boolean,
     wikipediaApiEnabled: Boolean,
     broadcastStatusEnabled: Boolean,
@@ -9362,7 +9356,6 @@ private fun IntegrationsSettingsCards(
     onLrcLibChange: (Boolean) -> Unit,
     onLyricallyChange: (Boolean) -> Unit,
     onBetterLyricsChange: (Boolean) -> Unit,
-    onYtMusicChange: (Boolean) -> Unit,
     onSpotifyChange: (Boolean) -> Unit,
     onWikipediaChange: (Boolean) -> Unit,
     onBroadcastChange: (Boolean) -> Unit,
@@ -9465,7 +9458,7 @@ private fun IntegrationsSettingsCards(
                 onboardingToggleItem(
                     null,
                     context.getString(R.string.apimanagementsettingsscreen_lyrically),
-                    context.getString(R.string.api_lyrically_desc),
+                    context.getString(R.string.lyrically_track_ids),
                     lyricallyApiEnabled,
                     onLyricallyChange,
                     null
@@ -9480,18 +9473,6 @@ private fun IntegrationsSettingsCards(
                     context.getString(R.string.api_lrclib_desc),
                     lrclibApiEnabled,
                     onLrcLibChange,
-                    null
-                )
-            )
-        }
-        if (chromahub.rhythm.app.BuildConfig.ENABLE_YOUTUBE_MUSIC) {
-            add(
-                onboardingToggleItem(
-                    null,
-                    context.getString(R.string.onboarding_integration_ytmusic),
-                    context.getString(R.string.api_ytmusic_desc),
-                    ytMusicApiEnabled,
-                    onYtMusicChange,
                     null
                 )
             )

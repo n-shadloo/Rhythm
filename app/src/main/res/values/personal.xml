@@ -115,11 +115,9 @@
     <string name="stats_earlier">Earlier</string>
     <string name="stats_later">Later</string>
     <string name="provider_local">Local lookups only</string>
-    <string name="provider_privacy">Enable only the lookups you want. Titles, artists, albums and track IDs can identify your library. Artwork and other bulk requests require unmetered Wi-Fi. Provider permissions and keys stay on this device.</string>
+    <string name="provider_privacy">Enable only the lookups you want. Titles, artists, albums and track IDs can identify your library. Artwork and other bulk requests require unmetered Wi-Fi. Saved keys are only sent to their service.</string>
     <string name="provider_mobile">Allow mobile or metered data for individual lookups</string>
     <string name="provider_charging">Only look up while charging</string>
-    <string name="provider_itunes">iTunes · find track IDs for Lyrically</string>
-    <string name="provider_notes">Apple Music · album notes</string>
     <string name="provider_apple_key">Apple Music developer token</string>
     <string name="provider_youtube_key">YouTube Music API key</string>
     <string name="provider_save">Save on device</string>
@@ -156,7 +154,8 @@
     <string name="lookup_waiting">Waiting for the selected network or charging conditions.</string>
     <string name="lookup_throttled">The provider is rate limiting requests. Retry later.</string>
     <string name="lookup_error">The lyric lookup failed. Try again.</string>
-    <string name="lookup_bulk">Allow background lookups for enabled providers on unmetered Wi-Fi after scans. Review suggestions in Song Info.</string>
+    <string name="lookup_bulk">Look up lyrics after scans on unmetered Wi-Fi</string>
+    <string name="lyrically_track_ids">Word-by-word lyrics using track IDs from iTunes Search</string>
     <string name="lookup_keep">Keep local lyrics</string>
     <string name="stats_this_year">This Year</string>
     <string name="stats_see_more">See more</string>

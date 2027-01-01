@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
-import chromahub.rhythm.app.network.ProviderSettings
 import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.presentation.screens.settings.ApiManagementSettingsScreen
 import org.junit.Rule
@@ -25,45 +24,28 @@ import kotlin.concurrent.thread
 class ProviderAndroidTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun localOnlyAndSeparateTrackIdPermission() {
+    @Test fun integrationsExposeLyricsWithoutRetiredMetadataServices() {
         val settings = AppSettings.getInstance(compose.activity)
         val original = settings.integrationsEnabled.value
-        val providers = settings.providers
-        val acoust = ProviderSettings.ACOUSTID in providers.choices.value
-        val allowed = ProviderSettings.ITUNES in providers.choices.value
+        val allowed = settings.lrclibApiEnabled.value
         try {
+            settings.setLrcLibApiEnabled(false)
             settings.setIntegrationsEnabled(false)
-            providers.set(ProviderSettings.ITUNES, false)
-            providers.set(ProviderSettings.ACOUSTID, false)
             compose.setContent { ApiManagementSettingsScreen {} }
-            val local = compose.activity.getString(R.string.provider_local)
-            val trackId = compose.activity.getString(R.string.provider_itunes)
-            compose.onNodeWithText(local).assertExists()
-            val master = compose.onNode(isToggleable() and isEnabled())
-            master.assertIsOff().performClick()
-            compose.onNodeWithText(trackId).performScrollTo().performClick()
-            compose.runOnIdle {
-                assertEquals(true, ProviderSettings.ITUNES in providers.choices.value)
-                assertEquals(false, NetworkClient.isLyricallyApiEnabled())
-            }
-            compose.onNodeWithText(trackId).performClick()
-            compose.runOnIdle { assertEquals(false, ProviderSettings.ITUNES in providers.choices.value) }
-            val lookup = compose.activity.getString(R.string.acoustid_permission)
-            compose.onNodeWithText(lookup).performScrollTo().performClick()
-            compose.runOnIdle {
-                assertEquals(true, ProviderSettings.ACOUSTID in providers.choices.value)
-                assertEquals(false, ProviderSettings.ITUNES in providers.choices.value)
-            }
-            compose.onNodeWithText(lookup).performClick()
-            compose.runOnIdle { assertEquals(false, ProviderSettings.ACOUSTID in providers.choices.value) }
+            compose.onNodeWithText(compose.activity.getString(R.string.provider_local)).assertExists()
+            compose.onNode(isToggleable() and isEnabled()).assertIsOff().performClick()
+            compose.onNodeWithText(compose.activity.getString(R.string.onboarding_integration_lrclib))
+                .performScrollTo().performClick()
+            compose.runOnIdle { assertEquals(true, settings.lrclibApiEnabled.value) }
+            compose.onNodeWithText(compose.activity.getString(R.string.musicbrainz_permission)).assertDoesNotExist()
+            compose.onNodeWithText(compose.activity.getString(R.string.acoustid_permission)).assertDoesNotExist()
         } finally {
-            providers.set(ProviderSettings.ACOUSTID, acoust)
-            providers.set(ProviderSettings.ITUNES, allowed)
+            settings.setLrcLibApiEnabled(allowed)
             settings.setIntegrationsEnabled(original)
         }
     }
 
-    @Test fun lyricRightsRemainSeparateFromNetworkConsent() {
+    @Test fun enabledLyricsRespectNetworkAndMasterSwitch() {
         val settings = AppSettings.getInstance(compose.activity)
         val previous = settings.integrationsEnabled.value
         val enabled = settings.lrclibApiEnabled.value
@@ -74,9 +56,11 @@ class ProviderAndroidTest {
             settings.setLrcLibApiEnabled(false)
             assertEquals(chromahub.rhythm.app.network.Block.DISABLED, NetworkClient.lyricAccess(first))
             settings.setLrcLibApiEnabled(true)
-            val block = if (BuildConfig.ENABLE_LRCLIB) chromahub.rhythm.app.network.Block.RIGHTS
+            val block = if (BuildConfig.ENABLE_LRCLIB) settings.providers.connection(false, false)
                 else chromahub.rhythm.app.network.Block.DISABLED
             assertEquals(block, NetworkClient.lyricAccess(first))
+            settings.setIntegrationsEnabled(false)
+            assertEquals(chromahub.rhythm.app.network.Block.DISABLED, NetworkClient.lyricAccess(first))
         } finally {
             settings.setLrcLibApiEnabled(enabled)
             settings.setIntegrationsEnabled(previous)

@@ -27,7 +27,7 @@ import coil.compose.AsyncImage
 import kotlinx.coroutines.*
 
 @Composable
-internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustIdEvidence?, updated: (Song) -> Unit) {
+internal fun ReleaseReview(song: Song, settings: AppSettings, updated: (Song) -> Unit) {
     var open by remember { mutableStateOf(false) }
     TextButton(onClick = { open = true }) { Text(stringResource(R.string.release_review)) }
     if (!open) return
@@ -35,18 +35,11 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
     val resources = LocalResources.current
     val db = remember { RhythmDatabase.getInstance(context) }
     val scope = rememberCoroutineScope()
-    val enabled by settings.integrationsEnabled.collectAsState()
-    val options by settings.providers.choices.collectAsState()
-    val metadata = enabled && ProviderSettings.MUSICBRAINZ in options
-    val artwork = enabled && ProviderSettings.COVER in options
     var work by remember { mutableStateOf<Job?>(null) }
     var message by remember { mutableStateOf("") }
     var target by remember { mutableStateOf<ReviewTarget?>(null) }
-    var candidates by remember { mutableStateOf<List<Edition>?>(null) }
     var review by remember { mutableStateOf<Review?>(null) }
     var front by remember { mutableStateOf<Front?>(null) }
-    var title by remember { mutableStateOf("") }
-    var artist by remember { mutableStateOf("") }
     var history by remember { mutableStateOf("") }
 
     fun run(action: suspend () -> Unit) {
@@ -79,7 +72,6 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
                 checkNotNull(pending.coverSource))
         }
         target = current
-        candidates = if (pending == null) db.suggestions(settings, current.song) else null
         review = pending
     }
 
@@ -101,19 +93,6 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
         return false
     }
 
-    fun lookup(input: ReviewTarget, textOnly: Boolean) = run {
-        if (!valid(input)) return@run
-        val result = withContext(Dispatchers.IO) {
-            val ids = if (textOnly) TagIds() else checkNotNull(db.recordingDao().binding(song.id)).tagIds()
-            val hits = evidence?.takeIf { !textOnly && LocalFingerprints.read(context, song) === it.fingerprint }?.hits
-            NetworkClient.releases.lookup(input.song, ids, hits.orEmpty(), listOf(title), listOf(artist))
-        }
-        if (valid(input)) {
-            candidates = result
-            if (result.isEmpty()) message = context.getString(R.string.release_none)
-        }
-    }
-
     fun close() {
         work?.cancel()
         open = false
@@ -127,7 +106,7 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
                 if (message.isNotEmpty()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 val input = target
                 val comparison = review
-                key(comparison?.edition?.track, input?.record?.revision, candidates) {
+                key(comparison?.edition?.track, input?.record?.revision) {
                     Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(stringResource(R.string.release_scope))
@@ -147,42 +126,8 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
                                     }
                                 }
                             }) { Text(stringResource(R.string.release_undo)) }
-                            if (comparison == null) {
-                                if (metadata) {
-                                    OutlinedTextField(title, { title = it.take(160) }, singleLine = true,
-                                        label = { Text(stringResource(R.string.release_alias_title)) })
-                                    OutlinedTextField(artist, { artist = it.take(160) }, singleLine = true,
-                                        label = { Text(stringResource(R.string.release_alias_artist)) })
-                                    Button(enabled = work == null, onClick = { lookup(input, false) }) {
-                                        Text(stringResource(R.string.release_lookup))
-                                    }
-                                    TextButton(enabled = work == null, onClick = { lookup(input, true) }) {
-                                        Text(stringResource(R.string.release_text))
-                                    }
-                                } else Text(stringResource(R.string.release_off))
-                                for (candidate in candidates.orEmpty()) {
-                                    HorizontalDivider()
-                                    EditionLabel(candidate)
-                                    TextButton(enabled = work == null, onClick = {
-                                        review = input.review(candidate, candidates.orEmpty())
-                                        front = null
-                                    }) { Text(stringResource(R.string.release_compare)) }
-                                }
-                            } else {
-                                val edition = comparison.edition
-                                EditionLabel(edition)
-                                if (candidates != null && Field.FRONT !in locked) {
-                                    Text(stringResource(R.string.release_cover_rights))
-                                    if (artwork) edition.group?.let { group ->
-                                        TextButton(enabled = work == null, onClick = {
-                                            run {
-                                                val lead = NetworkClient.covers.groupLead(group)
-                                                message = if (lead != null) context.getString(R.string.release_group, lead)
-                                                    else context.getString(R.string.release_none)
-                                            }
-                                        }) { Text(stringResource(R.string.release_other)) }
-                                    }
-                                }
+                            if (comparison != null) {
+                                EditionLabel(comparison.edition)
                                 FieldComparison(comparison, front, work == null) { choices ->
                                     run {
                                         if (valid(input)) {
@@ -192,9 +137,6 @@ internal fun ReleaseReview(song: Song, settings: AppSettings, evidence: AcoustId
                                             message = context.getString(R.string.release_saved)
                                         }
                                     }
-                                }
-                                TextButton(enabled = work == null, onClick = { review = null; front = null }) {
-                                    Text(stringResource(R.string.release_back))
                                 }
                             }
                         }

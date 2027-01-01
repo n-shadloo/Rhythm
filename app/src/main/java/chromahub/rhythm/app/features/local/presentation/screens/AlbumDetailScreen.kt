@@ -329,13 +329,11 @@ fun AlbumDetailScreen(
     val wikipediaApiEnabled by appSettings.wikipediaApiEnabled.collectAsState()
     val wikipediaApiActive = wikipediaApiEnabled && integrationsEnabled
     val appleCanvasEnabled by appSettings.appleCanvasEnabled.collectAsState()
-    val options by appSettings.providers.choices.collectAsState()
-    val appleNotesActive = integrationsEnabled && chromahub.rhythm.app.network.ProviderSettings.NOTES in options
     val appleCanvasActive = appleCanvasEnabled && integrationsEnabled
     var description by remember(albumId) { mutableStateOf<String?>(null) }
     var isDescriptionLoading by remember(albumId) { mutableStateOf(false) }
 
-    LaunchedEffect(albumId, albumName, album?.artist, allDisplaySongs, wikipediaApiActive, appleNotesActive) {
+    LaunchedEffect(albumId, albumName, album?.artist, allDisplaySongs, wikipediaApiActive) {
         val fallbackArtist = allDisplaySongs.firstOrNull()?.artist
         val effectiveArtistName = album?.artist?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
             ?: fallbackArtist?.takeIf { it.isNotBlank() && !it.equals("<unknown>", ignoreCase = true) }
@@ -343,13 +341,7 @@ fun AlbumDetailScreen(
         if (albumName.isNotBlank()) {
             isDescriptionLoading = true
             withContext(Dispatchers.IO) {
-                var desc: String? = null
-                if (effectiveArtistName != null && appleNotesActive) {
-                    desc = AppleMusicCanvasProvider.getAlbumDescription(albumName, effectiveArtistName)
-                }
-                if (desc.isNullOrBlank() && wikipediaApiActive) {
-                    desc = WikipediaProvider.getAlbumDescription(albumName, effectiveArtistName)
-                }
+                val desc = if (wikipediaApiActive) WikipediaProvider.getAlbumDescription(albumName, effectiveArtistName) else null
                 withContext(Dispatchers.Main) {
                     description = desc
                     isDescriptionLoading = false
