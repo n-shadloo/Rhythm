@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -10,6 +10,7 @@ import chromahub.rhythm.app.core.domain.repository.MusicRepository
 import chromahub.rhythm.app.features.streaming.domain.model.BrowseCategory
 import chromahub.rhythm.app.features.streaming.domain.model.StreamingAlbum
 import chromahub.rhythm.app.features.streaming.domain.model.StreamingArtist
+import chromahub.rhythm.app.features.streaming.domain.model.StreamingFolderContents
 import chromahub.rhythm.app.features.streaming.domain.model.StreamingPlaylist
 import chromahub.rhythm.app.features.streaming.domain.model.StreamingSong
 import chromahub.rhythm.app.shared.data.model.LyricsData
@@ -297,4 +298,10 @@ interface StreamingMusicRepository : MusicRepository {
      * Suspends until the catalog cache has been loaded from disk (in the background) at start-up.
      */
     suspend fun awaitCatalogCacheLoaded()
+
+    /**
+     * Fetches remote server folders and tracks for the active streaming service.
+     */
+    suspend fun getFolderContents(folderId: String? = null): Result<StreamingFolderContents> =
+        Result.success(StreamingFolderContents())
 }

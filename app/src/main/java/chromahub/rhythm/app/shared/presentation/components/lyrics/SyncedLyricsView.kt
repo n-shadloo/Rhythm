@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -93,7 +93,9 @@ fun SyncedLyricsView(
 
     val appSettings = remember(context) { AppSettings.getInstance(context) }
     val lyricBoldVal by appSettings.lyricBold.collectAsState()
-    val lyricNoAnimationVal by appSettings.lyricNoAnimation.collectAsState()
+    val rawLyricNoAnimationVal by appSettings.lyricNoAnimation.collectAsState()
+    val isHeavyVisualsAllowed by appSettings.isHeavyVisualsAllowed.collectAsState()
+    val lyricNoAnimationVal = rawLyricNoAnimationVal || !isHeavyVisualsAllowed
     val tapLyricsToSeek by appSettings.tapLyricsToSeek.collectAsState()
 
     val lyricsAlignment by appSettings.playerLyricsAlignment.collectAsState()

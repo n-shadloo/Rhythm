@@ -209,11 +209,24 @@ internal suspend fun preparePlaylists(db: RhythmDatabase, settings: AppSettings,
     }
 }
 
+// Imported playlist gaps have metadata and an explicit inert locator. Never
+// excuse an absent active song, a broken binding, or a missing queue target.
+internal fun RhythmDatabase.officialGaps(): Set<String> = openHelper.readableDatabase.query("""
+    SELECT r.id FROM personal_recordings r
+    WHERE r.status='unresolved' AND r.dateSource='official_missing'
+      AND r.uri='unavailable:' || r.id AND length(r.path)>0
+      AND NOT EXISTS (SELECT 1 FROM personal_bindings b WHERE b.recordingId=r.id)
+      AND NOT EXISTS (SELECT 1 FROM songs s WHERE s.id=r.id)
+""").use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
+
 internal fun checkReferences(context: Context, db: RhythmDatabase) = db.runInTransaction {
     val sql = db.openHelper.writableDatabase
     RestoreGeneration.integrity(sql)
-    sql.query("""SELECT 1 FROM playlist_songs p LEFT JOIN songs s ON s.id=p.songId
-        WHERE s.id IS NULL LIMIT 1""").use { check(!it.moveToFirst()) }
+    val gaps = db.officialGaps()
+    sql.query("""SELECT p.songId FROM playlist_songs p LEFT JOIN songs s ON s.id=p.songId
+        WHERE s.id IS NULL""").use { rows ->
+        while (rows.moveToNext()) check(rows.getString(0) in gaps)
+    }
     val prefs = context.getSharedPreferences("rhythm_preferences", 0)
     for (name in listOf("saved_queue", "saved_original_queue", "favorite_songs")) {
         val json = prefs.getString(name, null) ?: continue

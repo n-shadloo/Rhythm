@@ -36,7 +36,7 @@ internal fun ListeningCalendar(days: List<TimelineEntry>) {
     val peak = visible.maxOf { it.totalDurationMs }.coerceAtLeast(1)
     val colors = MaterialTheme.colorScheme
     val labels = visible.map { day ->
-        val amount = metrics(day.playCount, "${day.totalDurationMs} ms")
+        val amount = metrics(day.playCount, formatDurationAsMinutes(day.totalDurationMs, true))
         day.label + " · " + when (day.coverage) {
             Coverage.MISSING -> stringResource(R.string.stats_missing)
             Coverage.PARTIAL -> stringResource(R.string.stats_incomplete) + " · " + amount
@@ -44,10 +44,9 @@ internal fun ListeningCalendar(days: List<TimelineEntry>) {
         }
     }
 
-    ElevatedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(stringResource(R.string.stats_trend), style = MaterialTheme.typography.titleMedium)
-            Text("$start – $end")
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = colors.surfaceContainer) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("$start – $end", style = MaterialTheme.typography.titleMedium)
             if (first < start || end < last) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(enabled = first < start, onClick = { selected = month.minusMonths(1).toString() }) {
@@ -56,15 +55,6 @@ internal fun ListeningCalendar(days: List<TimelineEntry>) {
                     TextButton(enabled = end < last, onClick = { selected = month.plusMonths(1).toString() }) {
                         Text(stringResource(R.string.stats_later))
                     }
-                }
-            }
-            Row(Modifier.fillMaxWidth().height(88.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.Bottom) {
-                visible.forEach { day ->
-                    val fraction = day.totalDurationMs.toFloat() / peak
-                    val missing = day.coverage == Coverage.MISSING
-                    Box(Modifier.weight(1f).height(if (fraction == 0f) 2.dp else maxOf(4.dp, 88.dp * fraction))
-                        .background(if (missing) colors.surfaceContainer else if (fraction == 0f) colors.outline else colors.primary))
                 }
             }
             Text(stringResource(R.string.stats_heatmap), style = MaterialTheme.typography.titleSmall)

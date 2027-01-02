@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -35,6 +35,7 @@ import chromahub.rhythm.app.network.LrcLibLyrics
 import chromahub.rhythm.app.network.ProviderFailure
 import chromahub.rhythm.app.network.lyricOrder
 import chromahub.rhythm.app.network.resolveLyrics
+import chromahub.rhythm.app.network.toLyricsData
 import chromahub.rhythm.app.core.domain.scan.confirmedEdition
 import chromahub.rhythm.app.shared.data.model.LyricOutcome
 import chromahub.rhythm.app.network.DeezerApiService
@@ -74,6 +75,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.yield
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -4271,7 +4274,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
         val language = if ((titles + title + artists + artist).any(RecordingComparison::persianScript)) "fa" else "en"
         val length = record?.song?.duration ?: durationMs
         val release = (record?.song?.album ?: album)?.takeUnless {
-            RecordingComparison.key(it) in setOf("", "<unknown>", "unknown album", "unknown")
+            RecordingComparison.key(it) in setOf("", "<unknown>", "unknown album", "unknown", "telegram", "telegram channel")
         }
         val cacheKey = providerKey()
         val key = LyricSearch.Key(cacheKey, artist, title, language, album = release,
@@ -4374,9 +4377,7 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
                     else LyricsData(it.plainLyrics, it.syncedLyrics, source = "LRCLIB")
                 }
                 LyricsApiPriority.BETTERLYRICS_FIRST -> {
-                    // TTML alone supplies no independent edition, credit or duration evidence.
-                    val ttml = checkNotNull(betterLyricsApiService).getLyrics(key.artist, key.title).ttml
-                    throw ProviderFailure(if (ttml.isNullOrBlank()) Block.MALFORMED else Block.REJECTED)
+                    checkNotNull(betterLyricsApiService).getLyrics(key.artist, key.title).toLyricsData()
                 }
                 LyricsApiPriority.LYRICALLY_FIRST -> {
                     val result = lyricSearch.lookup(key.copy(recording = key.recording + "Lyrically"), refresh) { artist, title ->
@@ -5740,9 +5741,10 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
             return@withContext
         }
 
-        Log.d(TAG, "Starting fast parallel audio metadata extraction for ${songsWithoutMetadata.size} songs")
+        Log.d(TAG, "Starting bounded parallel audio metadata extraction for ${songsWithoutMetadata.size} songs")
         val updatedSongs = mutableListOf<Song>()
         val batchSize = 25
+        val ioSemaphore = Semaphore(4)
         var processedCount = 0
 
         songsWithoutMetadata.chunked(batchSize).forEach { batch ->
@@ -5750,16 +5752,18 @@ class MusicRepository(context: Context, database: RhythmDatabase? = null, settin
 
             val batchResults = batch.map { song ->
                 async(Dispatchers.IO) {
-                    try {
-                        val formatInfo = AudioFormatDetector.detectFormat(context, song.uri, song)
-                        song.copy(
-                            bitrate = if (formatInfo.bitrateKbps > 0) formatInfo.bitrateKbps * 1000 else -1,
-                            sampleRate = if (formatInfo.sampleRateHz > 0) formatInfo.sampleRateHz else -1,
-                            channels = if (formatInfo.channelCount > 0) formatInfo.channelCount else -1,
-                            codec = if (formatInfo.codec != "Unknown") formatInfo.codec else "-"
-                        )
-                    } catch (e: Exception) {
-                        song.copy(bitrate = -1, sampleRate = -1, channels = -1, codec = "-")
+                    ioSemaphore.withPermit {
+                        try {
+                            val formatInfo = AudioFormatDetector.detectFormat(context, song.uri, song)
+                            song.copy(
+                                bitrate = if (formatInfo.bitrateKbps > 0) formatInfo.bitrateKbps * 1000 else -1,
+                                sampleRate = if (formatInfo.sampleRateHz > 0) formatInfo.sampleRateHz else -1,
+                                channels = if (formatInfo.channelCount > 0) formatInfo.channelCount else -1,
+                                codec = if (formatInfo.codec != "Unknown") formatInfo.codec else "-"
+                            )
+                        } catch (e: Exception) {
+                            song.copy(bitrate = -1, sampleRate = -1, channels = -1, codec = "-")
+                        }
                     }
                 }
             }.awaitAll()

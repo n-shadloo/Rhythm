@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -115,16 +115,24 @@ object MaterialPlayerControlsPolicy {
 
     /**
      * Resolves horizontal slide direction (`1` for forward / slide-in from right, `-1` for backward)
-     * across normal skips and queue wrap-arounds.
+     * across normal skips, shuffle mode, and queue wrap-arounds.
+     *
+     * Explicit user direction (button tap or artwork swipe) always wins, including when shuffle is
+     * enabled. Unattributed transitions in shuffle mode always move forward (`1`) instead of using
+     * the unshuffled timeline index delta.
      */
     fun resolveQueueNavigationDirection(
         currentPosition: Int,
         previousPosition: Int,
         queueTotal: Int,
-        explicitDirection: Int = 0
+        explicitDirection: Int = 0,
+        isShuffleEnabled: Boolean = false
     ): Int {
         if (explicitDirection != 0) {
             return if (explicitDirection > 0) 1 else -1
+        }
+        if (isShuffleEnabled) {
+            return 1
         }
         if (queueTotal > 1 && currentPosition != previousPosition) {
             val fwd = ((currentPosition - previousPosition) % queueTotal + queueTotal) % queueTotal
@@ -133,4 +141,32 @@ object MaterialPlayerControlsPolicy {
         }
         return if (currentPosition < previousPosition) -1 else 1
     }
+}
+
+object MaterialLyricsOptionsPolicy {
+
+    const val ACTION_EXIT: String = "EXIT"
+    const val ACTION_ROMANIZATION: String = "ROMANIZATION"
+    const val ACTION_TRANSLATION: String = "TRANSLATION"
+    const val ACTION_MORE: String = "MORE"
+    const val ACTION_SYNC_TUNER: String = "SYNC_TUNER"
+    const val ACTION_SHARE_CARD: String = "SHARE_CARD"
+    const val ACTION_EDIT: String = "EDIT"
+    const val ACTION_SETTINGS: String = "SETTINGS"
+
+    const val MAX_BAR_ACTIONS: Int = 1 + MaterialPlayerControlsPolicy.MAX_CENTER_ACTIONS + 1
+
+    fun resolveBarActionIds(hasSyncedLyrics: Boolean): List<String> = buildList {
+        add(ACTION_EXIT)
+        if (hasSyncedLyrics) add(ACTION_SYNC_TUNER)
+        add(ACTION_EDIT)
+        add(ACTION_MORE)
+    }
+
+    fun resolveOverflowActionIds(): List<String> = listOf(
+        ACTION_ROMANIZATION,
+        ACTION_TRANSLATION,
+        ACTION_SHARE_CARD,
+        ACTION_SETTINGS
+    )
 }

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -154,6 +154,8 @@ import chromahub.rhythm.app.shared.presentation.components.bottomsheets.ArtistCh
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.AudioBookmarksBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.DeviceConfigurationBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.ExtraControlBottomSheet
+import chromahub.rhythm.app.shared.presentation.components.bottomsheets.LyricsOptionAction
+import chromahub.rhythm.app.shared.presentation.components.bottomsheets.LyricsOptionsBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.LocalSongShareHandler
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.PlaybackBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.PlaybackQualityBottomSheet
@@ -182,6 +184,8 @@ import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.lyrics.LyricsEditorBottomSheet
+import chromahub.rhythm.app.shared.presentation.components.lyrics.LyricsInteractionPolicy
+import chromahub.rhythm.app.shared.presentation.components.lyrics.LyricsShareCardSheet
 import chromahub.rhythm.app.shared.presentation.components.lyrics.RhythmPlayerLyricsPanel
 import chromahub.rhythm.app.shared.presentation.components.player.CanvasArtworkPlayer
 import chromahub.rhythm.app.shared.presentation.components.player.FullPlayerCompositionPolicy
@@ -238,6 +242,10 @@ private class MaterialPlayerUiState {
     var lyricsFocusControlsVisible by mutableStateOf(true)
     var lastLyricsInteractionTime by mutableLongStateOf(System.currentTimeMillis())
     var suppressNextLyricsTap by mutableStateOf(false)
+    var manualSyncOffsetMs by mutableLongStateOf(0L)
+    var showSyncTuner by mutableStateOf(false)
+    var showLyricsShareCardSheet by mutableStateOf(false)
+    var showLyricsOptionsSheet by mutableStateOf(false)
 
     fun revealLyricsControls() {
         lyricsFocusControlsVisible = true
@@ -323,7 +331,6 @@ fun MaterialPlayerScreen(
     albums: List<Album> = emptyList(),
     artists: List<Artist> = emptyList(),
     isStreamingMode: Boolean = false,
-    onOpenFullScreenLyrics: () -> Unit = {},
     swipeToDismissEnabled: Boolean = true,
     expansionFractionProvider: () -> Float = { 1f }
 ) {
@@ -337,6 +344,7 @@ fun MaterialPlayerScreen(
     val artistSeparatorEnabled by appSettings.artistSeparatorEnabled.collectAsState()
     val artistSeparatorDelimiters by appSettings.artistSeparatorDelimiters.collectAsState()
     val materialAmbientBackdropEnabled by appSettings.materialAmbientBackdropEnabled.collectAsState()
+    val isHeavyVisualsAllowed by appSettings.isHeavyVisualsAllowed.collectAsState()
     val playerAmbientBackdropIntensity by appSettings.playerAmbientBackdropIntensity.collectAsState()
     val playerArtworkColorIgnoreTheme by appSettings.playerArtworkColorIgnoreTheme.collectAsState()
     val themeIntensity by appSettings.themeIntensity.collectAsState()
@@ -430,7 +438,22 @@ fun MaterialPlayerScreen(
     }
 
     val lyricsActive = showLyrics && uiState.showLyricsView
+    val hasAnyLyrics = remember(lyrics, isLoadingLyrics) {
+        !isLoadingLyrics && lyrics != null && (
+            !lyrics.plainLyrics.isNullOrBlank() ||
+                !lyrics.syncedLyrics.isNullOrBlank() ||
+                lyrics.getWordByWordLyricsOrNull() != null
+            )
+    }
+    val hasSyncedLyrics = remember(lyrics, isLoadingLyrics) {
+        !isLoadingLyrics && (
+            lyrics?.syncedLyrics?.isNotBlank() == true ||
+                lyrics?.getWordByWordLyricsOrNull() != null
+            )
+    }
+    val showLyricsOptionsBar = lyricsActive && hasAnyLyrics
     val allowAutoHideLyricsControls = materialAutoHideLyricsControls && !isTablet && !isTwoPaneLandscape
+    val allowLyricsFocusAutoHide = materialAutoHideLyricsControls
     val showSecondaryLyricsChrome = !lyricsActive || !allowAutoHideLyricsControls || uiState.lyricsFocusControlsVisible
 
     val isSheetPastHalf by remember(expansionFractionProvider, swipeToDismissEnabled) {
@@ -517,21 +540,30 @@ fun MaterialPlayerScreen(
     val prevQueuePosRef = remember { intArrayOf(queuePosition) }
     val prevTrackIdRef = remember { arrayOf<String?>(song?.id) }
     val pendingTrackDirectionRef = remember { intArrayOf(0) }
+    val pendingTrackDirectionAtMsRef = remember { longArrayOf(0L) }
     val queueDirection = remember(song?.id) {
         val prevId = prevTrackIdRef[0]
         val prevPos = prevQueuePosRef[0]
-        val pending = if (isShuffleEnabled) 0 else pendingTrackDirectionRef[0]
+        val nowMs = android.os.SystemClock.elapsedRealtime()
+        val rawPending = pendingTrackDirectionRef[0]
+        val pending = if (rawPending != 0 && (nowMs - pendingTrackDirectionAtMsRef[0]) <= 2500L) {
+            rawPending
+        } else {
+            0
+        }
         val resolved = if (song != null && prevId != null && song.id != prevId) {
             MaterialPlayerControlsPolicy.resolveQueueNavigationDirection(
                 currentPosition = queuePosition,
                 previousPosition = prevPos,
                 queueTotal = queueTotal,
-                explicitDirection = pending
+                explicitDirection = pending,
+                isShuffleEnabled = isShuffleEnabled
             )
         } else {
             1
         }
         pendingTrackDirectionRef[0] = 0
+        pendingTrackDirectionAtMsRef[0] = 0L
         prevTrackIdRef[0] = song?.id
         prevQueuePosRef[0] = queuePosition
         resolved
@@ -545,10 +577,12 @@ fun MaterialPlayerScreen(
     val actions = MaterialPlayerActions(
         triggerNextTrack = {
             pendingTrackDirectionRef[0] = 1
+            pendingTrackDirectionAtMsRef[0] = android.os.SystemClock.elapsedRealtime()
             onSkipNext()
         },
         triggerPreviousTrack = {
             pendingTrackDirectionRef[0] = -1
+            pendingTrackDirectionAtMsRef[0] = android.os.SystemClock.elapsedRealtime()
             onSkipPrevious()
         },
         openArtistForSong = { currentSong ->
@@ -602,7 +636,7 @@ fun MaterialPlayerScreen(
         location = location,
         showLyrics = showLyrics,
         lyricsActive = lyricsActive,
-        allowAutoHideLyricsControls = allowAutoHideLyricsControls,
+        allowAutoHideLyricsControls = allowLyricsFocusAutoHide,
         isSheetPastHalf = isSheetPastHalf,
         isPlayerActive = isPlayerActive,
         isStatusLight = isStatusLight,
@@ -676,10 +710,10 @@ fun MaterialPlayerScreen(
         uiState = uiState
     )
 
-    val lyricsNestedScrollConnection = remember(lyricsActive, allowAutoHideLyricsControls) {
+    val lyricsNestedScrollConnection = remember(lyricsActive, allowLyricsFocusAutoHide) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (lyricsActive && allowAutoHideLyricsControls) {
+                if (lyricsActive && allowLyricsFocusAutoHide) {
                     uiState.revealLyricsControls()
                 }
                 return Offset.Zero
@@ -758,8 +792,8 @@ fun MaterialPlayerScreen(
             }
         )
         .nestedScroll(lyricsNestedScrollConnection)
-        .pointerInput(allowAutoHideLyricsControls, lyricsActive) {
-            if (allowAutoHideLyricsControls && lyricsActive) {
+        .pointerInput(allowLyricsFocusAutoHide, lyricsActive) {
+            if (allowLyricsFocusAutoHide && lyricsActive) {
                 awaitPointerEventScope {
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Initial)
@@ -783,7 +817,7 @@ fun MaterialPlayerScreen(
                     intensity = if (isDoomTakeover) 0.85f else playerAmbientBackdropIntensity,
                     baseColor = playerBackgroundColor,
                     blurAlpha = if (isDoomTakeover) 1f else backdropBlurAlphaAnim.value,
-                    animateMotion = runDynamicAmbientBlur,
+                    animateMotion = runDynamicAmbientBlur && isHeavyVisualsAllowed,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -805,34 +839,115 @@ fun MaterialPlayerScreen(
                 )
 
                 val controlsBarContent: @Composable (Modifier) -> Unit = { barModifier ->
-                    MaterialPlayerActionBar(
-                        song = song,
-                        location = location,
-                        queuePosition = queuePosition,
-                        queueTotal = queueTotal,
-                        showLyrics = showLyrics,
-                        lyricsActive = lyricsActive,
-                        isFavorite = isFavorite,
-                        isShuffleEnabled = isShuffleEnabled,
-                        repeatMode = repeatMode,
-                        appSettings = appSettings,
-                        musicViewModel = musicViewModel,
-                        navController = navController,
-                        onQueueClick = onQueueClick,
-                        onToggleFavorite = onToggleFavorite,
-                        onToggleShuffle = onToggleShuffle,
-                        onToggleRepeat = onToggleRepeat,
-                        onAddToPlaylist = onAddToPlaylist,
-                        actions = actions,
-                        uiState = uiState,
-                        modifier = barModifier
-                    )
+                    AnimatedContent(
+                        targetState = showLyricsOptionsBar,
+                        transitionSpec = {
+                            val dir = if (materialMoveControlsUp) -1 else 1
+                            (fadeIn(tween(260, easing = FastOutSlowInEasing)) +
+                                slideInVertically(tween(260, easing = FastOutSlowInEasing)) { it / 3 * dir })
+                                .togetherWith(
+                                    fadeOut(tween(200, easing = FastOutSlowInEasing)) +
+                                        slideOutVertically(tween(200, easing = FastOutSlowInEasing)) { it / 3 * dir }
+                                )
+                        },
+                        modifier = barModifier,
+                        label = "materialActionBarModeTransition"
+                    ) { showingLyricsBar ->
+                        if (showingLyricsBar) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val syncTunerContent: @Composable () -> Unit = {
+                                    AnimatedVisibility(
+                                        visible = hasSyncedLyrics && uiState.showSyncTuner,
+                                        enter = expandVertically(tween(200, easing = FastOutSlowInEasing)) +
+                                            fadeIn(tween(200, easing = FastOutSlowInEasing)),
+                                        exit = shrinkVertically(tween(160, easing = FastOutSlowInEasing)) +
+                                            fadeOut(tween(160, easing = FastOutSlowInEasing))
+                                    ) {
+                                        MaterialLyricsSyncTunerBar(
+                                            manualSyncOffsetMs = uiState.manualSyncOffsetMs,
+                                            onNudgeOffset = { deltaMs ->
+                                                HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                                uiState.revealLyricsControls()
+                                                uiState.manualSyncOffsetMs = LyricsInteractionPolicy.nudgeSyncOffsetMs(
+                                                    currentOffsetMs = uiState.manualSyncOffsetMs,
+                                                    deltaMs = deltaMs
+                                                )
+                                            },
+                                            onResetOffset = {
+                                                HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)
+                                                uiState.revealLyricsControls()
+                                                uiState.manualSyncOffsetMs = 0L
+                                            }
+                                        )
+                                    }
+                                }
+                                if (!materialMoveControlsUp) {
+                                    syncTunerContent()
+                                }
+                                MaterialLyricsActionBar(
+                                    hasSyncedLyrics = hasSyncedLyrics,
+                                    showSyncTuner = uiState.showSyncTuner,
+                                    onExitLyrics = {
+                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                        uiState.showLyricsView = false
+                                        uiState.showSyncTuner = false
+                                        uiState.showLyricsOptionsSheet = false
+                                        uiState.revealLyricsControls()
+                                    },
+                                    onToggleSyncTuner = { enabled ->
+                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                        uiState.revealLyricsControls()
+                                        uiState.showSyncTuner = enabled
+                                    },
+                                    onEditLyrics = {
+                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                                        uiState.revealLyricsControls()
+                                        uiState.showLyricsEditorDialog = true
+                                    },
+                                    onOpenOptions = {
+                                        HapticUtils.performHapticFeedback(context, haptic, HapticType.MEDIUM)
+                                        uiState.revealLyricsControls()
+                                        uiState.showLyricsOptionsSheet = true
+                                    }
+                                )
+                                if (materialMoveControlsUp) {
+                                    syncTunerContent()
+                                }
+                            }
+                        } else {
+                            MaterialPlayerActionBar(
+                                song = song,
+                                location = location,
+                                queuePosition = queuePosition,
+                                queueTotal = queueTotal,
+                                showLyrics = showLyrics,
+                                lyricsActive = lyricsActive,
+                                isFavorite = isFavorite,
+                                isShuffleEnabled = isShuffleEnabled,
+                                repeatMode = repeatMode,
+                                appSettings = appSettings,
+                                musicViewModel = musicViewModel,
+                                navController = navController,
+                                onQueueClick = onQueueClick,
+                                onToggleFavorite = onToggleFavorite,
+                                onToggleShuffle = onToggleShuffle,
+                                onToggleRepeat = onToggleRepeat,
+                                onAddToPlaylist = onAddToPlaylist,
+                                actions = actions,
+                                uiState = uiState,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
 
                 val topControlsBar: @Composable ColumnScope.(Modifier) -> Unit = { extraModifier ->
                     if (materialMoveControlsUp) {
                         AnimatedVisibility(
-                            visible = showSecondaryLyricsChrome,
+                            visible = showSecondaryLyricsChrome || showLyricsOptionsBar,
                             enter = fadeIn(tween(420, easing = FastOutSlowInEasing)) +
                                 expandVertically(tween(520, easing = FastOutSlowInEasing)),
                             exit = fadeOut(tween(360, easing = FastOutSlowInEasing)) +
@@ -922,8 +1037,7 @@ fun MaterialPlayerScreen(
                             isLoadingLyrics = isLoadingLyrics,
                             onRetryLyrics = onRetryLyrics,
                             onLyricsSeek = onLyricsSeek,
-                            onOpenFullScreenLyrics = onOpenFullScreenLyrics,
-                            allowAutoHideLyricsControls = allowAutoHideLyricsControls,
+                            allowAutoHideLyricsControls = allowLyricsFocusAutoHide,
                             canvasArtwork = canvasArtwork,
                             canvasLoading = canvasLoading,
                             playerArtworkShape = playerArtworkShape,
@@ -976,7 +1090,7 @@ fun MaterialPlayerScreen(
                     val bottomControlsBar: @Composable ColumnScope.() -> Unit = {
                         if (!materialMoveControlsUp) {
                             AnimatedVisibility(
-                                visible = showSecondaryLyricsChrome,
+                                visible = showSecondaryLyricsChrome || showLyricsOptionsBar,
                                 enter = fadeIn(tween(420, easing = FastOutSlowInEasing)) +
                                     expandVertically(tween(520, easing = FastOutSlowInEasing)),
                                 exit = fadeOut(tween(360, easing = FastOutSlowInEasing)) +
@@ -1323,6 +1437,11 @@ private fun MaterialPlayerEffects(
                 insetsController.isAppearanceLightStatusBars = !isDarkTheme
             }
         }
+    }
+
+    LaunchedEffect(song?.id) {
+        uiState.manualSyncOffsetMs = 0L
+        uiState.showSyncTuner = false
     }
 
     LaunchedEffect(lyricsActive, uiState.lyricsFocusControlsVisible, uiState.lastLyricsInteractionTime, allowAutoHideLyricsControls) {
@@ -1725,6 +1844,98 @@ private fun MaterialPlayerMetadataAndDeviceModals(
             onRefresh = {
                 musicViewModel.clearLyricsCacheAndRefetch()
             },
+        )
+    }
+
+    if (uiState.showLyricsShareCardSheet) {
+        LyricsShareCardSheet(
+            song = song,
+            lyrics = lyrics,
+            currentPositionMs = musicViewModel.currentPositionSnapshot() + uiState.manualSyncOffsetMs,
+            onDismiss = { uiState.showLyricsShareCardSheet = false }
+        )
+    }
+
+    if (uiState.showLyricsOptionsSheet) {
+        val lyricsOptionsSheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+        )
+        val showLyricsRomanization by appSettings.showLyricsRomanization.collectAsState()
+        val showLyricsTranslation by appSettings.showLyricsTranslation.collectAsState()
+        val secondary = MaterialTheme.colorScheme.secondaryContainer
+        val onSecondary = MaterialTheme.colorScheme.onSecondaryContainer
+        val tertiary = MaterialTheme.colorScheme.tertiaryContainer
+        val onTertiary = MaterialTheme.colorScheme.onTertiaryContainer
+        val lyricsOptionActions = MaterialLyricsOptionsPolicy
+            .resolveOverflowActionIds()
+            .map { actionId ->
+                when (actionId) {
+                    MaterialLyricsOptionsPolicy.ACTION_ROMANIZATION -> LyricsOptionAction(
+                        icon = MaterialSymbolIcon("translate"),
+                        label = stringResource(R.string.fullscreenlyricsview_romanization),
+                        description = null,
+                        containerColor = if (showLyricsRomanization) tertiary else secondary,
+                        iconColor = if (showLyricsRomanization) onTertiary else onSecondary,
+                        onClick = {},
+                        toggleState = showLyricsRomanization,
+                        onToggleChange = { enabled ->
+                            uiState.revealLyricsControls()
+                            appSettings.setShowLyricsRomanization(enabled)
+                        }
+                    )
+                    MaterialLyricsOptionsPolicy.ACTION_TRANSLATION -> LyricsOptionAction(
+                        icon = MaterialSymbolIcon("subtitles"),
+                        label = stringResource(R.string.fullscreenlyricsview_translation),
+                        description = null,
+                        containerColor = if (showLyricsTranslation) tertiary else secondary,
+                        iconColor = if (showLyricsTranslation) onTertiary else onSecondary,
+                        onClick = {},
+                        toggleState = showLyricsTranslation,
+                        onToggleChange = { enabled ->
+                            uiState.revealLyricsControls()
+                            appSettings.setShowLyricsTranslation(enabled)
+                        }
+                    )
+                    MaterialLyricsOptionsPolicy.ACTION_SHARE_CARD -> LyricsOptionAction(
+                        icon = MaterialSymbolIcon("share"),
+                        label = stringResource(R.string.share_lyrics_card_title),
+                        description = null,
+                        containerColor = secondary,
+                        iconColor = onSecondary,
+                        onClick = {
+                            HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                            uiState.revealLyricsControls()
+                            uiState.showLyricsShareCardSheet = true
+                        }
+                    )
+                    MaterialLyricsOptionsPolicy.ACTION_SETTINGS -> LyricsOptionAction(
+                        icon = MaterialSymbolIcon("settings"),
+                        label = stringResource(R.string.lyrics_settings),
+                        description = null,
+                        containerColor = secondary,
+                        iconColor = onSecondary,
+                        onClick = {
+                            HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                            try {
+                                navController.navigate(Screen.TunerLyrics.route) {
+                                    popUpTo(Screen.Player.route) {
+                                        inclusive = true
+                                    }
+                                }
+                            } catch (e: Exception) {
+                                Log.e("MaterialPlayerScreen", "Failed to navigate to lyrics settings", e)
+                            }
+                        }
+                    )
+                    else -> null
+                }
+            }
+            .filterNotNull()
+        LyricsOptionsBottomSheet(
+            onDismiss = { uiState.showLyricsOptionsSheet = false },
+            sheetState = lyricsOptionsSheetState,
+            actions = lyricsOptionActions
         )
     }
 
@@ -2341,7 +2552,6 @@ private fun MaterialPlayerArtworkOrLyricsStage(
     isLoadingLyrics: Boolean,
     onRetryLyrics: () -> Unit,
     onLyricsSeek: ((Long) -> Unit)?,
-    onOpenFullScreenLyrics: () -> Unit,
     allowAutoHideLyricsControls: Boolean,
     canvasArtwork: CanvasArtwork?,
     canvasLoading: Boolean,
@@ -2363,7 +2573,9 @@ private fun MaterialPlayerArtworkOrLyricsStage(
     val playerLyricsAlignment by appSettings.playerLyricsAlignment.collectAsState()
     val showLyricsTranslation by appSettings.showLyricsTranslation.collectAsState()
     val showLyricsRomanization by appSettings.showLyricsRomanization.collectAsState()
-    val tapLyricsToFullScreen by appSettings.tapLyricsToFullScreen.collectAsState()
+    val showLyricsBackgroundArtwork by appSettings.showLyricsBackgroundArtwork.collectAsState()
+    val materialAmbientBackdropEnabled by appSettings.materialAmbientBackdropEnabled.collectAsState()
+    val isHeavyVisualsAllowed by appSettings.isHeavyVisualsAllowed.collectAsState()
     val gesturePlayerSwipeTracks by appSettings.gesturePlayerSwipeTracks.collectAsState()
     val gestureArtworkDoubleTap by appSettings.gestureArtworkDoubleTap.collectAsState()
     val gestureArtworkSingleTap by appSettings.gestureArtworkSingleTap.collectAsState()
@@ -2371,21 +2583,26 @@ private fun MaterialPlayerArtworkOrLyricsStage(
     val resolvedDurationMs by musicViewModel.duration.collectAsState()
 
     val totalTimeMs = song?.duration?.takeIf { it > 0 } ?: resolvedDurationMs.takeIf { it > 0 } ?: 0L
-    val currentTimeMs by musicViewModel.currentPositionMs.collectAsState()
-    val onTapLyricsView = if (tapLyricsToFullScreen) onOpenFullScreenLyrics else null
     val lyricsTextAlign = when (playerLyricsAlignment) {
         "START" -> TextAlign.Start
         "END" -> TextAlign.End
         else -> TextAlign.Center
     }
     val materialInlineLyricsTextSize = playerLyricsTextSize.coerceIn(0.5f, 2.0f)
-    val onLyricsPanelTap: (() -> Unit)? = if (allowAutoHideLyricsControls || onTapLyricsView != null || gestureArtworkSingleTap) {
+    val onLyricsPanelTap: (() -> Unit)? = if (allowAutoHideLyricsControls || gestureArtworkSingleTap) {
         {
             if (uiState.suppressNextLyricsTap) {
                 uiState.suppressNextLyricsTap = false
                 uiState.revealLyricsControls()
-            } else if (onTapLyricsView != null) {
-                onTapLyricsView()
+            } else if (allowAutoHideLyricsControls) {
+                val nextVisible = LyricsInteractionPolicy.toggleControlsVisibilityOnBackgroundTap(
+                    autoHideEnabled = true,
+                    controlsVisible = uiState.lyricsFocusControlsVisible
+                )
+                uiState.lyricsFocusControlsVisible = nextVisible
+                if (nextVisible) {
+                    uiState.lastLyricsInteractionTime = System.currentTimeMillis()
+                }
             } else if (gestureArtworkSingleTap) {
                 HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
                 uiState.showLyricsView = false
@@ -2443,45 +2660,81 @@ private fun MaterialPlayerArtworkOrLyricsStage(
                 else -> 16.dp
             }
             val lyricsStageVerticalPadding = if (metrics.isCompactHeight) 2.dp else 4.dp
-            RhythmPlayerLyricsPanel(
-                lyrics = lyrics,
-                isLoadingLyrics = isLoadingLyrics,
-                onlineOnlyLyrics = onlineOnlyLyrics,
-                currentTimeMs = currentTimeMs,
-                isPlaying = isPlaying,
-                positionProvider = { musicViewModel.currentPositionSnapshot() },
-                onLyricsSeek = onLyricsSeek,
-                textSizeMultiplier = materialInlineLyricsTextSize,
-                onRetryLyrics = onRetryLyrics,
-                onShowLyricsEditor = { uiState.showLyricsEditorDialog = true },
-                showTranslation = showLyricsTranslation,
-                showRomanization = showLyricsRomanization,
-                textAlignment = lyricsTextAlign,
-                onTapLyricsView = onLyricsPanelTap,
-                onNavigateToLyricsSettings = {
-                    try {
-                        navController.navigate(Screen.TunerLyrics.route) {
-                            popUpTo(Screen.Player.route) {
-                                inclusive = true
-                            }
+            val openLyricsSettings: () -> Unit = {
+                try {
+                    navController.navigate(Screen.TunerLyrics.route) {
+                        popUpTo(Screen.Player.route) {
+                            inclusive = true
                         }
-                    } catch (e: Exception) {
-                        Log.e("MaterialPlayerScreen", "Failed to navigate to lyrics settings", e)
                     }
-                },
-                textColor = MaterialTheme.colorScheme.onSurface,
-                subtitleColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                activeColor = MaterialTheme.colorScheme.primary,
-                buttonContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                buttonContentColor = MaterialTheme.colorScheme.onSurface,
-                plainLyricsPadding = PaddingValues(horizontal = 8.dp, vertical = 20.dp),
+                } catch (e: Exception) {
+                    Log.e("MaterialPlayerScreen", "Failed to navigate to lyrics settings", e)
+                }
+            }
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(
                         horizontal = lyricsStageHorizontalPadding,
                         vertical = lyricsStageVerticalPadding
                     )
-            )
+            ) {
+                if (showLyricsBackgroundArtwork && !materialAmbientBackdropEnabled && song?.artworkUri != null) {
+                    val sampleSize = if (isHeavyVisualsAllowed) 128 else 64
+                    AsyncImage(
+                        model = remember(song.artworkUri, sampleSize) {
+                            ImageRequest.Builder(context)
+                                .data(song.artworkUri)
+                                .size(sampleSize, sampleSize)
+                                .crossfade(300)
+                                .build()
+                        },
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(24.dp))
+                            .graphicsLayer { alpha = 0.16f }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(24.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.62f))
+                    )
+                }
+
+                RhythmPlayerLyricsPanel(
+                    lyrics = lyrics,
+                    isLoadingLyrics = isLoadingLyrics,
+                    onlineOnlyLyrics = onlineOnlyLyrics,
+                    currentTimeMs = musicViewModel.currentPositionSnapshot(),
+                    isPlaying = isPlaying,
+                    positionProvider = { musicViewModel.currentPositionSnapshot() },
+                    syncOffset = uiState.manualSyncOffsetMs,
+                    onLyricsSeek = onLyricsSeek,
+                    textSizeMultiplier = materialInlineLyricsTextSize,
+                    onRetryLyrics = onRetryLyrics,
+                    onShowLyricsEditor = { uiState.showLyricsEditorDialog = true },
+                    showTranslation = showLyricsTranslation,
+                    showRomanization = showLyricsRomanization,
+                    textAlignment = lyricsTextAlign,
+                    onTapLyricsView = onLyricsPanelTap,
+                    onNavigateToLyricsSettings = openLyricsSettings,
+                    textColor = MaterialTheme.colorScheme.onSurface,
+                    subtitleColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    activeColor = MaterialTheme.colorScheme.primary,
+                    buttonContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    buttonContentColor = MaterialTheme.colorScheme.onSurface,
+                    plainLyricsPadding = PaddingValues(
+                        start = 8.dp,
+                        top = 20.dp,
+                        end = 8.dp,
+                        bottom = 20.dp
+                    ),
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -2739,41 +2992,32 @@ private fun MaterialPlayerArtworkOrLyricsStage(
 }
 
 @Composable
-private fun MaterialPlayerPlaybackControls(
-    song: Song?,
+private fun MaterialPlayerSeekAndTimeSection(
+    progress: () -> Float,
+    totalTimeMs: Long,
     isPlaying: Boolean,
     showLoaderInPlayPauseButton: Boolean,
-    progress: () -> Float,
+    canSeek: Boolean,
     showSecondaryLyricsChrome: Boolean,
-    materialMoveControlsUp: Boolean,
-    animatedSwipeOffsetProvider: () -> Float,
     localEntranceProvider: () -> Float,
     metrics: MaterialPlayerLayoutMetrics,
     appSettings: AppSettings,
     musicViewModel: chromahub.rhythm.app.viewmodel.MusicViewModel,
-    onPlayPause: () -> Unit,
-    onSeek: (Float) -> Unit,
-    actions: MaterialPlayerActions
+    onSeek: (Float) -> Unit
 ) {
+    if (totalTimeMs <= 0L) return
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val useHoursFormat by appSettings.useHoursInTimeFormat.collectAsState()
     val showRemainingTime by appSettings.showRemainingTime.collectAsState()
-    val playerShowSeekButtons by appSettings.playerShowSeekButtons.collectAsState()
-    val playerSeekIntervalSeconds by appSettings.playerSeekIntervalSeconds.collectAsState()
     val playerProgressStyle by appSettings.playerProgressStyle.collectAsState()
     val playerProgressThumbStyle by appSettings.playerProgressThumbStyle.collectAsState()
     val playerProgressThumbRotate by appSettings.playerProgressThumbRotate.collectAsState()
     val enhancedSeekingEnabled by appSettings.enhancedSeekingEnabled.collectAsState()
-    val resolvedDurationMs by musicViewModel.duration.collectAsState()
 
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubProgress by remember { mutableFloatStateOf(0f) }
-
-    val totalTimeMs = song?.duration?.takeIf { it > 0 } ?: resolvedDurationMs.takeIf { it > 0 } ?: 0L
-    val progressValue = progress().coerceIn(0f, 1f)
     val currentTimeMs by musicViewModel.currentPositionMs.collectAsState()
-    val canSeek = totalTimeMs > 0
     val scrubTimeMs = (totalTimeMs * scrubProgress).toLong()
     val currentSeconds = currentTimeMs / 1000
     val totalSeconds = totalTimeMs / 1000
@@ -2793,6 +3037,213 @@ private fun MaterialPlayerPlaybackControls(
     }
     val scrubTimeFormatted = formatDuration(scrubTimeMs, useHoursFormat)
 
+    if (metrics.isTablet && showSecondaryLyricsChrome) {
+        Spacer(modifier = Modifier.height(24.dp))
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                applyMaterialStagger(
+                    fraction = localEntranceProvider(),
+                    startOffset = 0.28f,
+                    span = 0.54f,
+                    travelPx = 32.dp.toPx(),
+                    minScale = 0.96f
+                )
+            }
+            .padding(
+                horizontal = when {
+                    metrics.isExtraSmallWidth -> 8.dp
+                    metrics.isCompactWidth -> 12.dp
+                    metrics.isTablet -> 20.dp
+                    else -> 16.dp
+                }
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = if (isScrubbing && enhancedSeekingEnabled)
+                MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f)
+            else
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
+        ) {
+            Text(
+                text = if (isScrubbing && enhancedSeekingEnabled) scrubTimeFormatted else currentTimeFormatted,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = if (isScrubbing && enhancedSeekingEnabled) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = if (metrics.isExtraSmallWidth) 10.sp else 12.sp
+                ),
+                color = if (isScrubbing && enhancedSeekingEnabled)
+                    MaterialTheme.colorScheme.onSecondary
+                else
+                    MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(
+                    horizontal = if (metrics.isExtraSmallWidth) 6.dp else 8.dp,
+                    vertical = if (metrics.isExtraSmallWidth) 2.dp else 4.dp
+                )
+            )
+        }
+
+        if (showLoaderInPlayPauseButton) {
+            M3LinearLoader(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .height(8.dp),
+                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
+            )
+        } else if (playerProgressStyle == "WAVY") {
+            WaveSlider(
+                valueProvider = { if (isScrubbing && enhancedSeekingEnabled) scrubProgress else progress() },
+                onValueChange = { newValue ->
+                    if (canSeek && enhancedSeekingEnabled) {
+                        isScrubbing = true
+                        scrubProgress = newValue
+                    } else if (canSeek) {
+                        onSeek(newValue)
+                    }
+                },
+                onValueChangeFinished = {
+                    if (canSeek && enhancedSeekingEnabled && isScrubbing) {
+                        onSeek(scrubProgress)
+                        isScrubbing = false
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                enabled = canSeek,
+                isPlaying = isPlaying,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+            )
+        } else {
+            val progressStyle = try {
+                ProgressStyle.valueOf(playerProgressStyle)
+            } catch (_: IllegalArgumentException) {
+                ProgressStyle.NORMAL
+            }
+            val thumbStyle = ThumbStyle.fromStorage(playerProgressThumbStyle)
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp)
+                    .height(56.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                StyledProgressBar(
+                    progress = if (isScrubbing && enhancedSeekingEnabled) scrubProgress else progress(),
+                    style = progressStyle,
+                    modifier = Modifier.fillMaxWidth(),
+                    progressColor = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                    height = when (progressStyle) {
+                        ProgressStyle.THIN -> 2.dp
+                        ProgressStyle.THICK -> 12.dp
+                        else -> 8.dp
+                    },
+                    isPlaying = isPlaying,
+                    showThumb = thumbStyle != ThumbStyle.NONE,
+                    thumbStyle = thumbStyle,
+                    thumbSize = 18.dp,
+                    rotateThumbWhenPlaying = playerProgressThumbRotate,
+                    waveAmplitudeWhenPlaying = 3.dp,
+                    waveLength = 60.dp,
+                    enabled = canSeek,
+                    onSeek = { newValue ->
+                        if (canSeek && enhancedSeekingEnabled) {
+                            isScrubbing = true
+                            scrubProgress = newValue
+                        } else if (canSeek) {
+                            onSeek(newValue)
+                        }
+                    },
+                    onSeekFinished = {
+                        HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
+                        if (canSeek && enhancedSeekingEnabled && isScrubbing) {
+                            onSeek(scrubProgress)
+                            isScrubbing = false
+                        }
+                    }
+                )
+
+                if (isScrubbing && enhancedSeekingEnabled) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(fraction = scrubProgress)
+                            .height(
+                                when (progressStyle) {
+                                    ProgressStyle.THIN -> 4.dp
+                                    ProgressStyle.THICK -> 14.dp
+                                    else -> 10.dp
+                                }
+                            )
+                            .background(
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .align(Alignment.CenterStart)
+                    )
+                }
+            }
+        }
+
+        Surface(
+            onClick = { appSettings.setShowRemainingTime(!showRemainingTime) },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
+        ) {
+            Text(
+                text = totalTimeFormatted,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = if (metrics.isExtraSmallWidth) 10.sp else 12.sp
+                ),
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                modifier = Modifier.padding(
+                    horizontal = if (metrics.isExtraSmallWidth) 6.dp else 8.dp,
+                    vertical = if (metrics.isExtraSmallWidth) 2.dp else 4.dp
+                )
+            )
+        }
+    }
+
+    Spacer(modifier = Modifier.height(if (metrics.isTablet) 20.dp else if (metrics.isCompactHeight) 6.dp else 12.dp))
+    Spacer(modifier = Modifier.height(if (metrics.isTablet) 12.dp else if (metrics.isCompactHeight) 4.dp else 8.dp))
+}
+
+@Composable
+private fun MaterialPlayerPlaybackControls(
+    song: Song?,
+    isPlaying: Boolean,
+    showLoaderInPlayPauseButton: Boolean,
+    progress: () -> Float,
+    showSecondaryLyricsChrome: Boolean,
+    materialMoveControlsUp: Boolean,
+    animatedSwipeOffsetProvider: () -> Float,
+    localEntranceProvider: () -> Float,
+    metrics: MaterialPlayerLayoutMetrics,
+    appSettings: AppSettings,
+    musicViewModel: chromahub.rhythm.app.viewmodel.MusicViewModel,
+    onPlayPause: () -> Unit,
+    onSeek: (Float) -> Unit,
+    actions: MaterialPlayerActions
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val playerShowSeekButtons by appSettings.playerShowSeekButtons.collectAsState()
+    val playerSeekIntervalSeconds by appSettings.playerSeekIntervalSeconds.collectAsState()
+    val resolvedDurationMs by musicViewModel.duration.collectAsState()
+    val totalTimeMs = song?.duration?.takeIf { it > 0 } ?: resolvedDurationMs.takeIf { it > 0 } ?: 0L
+    val canSeek = totalTimeMs > 0
+
     AnimatedVisibility(
         visible = true,
         enter = fadeIn() + slideInVertically { it },
@@ -2807,188 +3258,19 @@ private fun MaterialPlayerPlaybackControls(
                     translationY = swipeProgress * 50f
                 }
         ) {
-            if (totalTimeMs > 0) {
-                if (metrics.isTablet && showSecondaryLyricsChrome) {
-                    Spacer(modifier = Modifier.height(24.dp))
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer {
-                            applyMaterialStagger(
-                                fraction = localEntranceProvider(),
-                                startOffset = 0.28f,
-                                span = 0.54f,
-                                travelPx = 32.dp.toPx(),
-                                minScale = 0.96f
-                            )
-                        }
-                        .padding(
-                            horizontal = when {
-                                metrics.isExtraSmallWidth -> 8.dp
-                                metrics.isCompactWidth -> 12.dp
-                                metrics.isTablet -> 20.dp
-                                else -> 16.dp
-                            }
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isScrubbing && enhancedSeekingEnabled)
-                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.8f)
-                        else
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = if (isScrubbing && enhancedSeekingEnabled) scrubTimeFormatted else currentTimeFormatted,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isScrubbing && enhancedSeekingEnabled) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = if (metrics.isExtraSmallWidth) 10.sp else 12.sp
-                            ),
-                            color = if (isScrubbing && enhancedSeekingEnabled)
-                                MaterialTheme.colorScheme.onSecondary
-                            else
-                                MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(
-                                horizontal = if (metrics.isExtraSmallWidth) 6.dp else 8.dp,
-                                vertical = if (metrics.isExtraSmallWidth) 2.dp else 4.dp
-                            )
-                        )
-                    }
-
-                    if (showLoaderInPlayPauseButton) {
-                        M3LinearLoader(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 8.dp)
-                                .height(8.dp),
-                            trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.18f)
-                        )
-                    } else if (playerProgressStyle == "WAVY") {
-                        WaveSlider(
-                            valueProvider = { if (isScrubbing && enhancedSeekingEnabled) scrubProgress else progress() },
-                            onValueChange = { newValue ->
-                                if (canSeek && enhancedSeekingEnabled) {
-                                    isScrubbing = true
-                                    scrubProgress = newValue
-                                } else if (canSeek) {
-                                    onSeek(newValue)
-                                }
-                            },
-                            onValueChangeFinished = {
-                                if (canSeek && enhancedSeekingEnabled && isScrubbing) {
-                                    onSeek(scrubProgress)
-                                    isScrubbing = false
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 8.dp),
-                            enabled = canSeek,
-                            isPlaying = isPlaying,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
-                        )
-                    } else {
-                        val progressStyle = try {
-                            ProgressStyle.valueOf(playerProgressStyle)
-                        } catch (_: IllegalArgumentException) {
-                            ProgressStyle.NORMAL
-                        }
-                        val thumbStyle = ThumbStyle.fromStorage(playerProgressThumbStyle)
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 8.dp)
-                                .height(56.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            StyledProgressBar(
-                                progress = if (isScrubbing && enhancedSeekingEnabled) scrubProgress else progress(),
-                                style = progressStyle,
-                                modifier = Modifier.fillMaxWidth(),
-                                progressColor = MaterialTheme.colorScheme.primary,
-                                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
-                                height = when (progressStyle) {
-                                    ProgressStyle.THIN -> 2.dp
-                                    ProgressStyle.THICK -> 12.dp
-                                    else -> 8.dp
-                                },
-                                isPlaying = isPlaying,
-                                showThumb = thumbStyle != ThumbStyle.NONE,
-                                thumbStyle = thumbStyle,
-                                thumbSize = 18.dp,
-                                rotateThumbWhenPlaying = playerProgressThumbRotate,
-                                waveAmplitudeWhenPlaying = 3.dp,
-                                waveLength = 60.dp,
-                                enabled = canSeek,
-                                onSeek = { newValue ->
-                                    if (canSeek && enhancedSeekingEnabled) {
-                                        isScrubbing = true
-                                        scrubProgress = newValue
-                                    } else if (canSeek) {
-                                        onSeek(newValue)
-                                    }
-                                },
-                                onSeekFinished = {
-                                    HapticUtils.performHapticFeedback(context, haptic, HapticType.LIGHT)
-                                    if (canSeek && enhancedSeekingEnabled && isScrubbing) {
-                                        onSeek(scrubProgress)
-                                        isScrubbing = false
-                                    }
-                                }
-                            )
-
-                            if (isScrubbing && enhancedSeekingEnabled) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth(fraction = scrubProgress)
-                                        .height(
-                                            when (progressStyle) {
-                                                ProgressStyle.THIN -> 4.dp
-                                                ProgressStyle.THICK -> 14.dp
-                                                else -> 10.dp
-                                            }
-                                        )
-                                        .background(
-                                            MaterialTheme.colorScheme.secondary.copy(alpha = 0.5f),
-                                            RoundedCornerShape(8.dp)
-                                        )
-                                        .align(Alignment.CenterStart)
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = { appSettings.setShowRemainingTime(!showRemainingTime) },
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                        modifier = Modifier.padding(horizontal = 2.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = totalTimeFormatted,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Medium,
-                                fontSize = if (metrics.isExtraSmallWidth) 10.sp else 12.sp
-                            ),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(
-                                horizontal = if (metrics.isExtraSmallWidth) 6.dp else 8.dp,
-                                vertical = if (metrics.isExtraSmallWidth) 2.dp else 4.dp
-                            )
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(if (metrics.isTablet) 20.dp else if (metrics.isCompactHeight) 6.dp else 12.dp))
-                Spacer(modifier = Modifier.height(if (metrics.isTablet) 12.dp else if (metrics.isCompactHeight) 4.dp else 8.dp))
-            }
+            MaterialPlayerSeekAndTimeSection(
+                progress = progress,
+                totalTimeMs = totalTimeMs,
+                isPlaying = isPlaying,
+                showLoaderInPlayPauseButton = showLoaderInPlayPauseButton,
+                canSeek = canSeek,
+                showSecondaryLyricsChrome = showSecondaryLyricsChrome,
+                localEntranceProvider = localEntranceProvider,
+                metrics = metrics,
+                appSettings = appSettings,
+                musicViewModel = musicViewModel,
+                onSeek = onSeek
+            )
 
             Box(
                 modifier = Modifier.graphicsLayer {
@@ -3156,4 +3438,190 @@ private fun androidx.compose.ui.graphics.GraphicsLayerScope.applyMaterialStagger
     val scale = minScale + (1f - minScale) * eased
     scaleX = scale
     scaleY = scale
+}
+
+@Composable
+private fun MaterialLyricsSyncTunerBar(
+    manualSyncOffsetMs: Long,
+    onNudgeOffset: (Long) -> Unit,
+    onResetOffset: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val barContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+    val barContentColor = MaterialTheme.colorScheme.onSurface
+    val activeBarContainer = MaterialTheme.colorScheme.primaryContainer
+    val activeBarContent = MaterialTheme.colorScheme.onPrimaryContainer
+    val offsetChanged = manualSyncOffsetMs != 0L
+
+    RhythmGroupedButton(
+        size = RhythmButtonSize.Small,
+        isFillMaxWidth = true,
+        modifier = modifier
+    ) {
+        RhythmDetailActionButton(
+            onClick = { onNudgeOffset(-LyricsInteractionPolicy.SYNC_OFFSET_STEP_MS) },
+            weight = 0.85f,
+            height = 42.dp,
+            isFirst = true,
+            isLast = false,
+            type = RhythmButtonType.Tonal,
+            icon = MaterialSymbolIcon("chevron_left"),
+            iconSize = 20.dp,
+            text = null,
+            contentDescription = stringResource(R.string.lyrics_nudge_backward),
+            containerColor = barContainer,
+            contentColor = barContentColor
+        )
+        RhythmDetailActionButton(
+            onClick = onResetOffset,
+            weight = 1.6f,
+            height = 42.dp,
+            enabled = offsetChanged,
+            isFirst = false,
+            isLast = !offsetChanged,
+            type = RhythmButtonType.Tonal,
+            icon = null,
+            iconSize = 18.dp,
+            fontWeight = FontWeight.SemiBold,
+            text = LyricsInteractionPolicy.formatSyncOffsetSeconds(manualSyncOffsetMs),
+            textStyle = MaterialTheme.typography.labelLarge,
+            gradientEdgeColor = if (offsetChanged) activeBarContainer else barContainer,
+            respectMarqueeGlobalSetting = false,
+            contentDescription = stringResource(R.string.fullscreenlyricsview_realtime_sync_adjustment),
+            containerColor = if (offsetChanged) activeBarContainer else barContainer,
+            contentColor = if (offsetChanged) activeBarContent else barContentColor,
+            contentPadding = PaddingValues(horizontal = 10.dp)
+        )
+        if (offsetChanged) {
+            RhythmDetailActionButton(
+                onClick = onResetOffset,
+                weight = 0.75f,
+                height = 42.dp,
+                isFirst = false,
+                isLast = false,
+                type = RhythmButtonType.Tonal,
+                icon = MaterialSymbolIcon("refresh"),
+                iconSize = 18.dp,
+                text = null,
+                contentDescription = stringResource(R.string.fullscreenlyricsview_reset_offset),
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+        }
+        RhythmDetailActionButton(
+            onClick = { onNudgeOffset(LyricsInteractionPolicy.SYNC_OFFSET_STEP_MS) },
+            weight = 0.85f,
+            height = 42.dp,
+            isFirst = false,
+            isLast = true,
+            type = RhythmButtonType.Tonal,
+            icon = MaterialSymbolIcon("chevron_right"),
+            iconSize = 20.dp,
+            text = null,
+            contentDescription = stringResource(R.string.lyrics_nudge_forward),
+            containerColor = barContainer,
+            contentColor = barContentColor
+        )
+    }
+}
+
+@Composable
+private fun MaterialLyricsActionBar(
+    hasSyncedLyrics: Boolean,
+    showSyncTuner: Boolean,
+    onExitLyrics: () -> Unit,
+    onToggleSyncTuner: (Boolean) -> Unit,
+    onEditLyrics: () -> Unit,
+    onOpenOptions: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val barContainer = MaterialTheme.colorScheme.surfaceContainerHigh
+    val barContentColor = MaterialTheme.colorScheme.onSurface
+    val activeBarContainer = MaterialTheme.colorScheme.primaryContainer
+    val activeBarContent = MaterialTheme.colorScheme.onPrimaryContainer
+    val barActionIds = MaterialLyricsOptionsPolicy.resolveBarActionIds(hasSyncedLyrics)
+
+    RhythmGroupedButton(
+        size = RhythmButtonSize.Small,
+        isFillMaxWidth = true,
+        modifier = modifier
+    ) {
+        barActionIds.forEachIndexed { index, actionId ->
+            val isFirst = index == 0
+            val isLast = index == barActionIds.lastIndex
+            val isAnchor = actionId == MaterialLyricsOptionsPolicy.ACTION_EXIT ||
+                actionId == MaterialLyricsOptionsPolicy.ACTION_MORE
+            when (actionId) {
+                MaterialLyricsOptionsPolicy.ACTION_EXIT -> RhythmDetailActionButton(
+                    onClick = onExitLyrics,
+                    weight = if (isAnchor) 0.55f else 1.25f,
+                    height = 46.dp,
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    type = RhythmButtonType.Tonal,
+                    icon = RhythmIcons.Player.Lyrics,
+                    iconSize = 20.dp,
+                    text = null,
+                    contentDescription = stringResource(R.string.expressiveplayerscreen_lyrics),
+                    containerColor = activeBarContainer,
+                    contentColor = activeBarContent
+                )
+                MaterialLyricsOptionsPolicy.ACTION_SYNC_TUNER -> {
+                    val syncContainer = if (showSyncTuner) activeBarContainer else barContainer
+                    RhythmDetailActionButton(
+                        onClick = { onToggleSyncTuner(!showSyncTuner) },
+                        weight = 1.25f,
+                        height = 46.dp,
+                        isFirst = isFirst,
+                        isLast = isLast,
+                        type = RhythmButtonType.Tonal,
+                        icon = MaterialSymbolIcon("sync"),
+                        iconSize = 18.dp,
+                        fontWeight = FontWeight.SemiBold,
+                        text = stringResource(R.string.fullscreenlyricsview_realtime_sync_adjustment),
+                        textStyle = MaterialTheme.typography.labelLarge,
+                        gradientEdgeColor = syncContainer,
+                        respectMarqueeGlobalSetting = false,
+                        contentPadding = PaddingValues(horizontal = 10.dp),
+                        contentDescription = stringResource(R.string.fullscreenlyricsview_realtime_sync_adjustment),
+                        containerColor = syncContainer,
+                        contentColor = if (showSyncTuner) activeBarContent else barContentColor
+                    )
+                }
+                MaterialLyricsOptionsPolicy.ACTION_EDIT -> RhythmDetailActionButton(
+                    onClick = onEditLyrics,
+                    weight = 1.25f,
+                    height = 46.dp,
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    type = RhythmButtonType.Tonal,
+                    icon = MaterialSymbolIcon("edit"),
+                    iconSize = 18.dp,
+                    fontWeight = FontWeight.SemiBold,
+                    text = stringResource(R.string.bottomsheet_timer_edit),
+                    textStyle = MaterialTheme.typography.labelLarge,
+                    gradientEdgeColor = barContainer,
+                    respectMarqueeGlobalSetting = false,
+                    contentPadding = PaddingValues(horizontal = 10.dp),
+                    contentDescription = stringResource(R.string.edit_lyrics),
+                    containerColor = barContainer,
+                    contentColor = barContentColor
+                )
+                MaterialLyricsOptionsPolicy.ACTION_MORE -> RhythmDetailActionButton(
+                    onClick = onOpenOptions,
+                    weight = if (isAnchor) 0.55f else 1.25f,
+                    height = 46.dp,
+                    isFirst = isFirst,
+                    isLast = isLast,
+                    type = RhythmButtonType.Tonal,
+                    icon = RhythmIcons.More,
+                    iconSize = 20.dp,
+                    text = null,
+                    contentDescription = stringResource(R.string.expressiveplayerscreen_more),
+                    containerColor = barContainer,
+                    contentColor = barContentColor
+                )
+            }
+        }
+    }
 }

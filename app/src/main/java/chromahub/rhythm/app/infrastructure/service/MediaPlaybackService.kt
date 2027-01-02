@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -56,6 +56,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import chromahub.rhythm.app.RhythmApplication
 import chromahub.rhythm.app.activities.MainActivity
+import chromahub.rhythm.app.core.domain.performance.LiteModePolicy
 import chromahub.rhythm.app.infrastructure.audio.usb.BitPerfectUsbAudioOutputProvider
 import chromahub.rhythm.app.infrastructure.audio.usb.UsbBitPerfectPolicy
 import chromahub.rhythm.app.infrastructure.audio.usb.UsbMixerCandidate
@@ -123,9 +124,13 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     @Volatile
     private var rhythmGuardTrackedMediaId: String? = null
     private var lastFavoriteState: Boolean? = null
+    private var lastNotificationShowFavorite: Boolean? = null
+    private var lastNotificationShowShuffle: Boolean? = null
+    private var lastNotificationShowRepeat: Boolean? = null
     private var lastWidgetSnapshotKey: String? = null
     private var lastHandledPlayerTransitionMediaId: String? = null
     private var lastHandledControllerTransitionMediaId: String? = null
+    private val recentGrantedArtworkUris = ArrayDeque<Uri>()
     private var lastPreloadedQueueSnapshot: QueueTimelinePolicy.QueueStructureSnapshot? = null
     
     // Debounce custom layout updates to prevent flickering
@@ -188,6 +193,10 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
     private var pendingEffectsApplyBands: Boolean = false
     @Volatile
     private var pendingEffectsUseVolumeGuard: Boolean = false
+    @Volatile
+    private var pendingEffectsForceReattach: Boolean = false
+    @Volatile
+    private var lastPlatformEqChannelCount: Int = 0
     @Volatile
     private var currentAudioEffectsSessionId: Int = 0
     @Volatile
@@ -592,20 +601,22 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
         
         // Initialize Rhythm audio processors early (before player creation)
         try {
+            val initialBypass = shouldBypassDspForRoutingOrLiteMode()
             rhythmBassBoostProcessor = chromahub.rhythm.app.infrastructure.audio.RhythmBassBoostProcessor().apply {
-                setEnabled(appSettings.bassBoostEnabled.value)
+                setEnabled(!initialBypass && appSettings.bassBoostEnabled.value)
                 setStrength(appSettings.bassBoostStrength.value.toShort())
             }
             rhythmSpatializationProcessor = chromahub.rhythm.app.infrastructure.audio.RhythmSpatializationProcessor().apply {
-                setEnabled(appSettings.virtualizerEnabled.value)
+                setEnabled(!initialBypass && appSettings.virtualizerEnabled.value)
                 setStrength(appSettings.virtualizerStrength.value.toShort())
             }
             rhythmMonoAudioProcessor = chromahub.rhythm.app.infrastructure.audio.RhythmMonoAudioProcessor().apply {
-                setEnabled(appSettings.monoAudioEnabled.value)
+                setEnabled(!initialBypass && appSettings.monoAudioEnabled.value)
             }
             val viperRepo = chromahub.rhythm.app.infrastructure.audio.viper.ViperSettingsRepository.getInstance(applicationContext)
             rhythmViperProcessor = chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor().apply {
                 setApplicationContext(applicationContext)
+                setForcedBypass(initialBypass)
                 updateConfig(viperRepo.configFlow.value)
             }
             rhythmParametricEqProcessor = chromahub.rhythm.app.infrastructure.audio.peq.RhythmParametricEqAudioProcessor().also {
@@ -615,9 +626,14 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                 val initialMode = chromahub.rhythm.app.infrastructure.audio.haptics.MusicHapticsMode.entries
                     .firstOrNull { it.name == appSettings.playbackPrefs.musicHapticsMode.value }
                     ?: chromahub.rhythm.app.infrastructure.audio.haptics.MusicHapticsMode.BASS_AND_BEATS
+                val initialHapticsEnabled = LiteModePolicy.resolveMusicHapticsActive(
+                    baseMusicHapticsEnabled = appSettings.playbackPrefs.musicHapticsEnabled.value,
+                    isBitPerfectRouting = appSettings.audioRoutingMode.value == "app",
+                    state = appSettings.liteModeState.value
+                )
                 updateConfig(
                     chromahub.rhythm.app.infrastructure.audio.haptics.MusicHapticsConfig(
-                        enabled = appSettings.playbackPrefs.musicHapticsEnabled.value,
+                        enabled = initialHapticsEnabled,
                         intensityScale = appSettings.playbackPrefs.musicHapticsIntensity.value,
                         mode = initialMode,
                         muteOnExternalOutput = appSettings.playbackPrefs.musicHapticsMuteOnExternal.value,
@@ -633,7 +649,8 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                         appSettings.playbackPrefs.musicHapticsMode,
                         appSettings.playbackPrefs.musicHapticsMuteOnExternal,
                         appSettings.playbackPrefs.musicHapticsUseSystemGenerator,
-                        appSettings.audioRoutingMode
+                        appSettings.audioRoutingMode,
+                        appSettings.liteModeState
                     )
                 ) { values ->
                     val enabled = values[0] as Boolean
@@ -642,16 +659,23 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
                     val muteExternal = values[3] as Boolean
                     val useSystemGenerator = values[4] as Boolean
                     val routing = values[5] as String
+                    val liteState = values[6] as LiteModePolicy.EffectiveState
+                    val bitPerfect = routing == "app"
+                    val effectiveEnabled = LiteModePolicy.resolveMusicHapticsActive(
+                        baseMusicHapticsEnabled = enabled,
+                        isBitPerfectRouting = bitPerfect,
+                        state = liteState
+                    )
                     val mode = chromahub.rhythm.app.infrastructure.audio.haptics.MusicHapticsMode.entries
                         .firstOrNull { it.name == modeName }
                         ?: chromahub.rhythm.app.infrastructure.audio.haptics.MusicHapticsMode.BASS_AND_BEATS
                     chromahub.rhythm.app.infrastructure.audio.haptics.MusicHapticsConfig(
-                        enabled = enabled,
+                        enabled = effectiveEnabled,
                         intensityScale = intensity,
                         mode = mode,
                         muteOnExternalOutput = muteExternal,
                         useSystemHapticGenerator = useSystemGenerator
-                    ) to (routing == "app")
+                    ) to bitPerfect
                 }.collect { (cfg, bitPerfect) ->
                     musicHapticsController?.isBitPerfectActive = bitPerfect
                     musicHapticsController?.updateConfig(cfg)
@@ -749,6 +773,17 @@ class MediaPlaybackService : MediaLibraryService(), Player.Listener {
 
             // Create the media session (required synchronously)
             mediaSession = createMediaSession()
+            serviceScope.launch {
+                kotlinx.coroutines.flow.combine(
+                    appSettings.notificationShowFavorite,
+                    appSettings.notificationShowShuffle,
+                    appSettings.notificationShowRepeat
+                ) { showFav, showShuffle, showRepeat ->
+                    Triple(showFav, showShuffle, showRepeat)
+                }.collect {
+                    updateCustomLayoutSmart()
+                }
+            }
 
             // Initialize controller asynchronously to avoid blocking
             createController()
@@ -1103,14 +1138,34 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             monoProcessor = rhythmMonoAudioProcessor,
             viperProcessor = rhythmViperProcessor,
             parametricEqProcessor = rhythmParametricEqProcessor,
-            hapticsController = musicHapticsController,
-            preloadController = if (::preloadController.isInitialized) preloadController else null
+            hapticsController = musicHapticsController
         )
         rhythmPlayerEngine.initialize()
         serviceScope.launch {
             rhythmPlayerEngine.currentEngineFormat.collect {
                 applyUsbExclusiveRoutingPreference()
                 updatePlaybackQuality()
+            }
+        }
+        serviceScope.launch {
+            rhythmPlayerEngine.pipelineTelemetry.collect { telemetry ->
+                val newChannels = telemetry.channelCount
+                if (newChannels > 0) {
+                    val prevChannels = lastPlatformEqChannelCount
+                    lastPlatformEqChannelCount = newChannels
+                    if (prevChannels > 0 && prevChannels != newChannels && shouldAttachPlatformEqualizer()) {
+                        Log.d(
+                            TAG,
+                            "AudioSink channel layout changed ($prevChannels -> $newChannels ch); " +
+                                "reattaching platform equalizer to prevent stale channel state"
+                        )
+                        scheduleAudioEffectsSync(
+                            applyBands = true,
+                            useVolumeGuard = true,
+                            forceReattach = true
+                        )
+                    }
+                }
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -1237,7 +1292,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     for (i in 0 until player.mediaItemCount) {
                         mediaItems.add(player.getMediaItemAt(i))
                     }
-                    preloadController.addOrUpdateQueue(mediaItems)
+                    preloadController.addOrUpdateQueue(mediaItems, player.currentMediaItemIndex)
                     changed
                 } else {
                     reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED
@@ -1416,26 +1471,34 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
         // Collect replayGain setting reactively
         serviceScope.launch {
-            kotlinx.coroutines.flow.combine(
-                appSettings.replayGain,
-                appSettings.replayGainMode,
-                appSettings.replayGainDrc,
-                appSettings.replayGainPreamp,
-                appSettings.replayGainPreampUntagged
-            ) { enabled, _, _, _, _ ->
-                enabled
-            }.collect { enabled ->
-                if (appSettings.audioRoutingMode.value != "app") {
-                    rhythmPlayerEngine.applyReplayGainSettings(enabled)
+            kotlinx.coroutines.flow.combine<Any, Boolean>(
+                listOf(
+                    appSettings.replayGain,
+                    appSettings.replayGainMode,
+                    appSettings.replayGainDrc,
+                    appSettings.replayGainPreamp,
+                    appSettings.replayGainPreampUntagged,
+                    appSettings.isOffloadEnforced
+                )
+            ) { values ->
+                val enabled = values[0] as Boolean
+                val offloadEnforced = values[5] as Boolean
+                enabled && !offloadEnforced
+            }.collect { effectiveEnabled ->
+                val bypassed = shouldBypassDspForRoutingOrLiteMode()
+                if (::rhythmPlayerEngine.isInitialized) {
+                    rhythmPlayerEngine.applyReplayGainSettings(if (bypassed) false else effectiveEnabled)
                 }
             }
         }
 
         serviceScope.launch {
-            appSettings.skipSilenceEnabled.collect { enabled ->
-                val isBitPerfect = appSettings.audioRoutingMode.value == "app"
+            kotlinx.coroutines.flow.combine(
+                appSettings.skipSilenceEnabled,
+                appSettings.isOffloadEnforced
+            ) { enabled, _ -> enabled }.collect { enabled ->
                 if (::rhythmPlayerEngine.isInitialized) {
-                    rhythmPlayerEngine.setSkipSilenceEnabled(if (isBitPerfect) false else enabled)
+                    rhythmPlayerEngine.setSkipSilenceEnabled(if (shouldBypassDspForRoutingOrLiteMode()) false else enabled)
                 }
             }
         }
@@ -1443,28 +1506,66 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         serviceScope.launch {
             var previousDoublePeq = appSettings.presetsPrefs.doublePrecisionPeqEnabled.value
             var previousEqEnabled = appSettings.equalizerEnabled.value
-            kotlinx.coroutines.flow.combine(
-                appSettings.equalizerEnabled,
-                appSettings.equalizerBandLevels,
-                appSettings.presetsPrefs.parametricEqJson,
-                appSettings.presetsPrefs.doublePrecisionPeqEnabled,
-                appSettings.audioRoutingMode
-            ) { eqEnabled, _, _, doublePeq, routingMode ->
-                Triple(eqEnabled, doublePeq, routingMode)
-            }.drop(1).collect { (eqEnabled, doublePeq, routingMode) ->
+            var previousBypass = shouldBypassDspForRoutingOrLiteMode()
+            kotlinx.coroutines.flow.combine<Any, List<Any>>(
+                listOf(
+                    appSettings.equalizerEnabled,
+                    appSettings.equalizerBandLevels,
+                    appSettings.presetsPrefs.parametricEqJson,
+                    appSettings.presetsPrefs.doublePrecisionPeqEnabled,
+                    appSettings.audioRoutingMode,
+                    appSettings.isOffloadEnforced
+                )
+            ) { values ->
+                val eqEnabled = values[0] as Boolean
+                val doublePeq = values[3] as Boolean
+                val routingMode = values[4] as String
+                val offloadEnforced = values[5] as Boolean
+                listOf(eqEnabled, doublePeq, routingMode, offloadEnforced)
+            }.drop(1).collect { state ->
+                val eqEnabled = state[0] as Boolean
+                val doublePeq = state[1] as Boolean
+                val routingMode = state[2] as String
+                val offloadEnforced = state[3] as Boolean
+                val bypassNow = routingMode == "app" || offloadEnforced
                 syncParametricEqFromSettings()
-                if (doublePeq != previousDoublePeq || eqEnabled != previousEqEnabled) {
+                if (doublePeq != previousDoublePeq || eqEnabled != previousEqEnabled || bypassNow != previousBypass) {
                     previousDoublePeq = doublePeq
                     previousEqEnabled = eqEnabled
+                    previousBypass = bypassNow
                     val shouldAttach = AudioEffectsCoordinator.shouldAttachPlatformEqualizer(
                         audioRoutingMode = routingMode,
                         doublePrecisionPeqEnabled = doublePeq,
-                        equalizerEnabled = eqEnabled
+                        equalizerEnabled = eqEnabled,
+                        isOffloadEnforced = offloadEnforced
                     )
                     scheduleAudioEffectsSync(
                         applyBands = shouldAttach,
                         useVolumeGuard = true
                     )
+                }
+            }
+        }
+
+        serviceScope.launch {
+            appSettings.isOffloadEnforced.drop(1).collect {
+                syncRhythmProcessorsFromSettings()
+                applyPlayerSettings()
+            }
+        }
+
+        serviceScope.launch {
+            appSettings.effectivePreloadLimit.collect { limit ->
+                if (::preloadController.isInitialized) {
+                    preloadController.updatePreloadLimit(limit)
+                }
+            }
+        }
+
+        serviceScope.launch {
+            appSettings.isBackgroundMediaNetworkAllowed.collect { allowed ->
+                if (!allowed) {
+                    statusBarLyricController?.clear()
                 }
             }
         }
@@ -1514,12 +1615,21 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
 
+    private fun shouldBypassDspForRoutingOrLiteMode(): Boolean {
+        if (!::appSettings.isInitialized) return false
+        return LiteModePolicy.shouldBypassAudioProcessing(
+            isBitPerfectRouting = appSettings.audioRoutingMode.value == "app",
+            state = appSettings.liteModeState.value
+        )
+    }
+
     private fun shouldAttachPlatformEqualizer(): Boolean {
         if (!::appSettings.isInitialized) return false
         return AudioEffectsCoordinator.shouldAttachPlatformEqualizer(
             audioRoutingMode = appSettings.audioRoutingMode.value,
             doublePrecisionPeqEnabled = appSettings.presetsPrefs.doublePrecisionPeqEnabled.value,
-            equalizerEnabled = appSettings.equalizerEnabled.value
+            equalizerEnabled = appSettings.equalizerEnabled.value,
+            isOffloadEnforced = appSettings.isOffloadEnforced.value
         )
     }
 
@@ -1860,26 +1970,33 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     SessionCommand(REPEAT_MODE_OFF, Bundle.EMPTY)
                 )
                 .build(),
-            // Favorite commands - use custom icons via extras bundle
             createCustomIconButton(
                 "Add to favorites",
                 FAVORITE_ON,
-                chromahub.rhythm.app.R.drawable.ic_favorite_border
+                chromahub.rhythm.app.R.drawable.ic_favorite_border,
+                CommandButton.ICON_HEART_UNFILLED
             ),
             createCustomIconButton(
                 "Remove from favorites",
                 FAVORITE_OFF,
-                chromahub.rhythm.app.R.drawable.ic_favorite_filled
+                chromahub.rhythm.app.R.drawable.ic_favorite_filled,
+                CommandButton.ICON_HEART_FILLED
             )
         )
     }
 
-    private fun createCustomIconButton(displayName: String, commandAction: String, iconResId: Int): CommandButton {
+    private fun createCustomIconButton(
+        displayName: String,
+        commandAction: String,
+        iconResId: Int,
+        builtInIcon: Int = CommandButton.ICON_UNDEFINED
+    ): CommandButton {
         val extras = Bundle().apply {
             putInt("iconResId", iconResId)
         }
-        return CommandButton.Builder(CommandButton.ICON_UNDEFINED)
+        return CommandButton.Builder(builtInIcon)
             .setDisplayName(displayName)
+            .setCustomIconResId(iconResId)
             .setSessionCommand(SessionCommand(commandAction, extras))
             .setExtras(extras)
             .build()
@@ -2008,19 +2125,31 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
 
+    private fun buildNotificationCustomLayout(): ImmutableList<CommandButton> {
+        val builder = ImmutableList.builder<CommandButton>()
+        if (appSettings.notificationShowFavorite.value) {
+            builder.add(getCurrentFavoriteCommand())
+        }
+        if (appSettings.notificationShowShuffle.value) {
+            builder.add(shuffleCommand)
+        }
+        if (appSettings.notificationShowRepeat.value) {
+            builder.add(repeatCommand)
+        }
+        return builder.build()
+    }
+
     private fun updateCustomLayout() {
         try {
-            // Create a new instance of the favorite command to avoid reference issues
-            val currentFavoriteCommand = getCurrentFavoriteCommand()
-            val currentShuffleCommand = shuffleCommand
-            val currentRepeatCommand = repeatCommand
-            
-            mediaSession?.setCustomLayout(ImmutableList.of(currentShuffleCommand, currentRepeatCommand))
+            mediaSession?.setCustomLayout(buildNotificationCustomLayout())
             
             // Update state tracking after successful update
             lastShuffleState = if (::player.isInitialized) player.shuffleModeEnabled else (controller?.shuffleModeEnabled ?: false)
             lastRepeatMode = if (::player.isInitialized) player.repeatMode else (controller?.repeatMode ?: Player.REPEAT_MODE_OFF)
             lastFavoriteState = isCurrentSongFavorite()
+            lastNotificationShowFavorite = appSettings.notificationShowFavorite.value
+            lastNotificationShowShuffle = appSettings.notificationShowShuffle.value
+            lastNotificationShowRepeat = appSettings.notificationShowRepeat.value
             
             val currentMediaItem = player.currentMediaItem
             Log.d(TAG, "Updated custom layout - Song: ${currentMediaItem?.mediaMetadata?.title}, " +
@@ -2048,11 +2177,17 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     controller?.repeatMode ?: Player.REPEAT_MODE_OFF
                 }
                 val currentFavoriteState = isCurrentSongFavorite()
+                val showFavorite = appSettings.notificationShowFavorite.value
+                val showShuffle = appSettings.notificationShowShuffle.value
+                val showRepeat = appSettings.notificationShowRepeat.value
                 
                 // Check if anything actually changed
                 if (currentShuffleState == lastShuffleState &&
                     currentRepeatMode == lastRepeatMode &&
-                    currentFavoriteState == lastFavoriteState) {
+                    currentFavoriteState == lastFavoriteState &&
+                    showFavorite == lastNotificationShowFavorite &&
+                    showShuffle == lastNotificationShowShuffle &&
+                    showRepeat == lastNotificationShowRepeat) {
                     Log.d(TAG, "Custom layout state unchanged, skipping update")
                     return
                 }
@@ -2061,13 +2196,12 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 lastShuffleState = currentShuffleState
                 lastRepeatMode = currentRepeatMode
                 lastFavoriteState = currentFavoriteState
-                
-                val currentFavoriteCommand = getCurrentFavoriteCommand()
-                val currentShuffleCommand = shuffleCommand
-                val currentRepeatCommand = repeatCommand
+                lastNotificationShowFavorite = showFavorite
+                lastNotificationShowShuffle = showShuffle
+                lastNotificationShowRepeat = showRepeat
                 
                 // Create the layout
-                session.setCustomLayout(ImmutableList.of(currentShuffleCommand, currentRepeatCommand))
+                session.setCustomLayout(buildNotificationCustomLayout())
                 
                 Log.d(TAG, "Smart updated custom layout - Favorite: $currentFavoriteState, " +
                           "Shuffle: $currentShuffleState, Repeat: $currentRepeatMode")
@@ -2231,16 +2365,16 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             return
         }
         applyUsbExclusiveRoutingPreference()
-        val isBitPerfect = appSettings.audioRoutingMode.value == "app"
+        val bypassDsp = shouldBypassDspForRoutingOrLiteMode()
 
         // Apply Replay Gain settings
-        rhythmPlayerEngine.applyReplayGainSettings(if (isBitPerfect) false else appSettings.replayGain.value)
+        rhythmPlayerEngine.applyReplayGainSettings(if (bypassDsp) false else appSettings.replayGain.value)
 
         // Apply gapless playback setting
         rhythmPlayerEngine.setGaplessPlayback(appSettings.gaplessPlayback.value)
 
         // Apply skip silence setting
-        rhythmPlayerEngine.setSkipSilenceEnabled(if (isBitPerfect) false else appSettings.skipSilenceEnabled.value)
+        rhythmPlayerEngine.setSkipSilenceEnabled(if (bypassDsp) false else appSettings.skipSilenceEnabled.value)
 
         // Crossfade is now managed by TransitionController + RhythmPlayerEngine
         // Settings are read reactively from AppSettings by the controller
@@ -2595,8 +2729,15 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             }
 
             val startPos = if (positionMs != C.TIME_UNSET && positionMs > 0L) positionMs else 0L
-            val fullQueue = (0 until playerToUse.mediaItemCount).map { playerToUse.getMediaItemAt(it) }
-            val shuffleIndices = if (playerToUse.shuffleModeEnabled) {
+            val prebufferFullQueue =
+                chromahub.rhythm.app.infrastructure.service.player.TransitionSchedulingPolicy
+                    .shouldPrebufferFullQueue(playerToUse.mediaItemCount)
+            val fullQueue = if (prebufferFullQueue) {
+                (0 until playerToUse.mediaItemCount).map { playerToUse.getMediaItemAt(it) }
+            } else {
+                null
+            }
+            val shuffleIndices = if (prebufferFullQueue && playerToUse.shuffleModeEnabled) {
                 rhythmPlayerEngine.extractShuffleIndices(playerToUse)
             } else {
                 null
@@ -2661,13 +2802,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     private fun isCrossfadeBlockedByRouting(): Boolean {
-        if (appSettings.audioRoutingMode.value == "app") return true
-        if (!appSettings.batterySaverEnabled.value) return false
-        return when (appSettings.batterySaverMode.value) {
-            "auto" -> true
-            "manual" -> appSettings.batterySaverEnableOffload.value
-            else -> false
-        }
+        return appSettings.audioRoutingMode.value == "app" || appSettings.isOffloadEnforced.value
     }
 
     /**
@@ -2901,7 +3036,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
                         statusBarLyricController?.updateLyric(
                             line = lyricLine,
-                            enabled = appSettings.uiPrefs.statusBarTickerEnabled.value,
+                            enabled = LiteModePolicy.resolveStatusBarTickerEnabled(
+                                baseTickerEnabled = appSettings.uiPrefs.statusBarTickerEnabled.value,
+                                state = appSettings.liteModeState.value
+                            ),
                             isPlaying = player.isPlaying
                         )
                         
@@ -3080,27 +3218,10 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
 
         private fun grantArtworkProviderAccess(targetPackage: String) {
-            try {
-                grantUriPermission(
-                    targetPackage,
-                    "content://${RhythmAlbumArtProvider.PROVIDER_AUTHORITY}".toUri(),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
-                )
-            } catch (_: Exception) {
-            }
-            if (::player.isInitialized) {
-                val activeArtwork = player.currentMediaItem?.mediaMetadata?.artworkUri
-                if (activeArtwork?.authority == RhythmAlbumArtProvider.PROVIDER_AUTHORITY) {
-                    try {
-                        grantUriPermission(
-                            targetPackage,
-                            activeArtwork,
-                            Intent.FLAG_GRANT_READ_URI_PERMISSION
-                        )
-                    } catch (_: Exception) {
-                    }
-                }
-            }
+            this@MediaPlaybackService.grantArtworkProviderAccess(
+                targetPackage = targetPackage,
+                activeArtwork = if (::player.isInitialized) player.currentMediaItem?.mediaMetadata?.artworkUri else null
+            )
         }
         
         override fun onAddMediaItems(
@@ -3271,8 +3392,63 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         }
     }
     
+    private fun grantArtworkProviderAccess(targetPackage: String, activeArtwork: Uri?) {
+        if (targetPackage.isBlank() || targetPackage == packageName) return
+        if (activeArtwork?.authority == RhythmAlbumArtProvider.PROVIDER_AUTHORITY) {
+            try {
+                grantUriPermission(
+                    targetPackage,
+                    activeArtwork,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+            }
+            trackGrantedArtworkUri(activeArtwork)
+        }
+    }
+
+    private fun grantActiveArtworkAccess(artworkUri: Uri?) {
+        if (artworkUri?.authority != RhythmAlbumArtProvider.PROVIDER_AUTHORITY) return
+        // Proactively grant SystemUI and trusted controllers read access to the exact
+        // per-track URI (prefix grants with query params are not honored on all Android 11/MIUI builds).
+        val targets = linkedSetOf("com.android.systemui")
+        mediaSession?.connectedControllers?.forEach { controller ->
+            val pkg = controller.packageName
+            if (controller.isTrusted && controller.isPackageNameVerified && pkg.isNotBlank() && pkg != packageName) {
+                targets.add(pkg)
+            }
+        }
+        targets.forEach { target ->
+            try {
+                grantUriPermission(target, artworkUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {
+            }
+        }
+        trackGrantedArtworkUri(artworkUri)
+    }
+
+    private fun trackGrantedArtworkUri(uri: Uri) {
+        val evicted = mutableListOf<Uri>()
+        synchronized(recentGrantedArtworkUris) {
+            recentGrantedArtworkUris.remove(uri)
+            recentGrantedArtworkUris.addLast(uri)
+            while (recentGrantedArtworkUris.size > 4) {
+                evicted.add(recentGrantedArtworkUris.removeFirst())
+            }
+        }
+        evicted.forEach { oldUri ->
+            if (oldUri != uri) {
+                try {
+                    revokeUriPermission(oldUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun handleActiveTrackChanged(mediaItem: MediaItem?, reason: Int) {
         val transitionMediaId = mediaItem?.mediaId
+        grantActiveArtworkAccess(mediaItem?.mediaMetadata?.artworkUri)
 
         rhythmGuardTrackedMediaId = transitionMediaId
         if (::rhythmPlayerEngine.isInitialized) {
@@ -3999,6 +4175,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 val viperRepo = chromahub.rhythm.app.infrastructure.audio.viper.ViperSettingsRepository.getInstance(applicationContext)
                 rhythmViperProcessor = chromahub.rhythm.app.infrastructure.audio.viper.ViperAudioProcessor().apply {
                     setApplicationContext(applicationContext)
+                    setForcedBypass(shouldBypassDspForRoutingOrLiteMode())
                     updateConfig(viperRepo.configFlow.value)
                 }
             } catch (e: Exception) {
@@ -4021,9 +4198,9 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         target: chromahub.rhythm.app.infrastructure.audio.peq.RhythmParametricEqAudioProcessor? = rhythmParametricEqProcessor
     ) {
         val peq = target ?: return
-        val bitPerfect = appSettings.audioRoutingMode.value == "app"
+        val bypassDsp = shouldBypassDspForRoutingOrLiteMode()
         val useDoublePeq = appSettings.presetsPrefs.doublePrecisionPeqEnabled.value
-        val eqEnabled = appSettings.equalizerEnabled.value && !bitPerfect && useDoublePeq
+        val eqEnabled = appSettings.equalizerEnabled.value && !bypassDsp && useDoublePeq
         val storedPeq = chromahub.rhythm.app.infrastructure.audio.peq.PeqSettings.fromJson(
             appSettings.presetsPrefs.parametricEqJson.value
         ) ?: run {
@@ -4067,7 +4244,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         sessionId: Int = runCatching { getPlayerAudioSessionId() }.getOrDefault(0),
         fullSessionSync: Boolean = false,
         applyBands: Boolean = false,
-        useVolumeGuard: Boolean = false
+        useVolumeGuard: Boolean = false,
+        forceReattach: Boolean = false
     ) {
         if (isServiceDestroyed) return
         synchronized(effectsQueueLock) {
@@ -4078,6 +4256,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             if (fullSessionSync) pendingEffectsFullSync = true
             if (applyBands) pendingEffectsApplyBands = true
             if (useVolumeGuard) pendingEffectsUseVolumeGuard = true
+            if (forceReattach) pendingEffectsForceReattach = true
 
             if (audioEffectsInitJob?.isActive == true) {
                 return
@@ -4089,6 +4268,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                     val doFullSync: Boolean
                     val doApplyBands: Boolean
                     val doVolumeGuard: Boolean
+                    val doForceReattach: Boolean
                     synchronized(effectsQueueLock) {
                         if (!pendingEffectsSyncRequested) {
                             audioEffectsInitJob = null
@@ -4103,6 +4283,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                         pendingEffectsApplyBands = false
                         doVolumeGuard = pendingEffectsUseVolumeGuard
                         pendingEffectsUseVolumeGuard = false
+                        doForceReattach = pendingEffectsForceReattach
+                        pendingEffectsForceReattach = false
                     }
 
                     audioEffectsInitMutex.withLock {
@@ -4110,7 +4292,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                             requestedSessionId = requestedSession,
                             fullSessionSync = doFullSync,
                             applyBands = doApplyBands,
-                            useVolumeGuard = doVolumeGuard
+                            useVolumeGuard = doVolumeGuard,
+                            forceReattach = doForceReattach
                         )
                     }
                 }
@@ -4122,7 +4305,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
         requestedSessionId: Int,
         fullSessionSync: Boolean,
         applyBands: Boolean,
-        useVolumeGuard: Boolean
+        useVolumeGuard: Boolean,
+        forceReattach: Boolean = false
     ) {
         if (isServiceDestroyed) return
         try {
@@ -4141,7 +4325,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
                 shouldAttach = shouldAttach,
                 targetSessionId = resolvedSessionId,
                 attachedSessionId = currentAttachedSession,
-                hasAttachedEffect = hasEffect
+                hasAttachedEffect = hasEffect,
+                forceReattach = forceReattach
             )
 
             Log.d(
@@ -4260,7 +4445,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
 
     private fun syncRhythmProcessorsFromSettings() {
         try {
-            if (appSettings.audioRoutingMode.value == "app") {
+            if (shouldBypassDspForRoutingOrLiteMode()) {
                 rhythmBassBoostProcessor?.setEnabled(false)
                 rhythmSpatializationProcessor?.setEnabled(false)
                 rhythmMonoAudioProcessor?.setEnabled(false)
@@ -4345,8 +4530,8 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
     }
 
     fun setEqualizerEnabled(enabled: Boolean) {
-        if (enabled && appSettings.audioRoutingMode.value == "app") {
-            Log.i(TAG, "Cannot enable equalizer: Bit-Perfect mode is active")
+        if (enabled && shouldBypassDspForRoutingOrLiteMode()) {
+            Log.i(TAG, "Cannot enable equalizer: Bit-Perfect mode or Lite Mode offload is active")
             return
         }
 
@@ -4482,7 +4667,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (appSettings.audioRoutingMode.value == "app") false else enabled
+        val actualEnabled = if (shouldBypassDspForRoutingOrLiteMode()) false else enabled
         rhythmBassBoostProcessor?.setEnabled(actualEnabled)
         Log.d(TAG, "Rhythm bass boost enabled: $actualEnabled (applies to next audio buffer)")
         if (::rhythmPlayerEngine.isInitialized) {
@@ -4513,7 +4698,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (appSettings.audioRoutingMode.value == "app") false else enabled
+        val actualEnabled = if (shouldBypassDspForRoutingOrLiteMode()) false else enabled
         rhythmSpatializationProcessor?.setEnabled(actualEnabled)
         virtualizerStrength = if (actualEnabled) virtualizerStrength else 0
         Log.d(TAG, "Rhythm spatialization enabled: $actualEnabled (applies to next audio buffer)")
@@ -4555,7 +4740,7 @@ notificationManager.createNotificationChannel(sleepTimerChannel)
             initializeRhythmProcessors()
         }
         
-        val actualEnabled = if (appSettings.audioRoutingMode.value == "app") false else enabled
+        val actualEnabled = if (shouldBypassDspForRoutingOrLiteMode()) false else enabled
         rhythmMonoAudioProcessor?.setEnabled(actualEnabled)
         Log.d(TAG, "Rhythm mono audio enabled: $actualEnabled (applies to next audio buffer)")
         if (::rhythmPlayerEngine.isInitialized) {

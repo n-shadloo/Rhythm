@@ -20,6 +20,7 @@ import chromahub.rhythm.app.shared.data.model.AppSettings
 import chromahub.rhythm.app.shared.data.model.MediaScanMode
 import chromahub.rhythm.app.util.StoragePathUtils
 import java.util.UUID
+import chromahub.rhythm.app.shared.data.repository.historyHash
 
 internal data class Candidate(val song: SongEntity, val asset: AssetEvidence)
 
@@ -44,7 +45,8 @@ internal suspend fun RhythmDatabase.publishInventory(
     candidates: List<Candidate>,
     setup: Boolean,
     generation: String,
-    restored: Boolean = false
+    restored: Boolean = false,
+    retags: Map<String, String> = emptyMap()
 ): CatalogResult = withTransaction {
     check(report.complete)
     check(generation.substringBefore('/') != "import" || !settings.manualLibraryScanOnly.value)
@@ -65,8 +67,27 @@ internal suspend fun RhythmDatabase.publishInventory(
     fun AssetEvidence.matches(old: AssetEvidence) = continues(old) ||
         (restored && setup && installation != old.installation && volume == old.volume &&
             path != null && path == old.path && size == old.size && sha256 == old.sha256)
+    // Only pairs verified on the Mac and included in the signed build may carry
+    // identity across a retag. Never infer continuity from path or title alone.
+    val changes = mutableMapOf<String, String>()
+    val byPath = if (retags.isEmpty()) emptyMap() else latest.values.groupBy { it.asset.path }
+    val counts = candidates.groupingBy { it.asset.sha256 }.eachCount()
     val matches = candidates.associateWith { candidate ->
-        byHash[candidate.asset.sha256].orEmpty().filter { candidate.asset.matches(it.asset) }
+        val next = candidate.asset
+        val prior = byPath[next.path]?.singleOrNull()
+        val old = prior?.asset
+        if (prior != null && old != null && old.path != null && prior.active == true &&
+            next.installation == old.installation && next.volume == old.volume && next.namespace == old.namespace &&
+            next.epoch == old.epoch && next.sha256 !in byHash && next.sha256 !in superseded &&
+            old.sha256 !in counts && counts[next.sha256] == 1 && byHash[old.sha256]?.size == 1 &&
+            records.getValue(prior.recordingId).status == "active") {
+            val fields = retags[(old.sha256 + next.sha256).historyHash()]
+            if (fields != null) {
+                changes[prior.recordingId] = fields
+                return@associateWith listOf(prior)
+            }
+        }
+        byHash[next.sha256].orEmpty().filter { next.matches(it.asset) }
     }
     val claims = matches.values.flatten().groupingBy { it.recordingId }.eachCount()
     val physicalClaims = candidates.mapNotNull { candidate ->
@@ -114,7 +135,7 @@ internal suspend fun RhythmDatabase.publishInventory(
             ).toString() else uri
         }
         val transfer = setup && restored && binding != null && binding.asset.installation != asset.installation
-        val song = if (transfer) checkNotNull(last).rebindImport(asset, settings.isLosslessArtworkActive.value)
+        val base = if (transfer) checkNotNull(last).rebindImport(asset, settings.isLosslessArtworkActive.value)
         else last?.copy(uri = fresh.uri, path = fresh.path, dateModified = fresh.dateModified,
             dateAdded = old?.originalMs ?: 0L,
             albumId = last.albumId.takeIf {
@@ -127,6 +148,17 @@ internal suspend fun RhythmDatabase.publishInventory(
                 else -> last.artworkUri?.takeUnless { it.contains(".albumart/") || it.contains("/audio/albumart/") } ?: art
             })
             ?: fresh.copy(id = id, artworkUri = art, dateAdded = if (reusedDate) 0L else fresh.dateAdded)
+        val fields = changes[id]
+        val song = if (fields == null) base else {
+            val locked = lockedFields(id)
+            base.copy(
+                title = if ('t' in fields && Field.TITLE !in locked) fresh.title else base.title,
+                artist = if ('a' in fields && Field.ARTIST !in locked) fresh.artist else base.artist,
+                album = if ('b' in fields && Field.ALBUM !in locked) fresh.album else base.album,
+                albumArtist = if ('c' in fields && Field.ALBUM_ARTIST !in locked) fresh.albumArtist else base.albumArtist,
+                genre = if ('g' in fields && Field.GENRE !in locked) fresh.genre else base.genre
+            )
+        }
         visible.add(song)
         if (old == null) {
             val added = song.dateAdded.takeIf { it > 0 }

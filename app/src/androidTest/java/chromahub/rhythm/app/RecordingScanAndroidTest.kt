@@ -55,6 +55,7 @@ import chromahub.rhythm.app.network.Front
 import android.database.Cursor
 import android.database.MatrixCursor
 import android.net.Uri
+import chromahub.rhythm.app.shared.data.repository.historyHash
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import chromahub.rhythm.app.core.domain.backup.ForkArchive
@@ -101,13 +102,16 @@ class RecordingScanAndroidTest {
     private data class Row(
         val id: Long = 7, val path: String = "/Music/Aa.wav", val digest: String = "a",
         val key: String? = "dev:12", val added: Long? = 1600000000, val created: Long = 1,
-        val volume: String = "external_primary"
+        val volume: String = "external_primary", val album: String = "Album"
     )
 
     private val provider = object : MediaInventory(context) {
         var rows = listOf(Row())
         var stamps = listOf(VolumeStamp("external_primary", "epoch", 3L))
+        override var retags = emptyMap<String, String>()
         var fault = ""
+        var stamp: String? = null
+        override fun fileStamp(row: chromahub.rhythm.app.core.domain.scan.MediaObservation) = stamp
         var onRead: suspend () -> Unit = {}
         override suspend fun lost(asset: AssetEvidence) = fault.isEmpty() &&
             volumes().any { it.volume == asset.volume && it.epoch == asset.epoch } &&
@@ -127,7 +131,7 @@ class RecordingScanAndroidTest {
             }
             for (item in rows.filter { it.volume == volume }) {
                 val data = mapOf("_id" to item.id, "_data" to item.path, "_size" to 123,
-                    "title" to "Example", "artist" to "Artist", "album" to "Album", "duration" to 5000,
+                    "title" to "Example", "artist" to "Artist", "album" to item.album, "duration" to 5000,
                     "is_music" to 1, "mime_type" to "audio/wav", "date_added" to item.added,
                     "date_modified" to 1700000000, "generation_added" to item.created, "generation_modified" to 2)
                 cursor.addRow(projection.map { data[it] })
@@ -1577,6 +1581,55 @@ class RecordingScanAndroidTest {
         val updated = AudioFingerprint("replacement", 13000)
         assertEquals(updated, LocalFingerprints.read(replacement, latest, current) { updated })
         assertEquals(null, read())
+    }
+
+    @Test fun verifiedTagOnlyUpdatePreservesIdentityPlaylistAndManualTitle() = fixture { db, settings, engine ->
+        val original = engine.performScan().single()
+        val manual = db.songDao().getSongById(original.id)!!.copy(title = "My choice")
+        assertTrue(db.editCatalog(settings, db.recordingDao().revision(), listOf(manual),
+            chromahub.rhythm.app.core.domain.scan.CatalogEdit.MANUAL))
+        val store = PlaylistStore(db)
+        store.create(Playlist("p", "Ordered", listOf(original)))
+        provider.retags = mapOf(("a".repeat(64) + "b".repeat(64)).historyHash() to "tb")
+        provider.rows = listOf(Row(digest = "b", key = "dev:77", album = "Restored"))
+        repeat(2) {
+            val current = engine.performScan().single()
+            assertEquals(original.id, current.id)
+            assertEquals("My choice", current.title)
+            assertEquals("Restored", current.album)
+            assertEquals(original.dateAdded, current.dateAdded)
+            assertEquals(original.id, store.read("p").single().songs.single().id)
+        }
+        provider.retags = mapOf(("b".repeat(64) + "a".repeat(64)).historyHash() to "tb")
+        provider.rows = listOf(Row())
+        val restored = engine.performScan().single()
+        assertEquals(original.id, restored.id)
+        assertEquals("My choice", restored.title)
+        assertEquals(original.album, restored.album)
+        assertEquals(original.id, store.read("p").single().songs.single().id)
+        provider.retags = mapOf(("a".repeat(64) + "c".repeat(64)).historyHash() to "b")
+        provider.rows = listOf(Row(digest = "c", path = "/Music/another.wav"))
+        assertNotEquals(original.id, engine.performScan().single().id)
+    }
+
+    @Test fun repeatedRefreshSkipsOnlyVerifiedUnchangedFiles() = fixture { db, _, engine ->
+        var reads = 0
+        provider.stamp = "dev:12/1"
+        provider.onRead = { reads++ }
+        val a = engine.performScan().single()
+        reads = 0
+        assertEquals(a.id, engine.performScan().single().id)
+        assertEquals(0, reads)
+        provider.rows = listOf(Row(digest = "b"))
+        provider.stamp = "dev:12/2"
+        val b = engine.performScan().single()
+        assertNotEquals(a.id, b.id)
+        assertTrue(reads > 0)
+        reads = 0
+        provider.stamp = null
+        assertEquals(b.id, engine.performScan().single().id)
+        assertTrue(reads > 0)
+        assertEquals("b".repeat(64), db.recordingDao().binding(b.id)!!.asset.sha256)
     }
 
     @Test fun unchangedProviderDateOnReplacedBytesIsOnlyRawEvidence() = fixture { db, _, engine ->

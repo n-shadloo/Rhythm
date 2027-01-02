@@ -35,7 +35,18 @@ internal class PlaylistStore(private val db: RhythmDatabase) {
         parents.map { row ->
             val ids = members.getValue(row.id)
             val songs = ids.mapNotNull { byId[it] }
-            Playlist(row.id, row.name, songs, row.dateCreated, row.dateModified, row.artworkUri?.let(Uri::parse),
+            // An official app-private URI cannot survive import. Resolve only a
+            // single validated image name under the selected generation.
+            val artwork = row.artworkUri?.let { raw ->
+                if (!raw.startsWith("playlist-image:")) Uri.parse(raw) else {
+                    val name = raw.removePrefix("playlist-image:")
+                    require(chromahub.rhythm.app.core.domain.backup.safeSegment(name))
+                    val database = java.io.File(checkNotNull(db.openHelper.readableDatabase.path))
+                    val file = database.resolveSibling("files/playlist_images").resolve(name)
+                    file.takeIf { it.isFile }?.let(Uri::fromFile)
+                }
+            }
+            Playlist(row.id, row.name, songs, row.dateCreated, row.dateModified, artwork,
                 revision(row.id), ids.size - songs.size, ids.filter { it in review && it !in byId })
         }
     }

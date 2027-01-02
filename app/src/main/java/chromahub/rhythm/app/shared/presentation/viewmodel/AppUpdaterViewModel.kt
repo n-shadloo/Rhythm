@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -1778,7 +1778,10 @@ class AppUpdaterViewModel(
             return
         }
 
-        val downloadState = activeDownload!!
+        val downloadState = activeDownload ?: run {
+            _error.value = "No download to resume"
+            return
+        }
         Log.d(
             tag,
             "Resuming download: ${downloadState.fileName} from ${downloadState.downloadedBytes} bytes (retry: ${downloadState.retryCount})",

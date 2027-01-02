@@ -1,5 +1,7 @@
 package chromahub.rhythm.app.shared.presentation.screens
 
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -75,7 +77,12 @@ internal fun HistoryReview(
                     else -> {
                         item { Text(stringResource(R.string.history_scope)) }
                         for (report in reports.orEmpty()) {
-                            item { Text(report.description(), style = MaterialTheme.typography.bodyMedium) }
+                            item {
+                                Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                                    Text(report.description(), Modifier.padding(16.dp), style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
                             if (decide != null) for (repair in report.repairs) {
                                 item {
                                     HorizontalDivider()

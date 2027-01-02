@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -64,6 +64,14 @@ class AudioEffectsCoordinatorTest {
                 equalizerEnabled = true
             )
         )
+        assertFalse(
+            AudioEffectsCoordinator.shouldAttachPlatformEqualizer(
+                audioRoutingMode = "default",
+                doublePrecisionPeqEnabled = false,
+                equalizerEnabled = true,
+                isOffloadEnforced = true
+            )
+        )
     }
 
     @Test
@@ -116,6 +124,16 @@ class AudioEffectsCoordinatorTest {
                 targetSessionId = 42,
                 attachedSessionId = 42,
                 hasAttachedEffect = true
+            )
+        )
+        assertEquals(
+            PlatformEqualizerAction.ATTACH_AND_ENABLE,
+            AudioEffectsCoordinator.resolvePlatformEqualizerAction(
+                shouldAttach = true,
+                targetSessionId = 42,
+                attachedSessionId = 42,
+                hasAttachedEffect = true,
+                forceReattach = true
             )
         )
     }

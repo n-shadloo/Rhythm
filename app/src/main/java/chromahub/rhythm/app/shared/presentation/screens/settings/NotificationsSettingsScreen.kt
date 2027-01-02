@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -77,6 +77,9 @@ fun NotificationsSettingsScreen(onBackClick: () -> Unit) {
     val rhythmPulseNotificationIntervalHours by appSettings.rhythmPulseNotificationIntervalHours.collectAsState()
     val broadcastStatusEnabled by appSettings.broadcastStatusEnabled.collectAsState()
     val bluetoothLyricsEnabled by appSettings.bluetoothLyricsEnabled.collectAsState()
+    val notificationShowFavorite by appSettings.notificationShowFavorite.collectAsState()
+    val notificationShowShuffle by appSettings.notificationShowShuffle.collectAsState()
+    val notificationShowRepeat by appSettings.notificationShowRepeat.collectAsState()
 
     var showPulseIntervalDialog by remember { mutableStateOf(false) }
 
@@ -187,6 +190,32 @@ fun NotificationsSettingsScreen(onBackClick: () -> Unit) {
                         pulseIntervalLabel,
                         onClick = { showPulseIntervalDialog = true },
                         enabled = rhythmPulseNotificationsEnabled
+                    )
+                )
+            ),
+            SettingGroup(
+                title = stringResource(R.string.settings_notifications_media_controls_group),
+                items = listOf(
+                    SettingItem(
+                        icon = MaterialSymbolIcon("favorite", filled = true),
+                        title = stringResource(R.string.settings_notification_show_favorite),
+                        description = stringResource(R.string.settings_notification_show_favorite_desc),
+                        toggleState = notificationShowFavorite,
+                        onToggleChange = { appSettings.setNotificationShowFavorite(it) }
+                    ),
+                    SettingItem(
+                        icon = MaterialSymbolIcon("shuffle"),
+                        title = stringResource(R.string.settings_notification_show_shuffle),
+                        description = stringResource(R.string.settings_notification_show_shuffle_desc),
+                        toggleState = notificationShowShuffle,
+                        onToggleChange = { appSettings.setNotificationShowShuffle(it) }
+                    ),
+                    SettingItem(
+                        icon = MaterialSymbolIcon("repeat"),
+                        title = stringResource(R.string.settings_notification_show_repeat),
+                        description = stringResource(R.string.settings_notification_show_repeat_desc),
+                        toggleState = notificationShowRepeat,
+                        onToggleChange = { appSettings.setNotificationShowRepeat(it) }
                     )
                 )
             ),

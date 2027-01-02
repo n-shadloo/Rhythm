@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -10,7 +10,7 @@ package chromahub.rhythm.app.shared.presentation.screens.settings
 
 
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.SettingsMasterCardShape
 import androidx.compose.foundation.layout.PaddingValues
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
@@ -177,6 +177,8 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
     val batterySaverDisableMarquee by appSettings.batterySaverDisableMarquee.collectAsState()
     val batterySaverDisableLosslessArtwork by appSettings.batterySaverDisableLosslessArtwork.collectAsState()
     val batterySaverDisableAutoFetchArtwork by appSettings.batterySaverDisableAutoFetchArtwork.collectAsState()
+    val batterySaverDisableVisualEffects by appSettings.batterySaverDisableVisualEffects.collectAsState()
+    val batterySaverLimitBackgroundNetwork by appSettings.batterySaverLimitBackgroundNetwork.collectAsState()
 
     CollapsibleHeaderScreen(
         title = stringResource(R.string.performancesettingsscreen_performance),
@@ -190,7 +192,7 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                     else
                         MaterialTheme.colorScheme.surfaceContainer
                 ),
-                shape = ActiveItemShape,
+                shape = SettingsMasterCardShape,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 8.dp)
@@ -334,6 +336,30 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                             onToggleChange = {},
                                             enabled = false
                                         )
+                                    ),
+                                    toMaterial3SettingsItem(
+                                        context = context,
+                                        hapticFeedback = haptic,
+                                        item = SettingItem(
+                                            icon = MaterialSymbolIcon("animation"),
+                                            title = stringResource(R.string.performancesettingsscreen_disable_visual_effects),
+                                            description = context.getString(R.string.performancesettingsscreen_visual_effects_detail),
+                                            toggleState = true,
+                                            onToggleChange = {},
+                                            enabled = false
+                                        )
+                                    ),
+                                    toMaterial3SettingsItem(
+                                        context = context,
+                                        hapticFeedback = haptic,
+                                        item = SettingItem(
+                                            icon = MaterialSymbolIcon("wifi_off"),
+                                            title = stringResource(R.string.performancesettingsscreen_limit_background_network),
+                                            description = context.getString(R.string.performancesettingsscreen_background_network_detail),
+                                            toggleState = true,
+                                            onToggleChange = {},
+                                            enabled = false
+                                        )
                                     )
                                 ),
                                 containerColor = MaterialTheme.colorScheme.surfaceContainer
@@ -395,6 +421,28 @@ fun PerformanceSettingsScreen(onBackClick: () -> Unit) {
                                             description = context.getString(R.string.performancesettingsscreen_disable_auto_fetch_artwork_desc),
                                             toggleState = batterySaverDisableAutoFetchArtwork,
                                             onToggleChange = { appSettings.setBatterySaverDisableAutoFetchArtwork(it) }
+                                        )
+                                    ),
+                                    toMaterial3SettingsItem(
+                                        context = context,
+                                        hapticFeedback = haptic,
+                                        item = SettingItem(
+                                            icon = MaterialSymbolIcon("animation"),
+                                            title = stringResource(R.string.performancesettingsscreen_disable_visual_effects),
+                                            description = context.getString(R.string.performancesettingsscreen_disable_visual_effects_desc),
+                                            toggleState = batterySaverDisableVisualEffects,
+                                            onToggleChange = { appSettings.setBatterySaverDisableVisualEffects(it) }
+                                        )
+                                    ),
+                                    toMaterial3SettingsItem(
+                                        context = context,
+                                        hapticFeedback = haptic,
+                                        item = SettingItem(
+                                            icon = MaterialSymbolIcon("wifi_off"),
+                                            title = stringResource(R.string.performancesettingsscreen_limit_background_network),
+                                            description = context.getString(R.string.performancesettingsscreen_limit_background_network_desc),
+                                            toggleState = batterySaverLimitBackgroundNetwork,
+                                            onToggleChange = { appSettings.setBatterySaverLimitBackgroundNetwork(it) }
                                         )
                                     )
                                 ),

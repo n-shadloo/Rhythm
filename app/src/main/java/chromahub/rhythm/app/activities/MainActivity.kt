@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -238,6 +238,7 @@ class MainActivity : AppCompatActivity() {
             val rhythmThemesBlendMode by appSettings.uiPrefs.rhythmThemesBlendMode.collectAsState()
             val rhythmThemesEffectsEnabled by appSettings.uiPrefs.rhythmThemesEffectsEnabled.collectAsState()
             val batterySaverEnabled by appSettings.batterySaverEnabled.collectAsState()
+            val isHeavyVisualsAllowed by appSettings.isHeavyVisualsAllowed.collectAsState()
             
             // Determine the theme based on settings
             val isDarkTheme = if (useSystemTheme) {
@@ -266,7 +267,7 @@ class MainActivity : AppCompatActivity() {
                 dynamicThemeMode = rhythmThemesMode,
                 dynamicThemeSelectedId = rhythmThemesSelectedId,
                 dynamicThemeBlendMode = rhythmThemesBlendMode,
-                dynamicThemeEffectsEnabled = rhythmThemesEffectsEnabled && !batterySaverEnabled
+                dynamicThemeEffectsEnabled = rhythmThemesEffectsEnabled && isHeavyVisualsAllowed
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),

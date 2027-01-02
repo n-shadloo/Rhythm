@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -17,7 +17,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 
 object AppleMusicCanvasProvider {
     private val client by lazy { NetworkClient.client(Purpose.CANVAS) }
-    private val notesClient by lazy { NetworkClient.client(Purpose.NOTES) }
 
     private data class CacheEntry(
         val value: CanvasArtwork?,
@@ -69,63 +68,6 @@ object AppleMusicCanvasProvider {
         }
         return@withContext result
     }
-
-    suspend fun getAlbumDescription(
-        album: String,
-        artist: String,
-        storefront: String = "us",
-    ): String? = withContext(Dispatchers.IO) {
-        try {
-            val query = if (album.contains(artist, ignoreCase = true)) album else "$artist $album"
-            val urlBuilder = "https://amp-api.music.apple.com/v1/catalog/$storefront/search".toHttpUrl().newBuilder()
-            urlBuilder.addQueryParameter("term", query)
-            urlBuilder.addQueryParameter("types", "albums")
-            urlBuilder.addQueryParameter("limit", "5")
-            urlBuilder.addQueryParameter("extend", "editorialNotes")
-
-            val request = Request.Builder()
-                .url(urlBuilder.build())
-                .header("Origin", "https://music.apple.com")
-                .header("Referer", "https://music.apple.com/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-                .build()
-
-            notesClient.newCall(request).execute().use { response ->
-                if (response.code != 200) return@use null
-                val bodyStr = response.body.string()
-                val root = JsonParser.parseString(bodyStr).asJsonObject
-                val resultsObj = root.getAsJsonObject("results") ?: return@use null
-                val typeObj = resultsObj.getAsJsonObject("albums") ?: return@use null
-                val dataArray = typeObj.getAsJsonArray("data") ?: return@use null
-
-                for (itemElement in dataArray) {
-                    val obj = itemElement.asJsonObject
-                    val attributes = obj.getAsJsonObject("attributes") ?: continue
-                    val resultArtistName = attributes.get("artistName")?.asString ?: ""
-                    val resultName = attributes.get("name")?.asString ?: ""
-
-                    if (artistMatches(artist, resultArtistName) &&
-                        (resultName.equals(album, ignoreCase = true) ||
-                         resultName.contains(album, ignoreCase = true) ||
-                         album.contains(resultName, ignoreCase = true))
-                    ) {
-                        val editorialNotes = attributes.getAsJsonObject("editorialNotes")
-                        if (editorialNotes != null) {
-                            val description = editorialNotes.get("standard")?.asString
-                                ?: editorialNotes.get("short")?.asString
-                            if (!description.isNullOrBlank()) {
-                                return@use description.replace(Regex("<[^>]*>"), "").trim()
-                            }
-                        }
-                    }
-                }
-                null
-            }
-        } catch (e: Exception) {
-            null
-        }
-    }
-
 
     private suspend fun searchAndFetchMotion(
         term: String,

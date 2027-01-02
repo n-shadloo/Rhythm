@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
+import androidx.core.net.toUri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
@@ -51,7 +52,14 @@ data class ScanReport(
     val catalogRevision: Long? = null
 )
 
+internal class UnstableFileTimestamp : IllegalStateException()
+
 internal open class MediaInventory(private val context: Context) {
+    internal open val retags by lazy {
+        context.resources.getStringArray(chromahub.rhythm.app.R.array.verified_retags)
+            .associate { it.substringBefore(':') to it.substringAfter(':') }
+    }
+
     open fun current(asset: AssetEvidence): Boolean =
         volumes().any { it.volume == asset.volume && it.epoch == asset.epoch } && context.matchesAsset(asset)
 
@@ -110,6 +118,27 @@ internal open class MediaInventory(private val context: Context) {
         context.contentResolver.query(MediaStore.Audio.Media.getContentUri(volume), projection,
             null, null, "date_added DESC")
 
+    // Only a high-resolution filesystem change time can validate a warm scan.
+    // Missing permissions, coarse providers and ambiguous file identities fall back to reading the file.
+    open fun fileStamp(row: MediaObservation): String? {
+        if (Build.VERSION.SDK_INT < 30 || row.size <= 0 || row.path == null ||
+            row.generationAdded == null || row.generationModified == null) return null
+        return try {
+            val stat = context.contentResolver.openFileDescriptor(row.locator.toUri(), "r")?.use {
+                Os.fstat(it.fileDescriptor)
+            } ?: return null
+            if (stat.st_size != row.size || stat.st_ino <= 0 || stat.st_ctim.tv_nsec == 0L) null
+            else "${stat.st_dev}:${stat.st_ino}/${stat.st_ctim.tv_sec}:${stat.st_ctim.tv_nsec}/" +
+                "${stat.st_mtim.tv_sec}:${stat.st_mtim.tv_nsec}"
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: android.system.ErrnoException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
+
     // A provider revision, size and mtime are hints. Even when all three match,
     // read the exact locator before allowing it to carry a recording's history.
     open suspend fun fingerprint(uri: Uri, expectedSize: Long): Pair<String, String?> {
@@ -129,11 +158,12 @@ internal open class MediaInventory(private val context: Context) {
             val after = Os.fstat(input.fd)
             check(length > 0 && (expectedSize <= 0 || length == expectedSize))
             check(before.st_size == after.st_size)
-            if (Build.VERSION.SDK_INT >= 27) {
-                check(before.st_mtim == after.st_mtim && before.st_ctim == after.st_ctim)
+            val stable = if (Build.VERSION.SDK_INT >= 27) {
+                before.st_mtim == after.st_mtim && before.st_ctim == after.st_ctim
             } else {
-                check(before.st_mtime == after.st_mtime && before.st_ctime == after.st_ctime)
+                before.st_mtime == after.st_mtime && before.st_ctime == after.st_ctime
             }
+            if (!stable) throw UnstableFileTimestamp()
             val fileKey = if (before.st_ino > 0) "${before.st_dev}:${before.st_ino}" else null
             digest.digest().hex() to fileKey
         }

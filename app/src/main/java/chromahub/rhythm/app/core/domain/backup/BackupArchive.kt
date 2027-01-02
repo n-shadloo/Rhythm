@@ -15,6 +15,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.zip.Deflater
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -27,6 +28,7 @@ object BackupArchive {
 
     const val MANIFEST_ENTRY = "manifest.json"
     const val PAYLOAD_ENTRY = "backup.json"
+    const val IMAGE_ENTRY_PREFIX = "images/"
     private const val ARCHIVE_VERSION = 1
     private const val ARCHIVE_FORMAT = "rhythm_backup_zip"
 
@@ -40,15 +42,18 @@ object BackupArchive {
             bytes[3] == 0x04.toByte()
     }
 
-    fun writeArchive(payload: String, outputStream: OutputStream) {
-        val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
+    fun writeArchive(payload: String, outputStream: OutputStream) =
+        writeArchive(BackupPayload(payload), outputStream)
+
+    fun writeArchive(payload: BackupPayload, outputStream: OutputStream) {
+        val payloadBytes = payload.json.toByteArray(StandardCharsets.UTF_8)
         val manifest = JSONObject().apply {
             put("archive_version", ARCHIVE_VERSION)
             put("format", ARCHIVE_FORMAT)
             put("created_at", System.currentTimeMillis())
             put("payload_entry", PAYLOAD_ENTRY)
             put("sha256", sha256Hex(payloadBytes))
-            put("encrypted", BackupCrypto.isEncryptedEnvelope(payload))
+            put("encrypted", BackupCrypto.isEncryptedEnvelope(payload.json))
         }
         val manifestBytes = manifest.toString(2).toByteArray(StandardCharsets.UTF_8)
 
@@ -60,6 +65,15 @@ object BackupArchive {
             zip.putNextEntry(ZipEntry(PAYLOAD_ENTRY))
             zip.write(payloadBytes)
             zip.closeEntry()
+
+            zip.setLevel(Deflater.NO_COMPRESSION)
+            payload.images.forEach { (entryName, file) ->
+                if (!file.isFile) return@forEach
+                val bytes = file.readBytes()
+                zip.putNextEntry(ZipEntry(entryName))
+                zip.write(payload.imageKey?.let { BackupCrypto.encryptImage(bytes, it, entryName) } ?: bytes)
+                zip.closeEntry()
+            }
             zip.finish()
         }
     }
@@ -92,26 +106,31 @@ object BackupArchive {
         if (!isZipArchive(rawBytes)) return rawBytes.decodeToString(throwOnInvalidSequence = true) to null
 
         // ZipInputStream alone accepts a missing or contradictory central directory.
-        // The official writer emits two flat entries and no ZIP64, comments or split disks.
+        // Validate the flat payload and numbered image entries against their directory.
         val bytes = ByteBuffer.wrap(rawBytes).order(ByteOrder.LITTLE_ENDIAN)
         fun short(at: Int) = bytes.getShort(at).toInt() and 0xffff
         val end = bytes.limit() - 22
         require(end >= 0 && bytes.getInt(end) == 0x06054b50 && bytes.getInt(end + 4) == 0)
-        require(short(end + 8) == 2 && short(end + 10) == 2 && short(end + 20) == 0)
+        val count = short(end + 8)
+        require(count in 2..65534 && short(end + 10) == count && short(end + 20) == 0)
         var directory = bytes.getInt(end + 16)
         require(directory in 0 until end && bytes.getInt(end + 12) == end - directory)
         val entries = mutableMapOf<String, ByteArray>()
         var local = 0
         ZipInputStream(ByteArrayInputStream(rawBytes)).use { zip ->
-            repeat(2) {
+            var remaining = MAX_INPUT
+            repeat(count) {
                 require(bytes.getInt(directory) == 0x02014b50 && bytes.getInt(directory + 42) == local)
                 val entry = requireNotNull(zip.nextEntry)
                 val name = entry.name
-                require(name in setOf(MANIFEST_ENTRY, PAYLOAD_ENTRY) && name !in entries)
+                require((name == MANIFEST_ENTRY || name == PAYLOAD_ENTRY ||
+                    name.matches(Regex("images/[0-9]{1,6}"))) && name !in entries)
                 require(short(directory + 28) == name.length && short(local + 26) == name.length)
                 require(rawBytes.decodeToString(directory + 46, directory + 46 + name.length) == name)
                 val limit = if (name == MANIFEST_ENTRY) 64 * 1024 else MAX_INPUT
-                entries[name] = boundedBytes(zip, limit)
+                val content = boundedBytes(zip, minOf(limit, remaining))
+                remaining -= content.size
+                entries[name] = if (name.startsWith(IMAGE_ENTRY_PREFIX)) byteArrayOf() else content
                 require(bytes.getInt(directory + 16) == entry.crc.toInt())
                 require(bytes.getInt(directory + 20).toLong() == entry.compressedSize)
                 require(bytes.getInt(directory + 24).toLong() == entry.size)
@@ -136,6 +155,24 @@ object BackupArchive {
         val payload = payloadBytes.decodeToString(throwOnInvalidSequence = true)
         require(manifest["encrypted"].toString() == strictObject(payload).has("rhythm_backup_format").toString())
         return payload to rawManifest
+    }
+
+    fun forEachImage(inputStream: InputStream, imageKey: ByteArray?, action: (String, ByteArray) -> Unit) {
+        ZipInputStream(inputStream).use { zip ->
+            val seen = mutableSetOf<String>()
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.name.startsWith(IMAGE_ENTRY_PREFIX)) {
+                    require(entry.name.matches(Regex("images/[0-9]{1,6}")) && seen.add(entry.name))
+                    val bytes = boundedBytes(zip)
+                    action(entry.name, imageKey?.let { BackupCrypto.decryptImage(bytes, it, entry.name) } ?: bytes)
+                } else {
+                    require(entry.name == MANIFEST_ENTRY || entry.name == PAYLOAD_ENTRY)
+                    boundedBytes(zip)
+                }
+                zip.closeEntry()
+            }
+        }
     }
 }
 

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -102,6 +102,30 @@ object BackupCrypto {
         return plaintextBytes.decodeToString(throwOnInvalidSequence = true)
     }
 
+    /** A random key for one archive's images. It is stored inside the passphrase-encrypted payload. */
+    fun newImageKey(): ByteArray = ByteArray(KEY_LENGTH_BITS / 8).also { random.nextBytes(it) }
+
+    /** Returns the IV followed by the ciphertext, bound to [entryName] so entries cannot be swapped. */
+    fun encryptImage(plaintext: ByteArray, key: ByteArray, entryName: String): ByteArray {
+        val iv = ByteArray(IV_BYTES).also { random.nextBytes(it) }
+        val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "AES"), GCMParameterSpec(GCM_TAG_BITS, iv))
+        cipher.updateAAD(entryName.toByteArray(StandardCharsets.UTF_8))
+        return iv + cipher.doFinal(plaintext)
+    }
+
+    fun decryptImage(encrypted: ByteArray, key: ByteArray, entryName: String): ByteArray {
+        require(encrypted.size > IV_BYTES) { "Encrypted image is too short" }
+        val cipher = Cipher.getInstance(CIPHER_TRANSFORMATION)
+        cipher.init(
+            Cipher.DECRYPT_MODE,
+            SecretKeySpec(key, "AES"),
+            GCMParameterSpec(GCM_TAG_BITS, encrypted, 0, IV_BYTES)
+        )
+        cipher.updateAAD(entryName.toByteArray(StandardCharsets.UTF_8))
+        return cipher.doFinal(encrypted, IV_BYTES, encrypted.size - IV_BYTES)
+    }
+
     /**
      * Validates that [untrustedEntryName] stays strictly inside [baseDir] after canonicalization,
      * blocking `../` zip-slip and separator traversal attacks.
@@ -109,7 +133,7 @@ object BackupCrypto {
     fun sanitizeChildPath(baseDir: File, untrustedEntryName: String): File? {
         if (untrustedEntryName.isBlank() ||
             untrustedEntryName.contains('\u0000') ||
-            untrustedEntryName.contains("..") ||
+            untrustedEntryName.split('/', '\\').contains("..") ||
             untrustedEntryName.startsWith("/") ||
             untrustedEntryName.startsWith("\\")
         ) {

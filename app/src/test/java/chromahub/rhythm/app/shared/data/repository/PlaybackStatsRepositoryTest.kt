@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -127,5 +127,35 @@ class PlaybackStatsRepositoryTest {
             .reduce(Window(start, end), end)
         assertEquals(end - start, stats.dailyDistribution.sumOf { it.totalDurationMs })
         assertEquals(5400000L, stats.dailyDistribution[1].totalDurationMs)
+    }
+
+    @Test fun adjacentRepeatOnePlaysRetainEveryQualifiedOccurrence() {
+        val plays = (0L..3L).map { i ->
+            val start = midnight + i * 180000
+            ListeningEntry("play-$i", "a", start, start + 180000, false, start + 5000)
+        }
+        val summary = StatsProjection(zone, "live", midnight, plays, frame(listOf(event("a"))).tags, emptySet())
+            .reduce(Window(null, now), now)
+        assertEquals(4L, summary.totalPlayCount)
+        assertEquals(720000L, summary.totalDurationMs)
+        assertEquals(4L, summary.topSongs.single().playCount)
+    }
+
+    @Test fun crossfadeCountsEachLoopButOnlyTheAudibleWallTime() {
+        val plays = (0L..2L).map { i ->
+            val start = midnight + i * 175000
+            ListeningEntry("play-$i", "a", start, start + (if (i == 2L) 180000 else 175000), false, start + 5000)
+        }
+        val summary = StatsProjection(zone, "live", midnight, plays, frame(listOf(event("a"))).tags, emptySet())
+            .reduce(Window(null, now), now)
+        assertEquals(3L, summary.totalPlayCount)
+        assertEquals(530000L, summary.totalDurationMs)
+    }
+
+    @Test fun duplicateLegacyRecordsOfOnePlayCoalesce() {
+        val summary = frame(listOf(event("a", now - 10000, 180000), event("a", now - 9800, 179500)))
+            .reduce(Window(null, now), now)
+        assertEquals(1L, summary.totalPlayCount)
+        assertEquals(1L, summary.topSongs.single().playCount)
     }
 }

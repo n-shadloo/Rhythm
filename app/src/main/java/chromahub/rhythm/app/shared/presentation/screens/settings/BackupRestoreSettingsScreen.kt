@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -16,7 +16,6 @@ import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolI
 import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 
 import android.app.Activity
-import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -95,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import chromahub.rhythm.app.BuildConfig
 import chromahub.rhythm.app.core.domain.backup.BackupArchive
+import chromahub.rhythm.app.core.domain.backup.BackupClipboard
 import chromahub.rhythm.app.core.domain.backup.BackupCrypto
 import chromahub.rhythm.app.core.domain.backup.BackupInspection
 import chromahub.rhythm.app.core.domain.backup.ForkArchive
@@ -138,6 +138,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -371,16 +372,18 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                         isCreatingBackup = true
                         HapticUtils.performHapticFeedback(context, haptics, HapticType.HEAVY)
 
-                        val backupJson = musicViewModel.createBackupPayload(
+                        val backup = musicViewModel.createBackupPayload(
                             sections = pendingBackupSections,
                             passphrase = pendingBackupPassphrase
                         )
                         pendingBackupPassphrase = null
 
-                        val outputStream = context.contentResolver.openOutputStream(uri)
-                            ?: throw IllegalStateException("Unable to open backup destination")
-                        outputStream.use { stream ->
-                            BackupArchive.writeArchive(backupJson, stream)
+                        withContext(Dispatchers.IO) {
+                            val outputStream = context.contentResolver.openOutputStream(uri)
+                                ?: throw IllegalStateException("Unable to open backup destination")
+                            outputStream.use { stream ->
+                                BackupArchive.writeArchive(backup, stream)
+                            }
                         }
 
                         appSettings.setLastBackupTimestamp(System.currentTimeMillis())
@@ -393,10 +396,7 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                             requiresRestart = false
                         )
 
-                        // Also copy to clipboard
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText(context.getString(R.string.backup_clip_label), backupJson)
-                        clipboard.setPrimaryClip(clip)
+                        if (backup.images.isEmpty()) BackupClipboard.copyIfSmall(context, backup.json)
                     } catch (e: Exception) {
                         showError(context.getString(R.string.backup_failed_to_create, e.message))
                     } finally {
@@ -708,7 +708,6 @@ fun BackupRestoreSettingsScreen(onBackClick: () -> Unit) {
                             onToggleChange = {
                                 HapticUtils.performHapticFeedback(context, haptics, HapticType.LIGHT)
                                 appSettings.setAutoBackupEnabled(it)
-                                if (it) appSettings.triggerImmediateBackup()
                             }
                         )
                     )

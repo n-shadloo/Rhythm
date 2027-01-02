@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -7,6 +7,7 @@ package chromahub.rhythm.app.features.streaming.presentation.screens
 
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.AdaptiveSheetScrollContainer
 import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.RhythmAdaptiveModalSheet
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.SheetAdaptiveType
 import chromahub.rhythm.app.shared.presentation.components.bottomsheets.StandardBottomSheetHeader
@@ -142,7 +143,7 @@ fun GoSettingsScreen(
                     else
                         MaterialTheme.colorScheme.surfaceContainer
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(appMode == "STREAMING"),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)

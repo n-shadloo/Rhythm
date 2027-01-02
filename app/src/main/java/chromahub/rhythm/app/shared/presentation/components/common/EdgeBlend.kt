@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -35,7 +35,7 @@ private const val EDGE_RAMP_STEPS = 10
  * Default multiplier stretching the edge ramp beyond [fadeWidth]. Higher values make the fade
  * reach further inward and ease out more gradually.
  */
-private const val DEFAULT_EDGE_SOFTNESS = 2.5f
+private const val DEFAULT_EDGE_SOFTNESS = 1.4f
 
 /** Eased alpha ramp, transparent at position 0 and fully opaque at position 1. */
 private val FadeInStops: Array<Pair<Float, Color>> = Array(EDGE_RAMP_STEPS + 1) { i ->

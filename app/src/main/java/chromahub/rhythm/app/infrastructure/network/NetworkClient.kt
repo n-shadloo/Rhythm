@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -22,18 +22,6 @@ object NetworkClient {
     private val generation = AtomicLong()
     internal val revision get() = generation.get()
     private val access = ProviderAccess(::authorize, { appSettings?.providers?.credential(it).orEmpty() })
-    internal val releases by lazy { ReleaseLookup(client(Purpose.MUSICBRAINZ)) }
-    internal val covers by lazy { CoverArchive(client(Purpose.COVER)) }
-    internal val acoustId by lazy { AcoustIdLookup(client(Purpose.ACOUSTID)) }
-
-    private fun bulk(use: Purpose) = access.client(use) {
-        val settings = appSettings
-        if (settings == null || ProviderSettings.BULK !in settings.providers.choices.value) Block.DISABLED
-        else settings.providers.connection(bulk = true, wifiOnly = true)
-    }
-    internal val bulkReleases by lazy { ReleaseLookup(bulk(Purpose.MUSICBRAINZ)) }
-    internal val bulkCovers by lazy { CoverArchive(bulk(Purpose.COVER)) }
-    internal val bulkAcoustId by lazy { AcoustIdLookup(bulk(Purpose.ACOUSTID)) }
 
     fun initialize(appSettings: AppSettings) {
         this.appSettings = appSettings
@@ -45,37 +33,28 @@ object NetworkClient {
         access.revoke()
     }
 
-    internal fun lyricAccess(provider: LyricsApiPriority): Block? {
-        val enabled = when (provider) {
-            LyricsApiPriority.LRCLIB_FIRST -> isLrcLibApiEnabled()
-            LyricsApiPriority.BETTERLYRICS_FIRST -> isBetterLyricsApiEnabled()
-            LyricsApiPriority.LYRICALLY_FIRST -> isLyricallyApiEnabled()
-        }
-        return if (!enabled) Block.DISABLED else Block.RIGHTS
-    }
+    internal fun lyricAccess(provider: LyricsApiPriority): Block? = authorize(when (provider) {
+        LyricsApiPriority.LRCLIB_FIRST -> Purpose.LYRICS
+        LyricsApiPriority.BETTERLYRICS_FIRST -> Purpose.TTML
+        LyricsApiPriority.LYRICALLY_FIRST -> Purpose.WORDS
+    })
 
     private fun authorize(use: Purpose): Block? {
-        // Provider consent does not establish rights to lyric bodies or release artwork.
-        if (use in setOf(Purpose.LYRICS, Purpose.SETUP, Purpose.TTML, Purpose.WORDS, Purpose.TRACK_ID,
+        if (use in setOf(Purpose.SETUP,
                 Purpose.DEEZER_RELEASE_ART, Purpose.YOUTUBE_ART)) return Block.RIGHTS
         val settings = appSettings ?: return Block.DISABLED
         if (!settings.integrationsEnabled.value) return Block.DISABLED
-        val options = settings.providers.choices.value
         val enabled = when (use) {
             Purpose.LYRICS -> isLrcLibApiEnabled()
             Purpose.TTML -> isBetterLyricsApiEnabled()
-            Purpose.WORDS -> isLyricallyApiEnabled()
-            Purpose.TRACK_ID -> isLyricallyApiEnabled() && ProviderSettings.ITUNES in options
+            Purpose.WORDS, Purpose.TRACK_ID -> isLyricallyApiEnabled()
             Purpose.DEEZER_ART -> isDeezerApiEnabled()
             Purpose.DEEZER_RELEASE_ART, Purpose.YOUTUBE_ART -> false
             Purpose.SPOTIFY_SEARCH -> isSpotifyApiEnabled()
             Purpose.SUMMARY -> isWikipediaApiEnabled()
-            Purpose.CANVAS -> settings.appleCanvasEnabled.value
-            Purpose.MUSICBRAINZ -> ProviderSettings.MUSICBRAINZ in options
-            Purpose.COVER -> ProviderSettings.COVER in options
-            Purpose.ACOUSTID -> ProviderSettings.ACOUSTID in options
-            Purpose.NOTES -> ProviderSettings.NOTES in options
-            Purpose.SETUP -> false
+            Purpose.CANVAS -> settings.appleCanvasEnabled.value && backgroundMediaNetworkAllowed() &&
+                settings.liteModeState.value.allowsHeavyVisuals
+            Purpose.MUSICBRAINZ, Purpose.COVER, Purpose.ACOUSTID, Purpose.NOTES, Purpose.SETUP -> false
         }
         if (!enabled) return Block.DISABLED
         return settings.providers.connection(use.bulk,
@@ -116,13 +95,14 @@ object NetworkClient {
     val genericHttpClient: OkHttpClient by lazy { access.client(null) }
 
     private fun integrationsOn(): Boolean = appSettings?.integrationsEnabled?.value ?: false
-    fun isDeezerApiEnabled(): Boolean = BuildConfig.ENABLE_DEEZER && integrationsOn() && (appSettings?.deezerApiEnabled?.value ?: false)
+    private fun backgroundMediaNetworkAllowed(): Boolean = appSettings?.isBackgroundMediaNetworkAllowed?.value ?: true
+    fun isDeezerApiEnabled(): Boolean = BuildConfig.ENABLE_DEEZER && integrationsOn() && backgroundMediaNetworkAllowed() && (appSettings?.deezerApiEnabled?.value ?: false)
     fun isLrcLibApiEnabled(): Boolean = BuildConfig.ENABLE_LRCLIB && integrationsOn() && (appSettings?.lrclibApiEnabled?.value ?: false)
     fun isBetterLyricsApiEnabled(): Boolean = BuildConfig.ENABLE_BETTERLYRICS && integrationsOn() && (appSettings?.betterLyricsApiEnabled?.value ?: false)
     fun isYTMusicApiEnabled(): Boolean = BuildConfig.ENABLE_YOUTUBE_MUSIC && integrationsOn() && (appSettings?.ytMusicApiEnabled?.value ?: false)
     fun isSpotifyApiEnabled(): Boolean = BuildConfig.ENABLE_SPOTIFY_SEARCH && integrationsOn() && (appSettings?.spotifyApiEnabled?.value ?: false)
     fun isLyricallyApiEnabled(): Boolean = BuildConfig.ENABLE_LYRICALLY_API && integrationsOn() && (appSettings?.lyricallyApiEnabled?.value ?: false)
-    fun isWikipediaApiEnabled(): Boolean = BuildConfig.ENABLE_WIKIPEDIA && integrationsOn() && (appSettings?.wikipediaApiEnabled?.value ?: false)
+    fun isWikipediaApiEnabled(): Boolean = BuildConfig.ENABLE_WIKIPEDIA && integrationsOn() && backgroundMediaNetworkAllowed() && (appSettings?.wikipediaApiEnabled?.value ?: false)
 
     // Get Spotify API credentials
     fun getSpotifyClientId(): String = appSettings?.spotifyClientId?.value ?: ""

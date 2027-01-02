@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -74,7 +74,8 @@ class ArchitectureDelegatesTest {
 
         val discSong = song("10", path = "/storage/emulated/0/Music/Daft Punk/Discovery/CD 01/01.flac")
         assertTrue(LibraryQueryDelegate.getRootAlbumFolder(discSong.path)?.endsWith("/discovery") == true)
-        assertTrue(LibraryQueryDelegate.getAlbumGroupingKey(discSong).startsWith("folder_"))
+        assertTrue(LibraryQueryDelegate.getAlbumGroupingKey(discSong).startsWith("artist_"))
+        assertTrue(LibraryQueryDelegate.getAlbumGroupingKey(discSong, groupByFolder = true).startsWith("folder_"))
         assertEquals("Daft Punk", LibraryQueryDelegate.extractPrimaryArtist("Daft Punk feat. Pharrell"))
     }
 }

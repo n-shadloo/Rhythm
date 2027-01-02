@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -11,6 +11,7 @@ import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.dialogs.FdroidUpdateWarningDialog
 
 import android.Manifest
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedContent
@@ -134,7 +135,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import android.content.ClipData
+import chromahub.rhythm.app.core.domain.backup.BackupArchive
+import chromahub.rhythm.app.core.domain.backup.BackupClipboard
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -234,7 +236,9 @@ import chromahub.rhythm.app.util.HapticType
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.alpha
@@ -2158,12 +2162,12 @@ fun EnhancedBackupRestoreContent(
                         appSettings.setLastBackupTimestamp(System.currentTimeMillis())
                         appSettings.setBackupLocation(uri.toString())
 
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        val clip = ClipData.newPlainText(context.getString(R.string.backup_clip_label), backupJson)
-                        clipboard.setPrimaryClip(clip)
+                        val copied = BackupClipboard.copyIfSmall(context, backupJson)
 
                         backupStatusIsError = false
-                        backupStatusMessage = context.getString(R.string.backup_copied_to_clipboard)
+                        backupStatusMessage = context.getString(
+                            if (copied) R.string.backup_copied_to_clipboard else R.string.settings_backup_created
+                        )
                         showRestartHint = false
                     } catch (e: Exception) {
                         backupStatusIsError = true
@@ -9181,7 +9185,6 @@ fun EnhancedIntegrationsContent(
     val lrclibApiEnabled by appSettings.lrclibApiEnabled.collectAsState()
     val lyricallyApiEnabled by appSettings.lyricallyApiEnabled.collectAsState()
     val betterLyricsApiEnabled by appSettings.betterLyricsApiEnabled.collectAsState()
-    val ytMusicApiEnabled by appSettings.ytMusicApiEnabled.collectAsState()
     val spotifyApiEnabled by appSettings.spotifyApiEnabled.collectAsState()
     val wikipediaApiEnabled by appSettings.wikipediaApiEnabled.collectAsState()
     val broadcastStatusEnabled by appSettings.broadcastStatusEnabled.collectAsState()
@@ -9248,7 +9251,6 @@ fun EnhancedIntegrationsContent(
                     lrclibApiEnabled = lrclibApiEnabled,
                     lyricallyApiEnabled = lyricallyApiEnabled,
                     betterLyricsApiEnabled = betterLyricsApiEnabled,
-                    ytMusicApiEnabled = ytMusicApiEnabled,
                     spotifyApiEnabled = spotifyApiEnabled,
                     wikipediaApiEnabled = wikipediaApiEnabled,
                     broadcastStatusEnabled = broadcastStatusEnabled,
@@ -9259,7 +9261,6 @@ fun EnhancedIntegrationsContent(
                     onLrcLibChange = { appSettings.setLrcLibApiEnabled(it) },
                     onLyricallyChange = { appSettings.setLyricallyApiEnabled(it) },
                     onBetterLyricsChange = { appSettings.setBetterLyricsApiEnabled(it) },
-                    onYtMusicChange = { appSettings.setYTMusicApiEnabled(it) },
                     onSpotifyChange = { appSettings.setSpotifyApiEnabled(it) },
                     onWikipediaChange = { appSettings.setWikipediaApiEnabled(it) },
                     onBroadcastChange = { appSettings.setBroadcastStatusEnabled(it) },
@@ -9311,7 +9312,6 @@ fun EnhancedIntegrationsContent(
                 lrclibApiEnabled = lrclibApiEnabled,
                 lyricallyApiEnabled = lyricallyApiEnabled,
                 betterLyricsApiEnabled = betterLyricsApiEnabled,
-                ytMusicApiEnabled = ytMusicApiEnabled,
                 spotifyApiEnabled = spotifyApiEnabled,
                 wikipediaApiEnabled = wikipediaApiEnabled,
                 broadcastStatusEnabled = broadcastStatusEnabled,
@@ -9322,7 +9322,6 @@ fun EnhancedIntegrationsContent(
                 onLrcLibChange = { appSettings.setLrcLibApiEnabled(it) },
                 onLyricallyChange = { appSettings.setLyricallyApiEnabled(it) },
                 onBetterLyricsChange = { appSettings.setBetterLyricsApiEnabled(it) },
-                onYtMusicChange = { appSettings.setYTMusicApiEnabled(it) },
                 onSpotifyChange = { appSettings.setSpotifyApiEnabled(it) },
                 onWikipediaChange = { appSettings.setWikipediaApiEnabled(it) },
                 onBroadcastChange = { appSettings.setBroadcastStatusEnabled(it) },
@@ -9351,7 +9350,6 @@ private fun IntegrationsSettingsCards(
     lrclibApiEnabled: Boolean,
     lyricallyApiEnabled: Boolean,
     betterLyricsApiEnabled: Boolean,
-    ytMusicApiEnabled: Boolean,
     spotifyApiEnabled: Boolean,
     wikipediaApiEnabled: Boolean,
     broadcastStatusEnabled: Boolean,
@@ -9362,7 +9360,6 @@ private fun IntegrationsSettingsCards(
     onLrcLibChange: (Boolean) -> Unit,
     onLyricallyChange: (Boolean) -> Unit,
     onBetterLyricsChange: (Boolean) -> Unit,
-    onYtMusicChange: (Boolean) -> Unit,
     onSpotifyChange: (Boolean) -> Unit,
     onWikipediaChange: (Boolean) -> Unit,
     onBroadcastChange: (Boolean) -> Unit,
@@ -9465,7 +9462,7 @@ private fun IntegrationsSettingsCards(
                 onboardingToggleItem(
                     null,
                     context.getString(R.string.apimanagementsettingsscreen_lyrically),
-                    context.getString(R.string.api_lyrically_desc),
+                    context.getString(R.string.lyrically_track_ids),
                     lyricallyApiEnabled,
                     onLyricallyChange,
                     null
@@ -9480,18 +9477,6 @@ private fun IntegrationsSettingsCards(
                     context.getString(R.string.api_lrclib_desc),
                     lrclibApiEnabled,
                     onLrcLibChange,
-                    null
-                )
-            )
-        }
-        if (chromahub.rhythm.app.BuildConfig.ENABLE_YOUTUBE_MUSIC) {
-            add(
-                onboardingToggleItem(
-                    null,
-                    context.getString(R.string.onboarding_integration_ytmusic),
-                    context.getString(R.string.api_ytmusic_desc),
-                    ytMusicApiEnabled,
-                    onYtMusicChange,
                     null
                 )
             )

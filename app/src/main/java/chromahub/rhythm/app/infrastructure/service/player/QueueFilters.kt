@@ -46,7 +46,7 @@ internal data class Release(
             val edition = song.albumId.trim().takeUnless {
                 it == "0" || it == "-1" || it.startsWith("hash_") || it.startsWith("album_")
             }.orEmpty()
-            val group = LibraryQueryDelegate.getAlbumGroupingKey(song)
+            val group = LibraryQueryDelegate.getAlbumGroupingKey(song, groupByFolder = true)
             val uncertain = artist.equals("Unknown Artist", true) || title.equals("Unknown Album", true) ||
                 (edition.isEmpty() && song.year <= 0 && !group.startsWith("folder_"))
             return Release(group, title.lowercase(),

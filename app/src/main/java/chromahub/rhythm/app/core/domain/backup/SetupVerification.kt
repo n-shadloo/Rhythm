@@ -159,8 +159,11 @@ internal suspend fun RhythmDatabase.verifyReaders(context: Context, settings: Ap
     check(recordingDao().recordings().filter { it.status == "active" }.map { it.song }.sortedBy { it.id } == live)
     indexArtists(this, settings, live, verifyOnly = true)
     verifyQueue(settings)
+    val gaps = officialGaps()
     for (playlist in PlaylistStore(this).read()) {
-        check(playlist.songs.map { it.id } == playlistDao().getSongIdsForPlaylist(playlist.id))
+        val slots = playlistDao().getSongIdsForPlaylist(playlist.id)
+        check(playlist.unavailableCount == slots.count { it in gaps })
+        check(playlist.songs.map { it.id } == slots.filterNot { it in gaps })
         check(playlist.revision == (playlistState().revision(playlist.id) ?: 0L))
     }
     checkReferences(context, this)

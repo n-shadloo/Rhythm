@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -11,13 +11,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.material3.SheetValue
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.fillMaxSize
-import chromahub.rhythm.app.shared.presentation.components.lyrics.FullScreenLyricsView
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -176,17 +170,12 @@ fun PlayerScreen(
     expansionFractionProvider: () -> Float = { expansionFraction }
 ) {
     val playerThemeId by appSettings.playerThemeId.collectAsState()
-    var showFullScreenLyrics by remember { mutableStateOf(false) }
 
-    val handleBackNavigation by remember(showFullScreenLyrics, expansionFractionProvider) {
-        derivedStateOf { showFullScreenLyrics || expansionFractionProvider() > 0.5f }
+    val handleBackNavigation by remember(expansionFractionProvider) {
+        derivedStateOf { expansionFractionProvider() > 0.5f }
     }
     BackHandler(enabled = handleBackNavigation) {
-        if (showFullScreenLyrics) {
-            showFullScreenLyrics = false
-        } else {
-            onBack()
-        }
+        onBack()
     }
 
     val context = LocalContext.current
@@ -194,8 +183,13 @@ fun PlayerScreen(
     var showLyricsEditorDialog by remember { mutableStateOf(false) }
 
     val integrationsEnabled by appSettings.integrationsEnabled.collectAsState()
+    val liteModeState by appSettings.liteModeState.collectAsState()
     val appleCanvasEnabled by appSettings.appleCanvasEnabled.collectAsState()
-    val appleCanvasActive = appleCanvasEnabled && integrationsEnabled
+    val appleCanvasActive = chromahub.rhythm.app.core.domain.performance.LiteModePolicy.resolveAppleCanvasActive(
+        integrationsEnabled = integrationsEnabled,
+        appleCanvasEnabled = appleCanvasEnabled,
+        state = liteModeState
+    )
     val appleCanvasNetworkMode by appSettings.appleCanvasNetworkMode.collectAsState()
     var canvasArtwork by remember(song?.id) { mutableStateOf<CanvasArtwork?>(null) }
     var canvasLoading by remember(song?.id) { mutableStateOf(false) }
@@ -231,30 +225,7 @@ fun PlayerScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         if (playerThemeId != "MATERIAL") {
         val haptic = LocalHapticFeedback.current
-        val useHoursFormat by appSettings.useHoursInTimeFormat.collectAsState()
         val showRemainingTime by appSettings.showRemainingTime.collectAsState()
-        val progressValue = progress().coerceIn(0f, 1f)
-        val vmDurationMs by musicViewModel.duration.collectAsState()
-        val totalTimeMs = song?.duration?.takeIf { it > 0 } ?: vmDurationMs.takeIf { it > 0 } ?: 0L
-        val currentTimeMs by musicViewModel.currentPositionMs.collectAsState()
-        
-        val currentSeconds = currentTimeMs / 1000
-        val totalSeconds = totalTimeMs / 1000
-        val remainingSeconds = (totalSeconds - currentSeconds).coerceAtLeast(0L)
-        
-        val currentTimeStr = remember(currentSeconds, useHoursFormat) {
-            formatDuration(currentSeconds * 1000, useHoursFormat)
-        }
-        val totalTimeFormatted = remember(totalTimeMs, useHoursFormat) {
-            formatDuration(totalSeconds * 1000, useHoursFormat)
-        }
-        val totalTimeStr = if (showRemainingTime) {
-            remember(remainingSeconds, useHoursFormat) {
-                "-" + formatDuration(remainingSeconds * 1000, useHoursFormat)
-            }
-        } else {
-            totalTimeFormatted
-        }
 
         var showQueueSheet by remember { mutableStateOf(false) }
         var showSongInfoSheet by remember { mutableStateOf(false) }
@@ -320,7 +291,7 @@ fun PlayerScreen(
                 val request = SongShareRequest(
                     song = currentSong,
                     lyrics = lyrics,
-                    currentPositionMs = currentTimeMs
+                    currentPositionMs = musicViewModel.currentPositionSnapshot()
                 )
                 if (songShareHandler != null) {
                     songShareHandler(request)
@@ -347,9 +318,9 @@ fun PlayerScreen(
             song = song,
             isPlaying = isPlaying,
             isFavorite = isFavorite,
-            progress = { progressValue },
-            currentTimeStr = currentTimeStr,
-            totalTimeStr = totalTimeStr,
+            progress = progress,
+            currentTimeStr = "",
+            totalTimeStr = "",
             onTotalTimeClick = { appSettings.setShowRemainingTime(!showRemainingTime) },
             queuePosition = queuePosition,
             queueTotal = queueTotal,
@@ -386,7 +357,6 @@ fun PlayerScreen(
             onToggleRepeat = onToggleRepeat,
             onToggleLyrics = { showLyricsView = !showLyricsView },
             onSongInfoClick = { showSongInfoSheet = true },
-            onOpenFullScreenLyrics = { showFullScreenLyrics = true },
             onShowAlbumBottomSheet = {
                 song?.let { currentSong ->
                     val playerInStack = try {
@@ -474,8 +444,8 @@ fun PlayerScreen(
             appSettings = appSettings,
             musicViewModel = musicViewModel,
             isStreamingMode = isStreamingMode,
-            canvasArtwork = if (showFullScreenLyrics) null else canvasArtwork,
-            canvasLoading = if (showFullScreenLyrics) false else canvasLoading,
+            canvasArtwork = canvasArtwork,
+            canvasLoading = canvasLoading,
             swipeToDismissEnabled = swipeToDismissEnabled && gesturePlayerSwipeDismiss,
             expansionFraction = expansionFraction,
             expansionFractionProvider = expansionFractionProvider,
@@ -750,9 +720,10 @@ fun PlayerScreen(
         }
 
         if (showBookmarksSheet) {
+            val currentPositionMs by musicViewModel.currentPositionMs.collectAsState()
             chromahub.rhythm.app.shared.presentation.components.bottomsheets.AudioBookmarksBottomSheet(
                 song = song,
-                currentPositionMs = currentTimeMs,
+                currentPositionMs = currentPositionMs,
                 musicViewModel = musicViewModel,
                 onSeekTo = { posMs -> onLyricsSeek?.invoke(posMs) ?: musicViewModel.seekTo(posMs) },
                 onDismiss = { showBookmarksSheet = false },
@@ -835,55 +806,11 @@ fun PlayerScreen(
             musicViewModel = musicViewModel,
             navController = navController,
             isStreamingMode = isStreamingMode,
-            onOpenFullScreenLyrics = { showFullScreenLyrics = true },
-            canvasArtwork = if (showFullScreenLyrics) null else canvasArtwork,
-            canvasLoading = if (showFullScreenLyrics) false else canvasLoading,
+            canvasArtwork = canvasArtwork,
+            canvasLoading = canvasLoading,
             swipeToDismissEnabled = swipeToDismissEnabled,
             expansionFractionProvider = expansionFractionProvider,
             modifier = modifier
-        )
-    }
-
-    AnimatedVisibility(
-        visible = showFullScreenLyrics,
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        val progressValue = progress().coerceIn(0f, 1f)
-        val vmDurationMs by musicViewModel.duration.collectAsState()
-        val totalTimeMs = song?.duration?.takeIf { it > 0 } ?: vmDurationMs.takeIf { it > 0 } ?: 0L
-        val currentTimeMs by musicViewModel.currentPositionMs.collectAsState()
-
-        FullScreenLyricsView(
-            song = song,
-            isPlaying = isPlaying,
-            currentTimeMs = currentTimeMs,
-            positionProvider = { musicViewModel.currentPositionSnapshot() },
-            lyrics = lyrics,
-            isLoadingLyrics = isLoadingLyrics,
-            onPlayPause = onPlayPause,
-            onSkipNext = onSkipNext,
-            onSkipPrevious = onSkipPrevious,
-            onSeek = onSeek,
-            onLyricsSeek = onLyricsSeek,
-            onRetryLyrics = onRetryLyrics,
-            onClose = { showFullScreenLyrics = false },
-            onShowLyricsEditor = { showLyricsEditorDialog = true },
-            onNavigateToLyricsSettings = {
-                try {
-                    navController.navigate(Screen.TunerLyrics.route) {
-                        popUpTo(Screen.Player.route) {
-                            inclusive = true
-                        }
-                    }
-                } catch (e: Exception) {
-                    android.util.Log.e("PlayerScreen", "Failed to navigate to lyrics settings", e)
-                }
-            },
-            canvasArtwork = canvasArtwork,
-            canvasLoading = canvasLoading,
-            modifier = Modifier.fillMaxSize()
         )
     }
 

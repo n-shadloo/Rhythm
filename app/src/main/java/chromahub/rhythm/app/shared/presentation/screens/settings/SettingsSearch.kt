@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -781,6 +781,26 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             parentScreen = context.getString(R.string.performancesettingsscreen_performance),
             settingKey = "batterySaverDisableAutoFetchArtwork"
         ))
+        add(SearchableSettingItem(
+            id = "battery_saver_disable_visual_effects",
+            title = context.getString(R.string.performancesettingsscreen_disable_visual_effects),
+            description = context.getString(R.string.performancesettingsscreen_disable_visual_effects_desc),
+            keywords = listOf("battery", "performance", "lite mode", "shaders", "agsl", "canvas", "blur", "animations", "wavy"),
+            icon = MaterialSymbolIcon("animation"),
+            route = SettingsRoutes.BATTERY_SAVER,
+            parentScreen = context.getString(R.string.performancesettingsscreen_performance),
+            settingKey = "batterySaverDisableVisualEffects"
+        ))
+        add(SearchableSettingItem(
+            id = "battery_saver_limit_background_network",
+            title = context.getString(R.string.performancesettingsscreen_limit_background_network),
+            description = context.getString(R.string.performancesettingsscreen_limit_background_network_desc),
+            keywords = listOf("battery", "performance", "lite mode", "preload", "network", "wikipedia", "canvas", "status bar lyrics"),
+            icon = MaterialSymbolIcon("wifi_off"),
+            route = SettingsRoutes.BATTERY_SAVER,
+            parentScreen = context.getString(R.string.performancesettingsscreen_performance),
+            settingKey = "batterySaverLimitBackgroundNetwork"
+        ))
 
         
         // Library & Media Section
@@ -1190,7 +1210,7 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             id = "api_management",
             title = context.getString(R.string.settings_api_management),
             description = context.getString(R.string.settings_api_management_desc),
-            keywords = listOf("api", "spotify", "integration", "services"),
+            keywords = listOf("api", "lyrics", "integration", "services", "artwork"),
             icon = MaterialSymbolIcon("hub"),
             route = SettingsRoutes.API_MANAGEMENT,
             parentScreen = context.getString(R.string.settings_section_notifications_services)
@@ -1208,7 +1228,7 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
         add(SearchableSettingItem(
             id = "api_deezer",
             title = context.getString(R.string.onboarding_integration_deezer),
-            description = context.getString(R.string.settings_search_api_deezer_desc),
+            description = context.getString(R.string.api_deezer_desc),
             keywords = listOf("deezer", "api", "integration", "artwork", "artist images", "online"),
             icon = MaterialSymbolIcon("cloud"),
             route = SettingsRoutes.API_MANAGEMENT,
@@ -1238,7 +1258,7 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
         add(SearchableSettingItem(
             id = "api_lyrically",
             title = context.getString(R.string.apimanagementsettingsscreen_lyrically),
-            description = context.getString(R.string.settings_search_api_lyrically_desc),
+            description = context.getString(R.string.lyrically_track_ids),
             keywords = listOf("lyrically", "api", "lyrics", "online", "fetch"),
             icon = MaterialSymbolIcon("lyrics"),
             route = SettingsRoutes.API_MANAGEMENT,
@@ -1256,16 +1276,6 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             settingKey = "appleCanvasEnabled"
         ))
         add(SearchableSettingItem(
-            id = "api_ytmusic",
-            title = context.getString(R.string.onboarding_integration_ytmusic),
-            description = context.getString(R.string.settings_search_api_ytmusic_desc),
-            keywords = listOf("youtube music", "ytmusic", "api", "search", "integration"),
-            icon = MaterialSymbolIcon("music_video"),
-            route = SettingsRoutes.API_MANAGEMENT,
-            parentScreen = context.getString(R.string.settings_api_management),
-            settingKey = "yTMusicApiEnabled"
-        ))
-        add(SearchableSettingItem(
             id = "api_wikipedia",
             title = context.getString(R.string.onboarding_integration_wikipedia),
             description = context.getString(R.string.onboarding_integration_wikipedia_desc),
@@ -1274,24 +1284,6 @@ fun buildSettingsSearchIndex(context: Context): List<SearchableSettingItem> {
             route = SettingsRoutes.API_MANAGEMENT,
             parentScreen = context.getString(R.string.settings_api_management),
             settingKey = "wikipediaApiEnabled"
-        ))
-        add(SearchableSettingItem(
-            id = "api_github",
-            title = context.getString(R.string.apimanagementsettingsscreen_github),
-            description = context.getString(R.string.api_github_desc),
-            keywords = listOf("github", "api", "releases", "integration", "source"),
-            icon = MaterialSymbolIcon("code"),
-            route = SettingsRoutes.API_MANAGEMENT,
-            parentScreen = context.getString(R.string.settings_api_management)
-        ))
-        add(SearchableSettingItem(
-            id = "api_app_updates",
-            title = context.getString(R.string.apimanagementsettingsscreen_app_updates_and_release),
-            description = context.getString(R.string.api_app_updates_desc),
-            keywords = listOf("updates", "release", "app updates", "changelog", "version"),
-            icon = MaterialSymbolIcon("system_update"),
-            route = SettingsRoutes.API_MANAGEMENT,
-            parentScreen = context.getString(R.string.settings_api_management)
         ))
         
         // Data & Storage Section

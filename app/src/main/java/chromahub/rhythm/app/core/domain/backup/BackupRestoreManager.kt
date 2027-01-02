@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -72,7 +72,16 @@ class BackupRestoreManager(
     suspend fun createBackupPayload(
         sections: BackupRestoreSections = BackupRestoreSections(),
         passphrase: String? = null
-    ): String = withContext(Dispatchers.IO) {
+    ): String = buildPayload(sections, passphrase, separateImages = false).json
+
+    suspend fun createArchivePayload(
+        sections: BackupRestoreSections = BackupRestoreSections(),
+        passphrase: String? = null
+    ): BackupPayload = buildPayload(sections, passphrase, separateImages = true)
+
+    private suspend fun buildPayload(
+        sections: BackupRestoreSections, passphrase: String?, separateImages: Boolean
+    ): BackupPayload = withContext(Dispatchers.IO) {
         val backupData = mutableMapOf<String, Any?>()
         val preferencesTypes = mutableMapOf<String, String>()
 
@@ -98,6 +107,13 @@ class BackupRestoreManager(
             "stats_rhythm_guard" to effectiveSections.includeStatsAndRhythmGuard
         )
 
+        val images = if (separateImages && effectiveSections.includeLibraryData)
+            BackupImages.collect(context.filesDir) else emptyMap()
+        val imageKey = if (passphrase.isNullOrBlank() || images.isEmpty()) null else BackupCrypto.newImageKey()
+        if (images.isNotEmpty()) {
+            backupData["image_files"] = BackupImages.index(images)
+            imageKey?.let { backupData["image_key"] = java.util.Base64.getEncoder().encodeToString(it) }
+        }
         if (effectiveSections.includeLibraryData) {
             try {
                 val playlistEntities = database.playlistDao().getAllPlaylists()
@@ -117,8 +133,10 @@ class BackupRestoreManager(
                     )
                 }
                 backupData["playlists_data"] = GsonUtils.gson.toJson(playlistModels)
-                backupData["custom_artist_images"] = encodeImageDirectory(File(context.filesDir, "artist_images"))
-                backupData["custom_playlist_images"] = encodeImageDirectory(File(context.filesDir, "playlist_images"))
+                if (!separateImages) {
+                    backupData["custom_artist_images"] = encodeImageDirectory(File(context.filesDir, "artist_images"))
+                    backupData["custom_playlist_images"] = encodeImageDirectory(File(context.filesDir, "playlist_images"))
+                }
 
                 runOptionalBackupStep("back up audio bookmarks") {
                     val bookmarks = database.audioBookmarkDao().getAllBookmarks()
@@ -173,11 +191,11 @@ class BackupRestoreManager(
         }
 
         val json = GsonUtils.gson.toJson(backupData)
-        if (!passphrase.isNullOrBlank()) {
-            BackupCrypto.encryptPayload(json, passphrase)
-        } else {
-            json
-        }
+        BackupPayload(
+            json = if (!passphrase.isNullOrBlank()) BackupCrypto.encryptPayload(json, passphrase) else json,
+            images = images,
+            imageKey = imageKey
+        )
     }
 
     suspend fun restoreFromBackupPayload(

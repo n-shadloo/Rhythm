@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -109,6 +109,8 @@ class SettingsSearchHelpersTest {
         assertTrue("alac_decoder_enabled" in keys)
         assertTrue("surround_downmix_enabled" in keys)
         assertTrue("main_thread_stall_watchdog" in keys)
+        assertTrue("batterySaverDisableVisualEffects" in keys)
+        assertTrue("batterySaverLimitBackgroundNetwork" in keys)
         assertNull(SettingsInlineToggleRegistry.resolveStoreToggle("unknown", playbackPrefs, uiPrefs, presetsPrefs))
     }
 

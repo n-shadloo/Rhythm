@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -11,7 +11,7 @@ package chromahub.rhythm.app.shared.presentation.screens.settings
 
 
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import androidx.compose.foundation.layout.PaddingValues
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
@@ -156,7 +156,6 @@ import chromahub.rhythm.app.shared.presentation.components.dialogs.AppRestartDia
 import chromahub.rhythm.app.features.local.presentation.components.settings.HomeSectionOrderBottomSheet
 import chromahub.rhythm.app.features.local.presentation.components.settings.LibraryTabOrderBottomSheet
 import chromahub.rhythm.app.shared.presentation.components.Material3SettingsGroup
-import chromahub.rhythm.app.shared.presentation.components.Material3SettingsItem
 
 import chromahub.rhythm.app.shared.presentation.screens.settings.TunerSettingRow
 import chromahub.rhythm.app.shared.presentation.screens.settings.TunerAnimatedSwitch
@@ -174,10 +173,11 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
 
     // API states
     val integrationsEnabled by appSettings.integrationsEnabled.collectAsState()
+    val liteModeState by appSettings.liteModeState.collectAsState()
     val deezerApiEnabled by appSettings.deezerApiEnabled.collectAsState()
     val lrclibApiEnabled by appSettings.lrclibApiEnabled.collectAsState()
     val betterLyricsApiEnabled by appSettings.betterLyricsApiEnabled.collectAsState()
-    val ytMusicApiEnabled by appSettings.ytMusicApiEnabled.collectAsState()
+    val options by appSettings.providers.choices.collectAsState()
     val lyricallyApiEnabled by appSettings.lyricallyApiEnabled.collectAsState()
     val wikipediaApiEnabled by appSettings.wikipediaApiEnabled.collectAsState()
     val appleCanvasEnabled by appSettings.appleCanvasEnabled.collectAsState()
@@ -199,7 +199,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                     else
                         MaterialTheme.colorScheme.surfaceContainer
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(integrationsEnabled),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
@@ -254,55 +254,14 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                 Text(stringResource(R.string.provider_privacy), style = MaterialTheme.typography.bodyMedium)
             }
 
-            // API Services
             item {
                 Text(
-                    text = context.getString(R.string.external_services),
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold
-                    ),
+                    text = stringResource(R.string.lyrics_settings_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
                 )
-                val options by appSettings.providers.choices.collectAsState()
-                val apiServiceItems = buildList {
-                    for ((option, title) in listOf(
-                        ProviderSettings.BULK to R.string.lookup_bulk,
-                        ProviderSettings.MOBILE to R.string.provider_mobile,
-                        ProviderSettings.CHARGING to R.string.provider_charging,
-                        ProviderSettings.ITUNES to R.string.provider_itunes,
-                        ProviderSettings.MUSICBRAINZ to R.string.musicbrainz_permission,
-                        ProviderSettings.COVER to R.string.archive_permission,
-                        ProviderSettings.ACOUSTID to R.string.acoustid_permission,
-                        ProviderSettings.NOTES to R.string.provider_notes
-                    )) {
-                        add(toMaterial3SettingsItem(context, hapticFeedback = hapticFeedback, item = SettingItem(
-                            icon = null,
-                            title = stringResource(title),
-                            description = null,
-                            enabled = integrationsEnabled,
-                            toggleState = option in options,
-                            onToggleChange = { appSettings.providers.set(option, it) }
-                        )))
-                    }
-
-                    if (chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER) {
-                        add(
-                            toMaterial3SettingsItem(
-                                context = context,
-                                hapticFeedback = hapticFeedback,
-                                item = SettingItem(
-                                    icon = null,
-                                    title = stringResource(R.string.onboarding_integration_deezer),
-                                    description = context.getString(R.string.api_deezer_desc),
-                                    enabled = integrationsEnabled,
-                                    toggleState = deezerApiEnabled,
-                                    onToggleChange = { enabled -> appSettings.setDeezerApiEnabled(enabled) }
-                                )
-                            )
-                        )
-                    }
-
+                val items = buildList {
                     if (chromahub.rhythm.app.BuildConfig.ENABLE_LRCLIB) {
                         add(
                             toMaterial3SettingsItem(
@@ -311,7 +270,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                                 item = SettingItem(
                                     icon = null,
                                     title = stringResource(R.string.onboarding_integration_lrclib),
-                                    description = context.getString(R.string.lookup_rights),
+                                    description = context.getString(R.string.api_lrclib_desc),
                                     enabled = integrationsEnabled,
                                     toggleState = lrclibApiEnabled,
                                     onToggleChange = { enabled -> appSettings.setLrcLibApiEnabled(enabled) }
@@ -328,7 +287,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                                 item = SettingItem(
                                     icon = null,
                                     title = stringResource(R.string.onboarding_integration_betterlyrics),
-                                    description = context.getString(R.string.lookup_rights),
+                                    description = context.getString(R.string.api_betterlyrics_desc),
                                     enabled = integrationsEnabled,
                                     toggleState = betterLyricsApiEnabled,
                                     onToggleChange = { enabled -> appSettings.setBetterLyricsApiEnabled(enabled) }
@@ -345,7 +304,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                                 item = SettingItem(
                                     icon = null,
                                     title = stringResource(R.string.apimanagementsettingsscreen_lyrically),
-                                    description = context.getString(R.string.lookup_rights),
+                                    description = context.getString(R.string.lyrically_track_ids),
                                     enabled = integrationsEnabled,
                                     toggleState = lyricallyApiEnabled,
                                     onToggleChange = { enabled -> appSettings.setLyricallyApiEnabled(enabled) }
@@ -353,51 +312,34 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                             )
                         )
                     }
+                }
+                Material3SettingsGroup(items = items, containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            }
 
-                    add(
-                        toMaterial3SettingsItem(
-                            context = context,
-                            hapticFeedback = hapticFeedback,
-                            item = SettingItem(
-                                icon = null,
-                                title = context.getString(R.string.api_apple_motion_canvas),
-                                description = context.getString(
-                                    R.string.api_apple_motion_canvas_desc,
-                                    when (appleCanvasNetworkMode) {
-                                        chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.WIFI_ONLY -> context.getString(R.string.api_apple_canvas_wifi)
-                                        chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.BOTH -> context.getString(R.string.api_apple_canvas_both)
-                                    }
-                                ),
-                                enabled = integrationsEnabled,
-                                toggleState = appleCanvasEnabled,
-                                onToggleChange = { enabled -> appSettings.setAppleCanvasEnabled(enabled) },
-                                onClick = {
-                                    if (appleCanvasEnabled) {
-                                        HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.LIGHT)
-                                        showCanvasNetworkModeDialog = true
-                                    }
-                                }
-                            )
-                        )
-                    )
-
-                    if (chromahub.rhythm.app.BuildConfig.ENABLE_YOUTUBE_MUSIC) {
+            item {
+                Text(
+                    text = stringResource(R.string.external_services),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                )
+                val items = buildList {
+                    if (chromahub.rhythm.app.BuildConfig.ENABLE_DEEZER) {
                         add(
                             toMaterial3SettingsItem(
                                 context = context,
                                 hapticFeedback = hapticFeedback,
                                 item = SettingItem(
                                     icon = null,
-                                    title = stringResource(R.string.onboarding_integration_ytmusic),
-                                    description = context.getString(R.string.api_ytmusic_desc),
+                                    title = stringResource(R.string.onboarding_integration_deezer),
+                                    description = context.getString(R.string.api_deezer_desc),
                                     enabled = integrationsEnabled,
-                                    toggleState = ytMusicApiEnabled,
-                                    onToggleChange = { enabled -> appSettings.setYTMusicApiEnabled(enabled) }
+                                    toggleState = deezerApiEnabled,
+                                    onToggleChange = { enabled -> appSettings.setDeezerApiEnabled(enabled) }
                                 )
                             )
                         )
                     }
-
                     if (chromahub.rhythm.app.BuildConfig.ENABLE_WIKIPEDIA) {
                         add(
                             toMaterial3SettingsItem(
@@ -414,68 +356,95 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
                             )
                         )
                     }
-
-
-                    add(
-                        Material3SettingsItem(
-                            icon = null,
-                            title = { Text(stringResource(R.string.apimanagementsettingsscreen_github)) },
-                            description = { Text(stringResource(R.string.apimanagementsettingsscreen_app_updates_and_release)) }
-                        )
-                    )
                 }
-
-                Material3SettingsGroup(
-                    items = apiServiceItems,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer
-                )
+                Material3SettingsGroup(items = items, containerColor = MaterialTheme.colorScheme.surfaceContainer)
             }
-
-            item { ProviderKey(appSettings.providers, ProviderSettings.YOUTUBE_KEY, R.string.provider_youtube_key) }
-            item { ProviderKey(appSettings.providers, ProviderSettings.APPLE_KEY, R.string.provider_apple_key) }
-            item { Text(stringResource(R.string.acoustid_terms), style = MaterialTheme.typography.bodyMedium) }
-            item { ProviderKey(appSettings.providers, ProviderSettings.ACOUSTID_APP, R.string.acoustid_app_key) }
-            item { ProviderKey(appSettings.providers, ProviderSettings.ACOUSTID_USER, R.string.acoustid_user_key) }
-
-            item { Spacer(modifier = Modifier.height(16.dp)) }
 
             item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer
-                    )
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = MaterialSymbolIcon("lightbulb", filled = true),
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                contentDescription = null,
-                                modifier = Modifier.size(24.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(
-                                text = context.getString(R.string.api_services),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = context.getString(R.string.external_services_desc),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                        )
+                Text(
+                    text = stringResource(R.string.gosettingsscreen_network),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                )
+                val items = buildList {
+                    for ((option, title) in listOf(
+                        ProviderSettings.BULK to R.string.lookup_bulk,
+                        ProviderSettings.MOBILE to R.string.provider_mobile,
+                        ProviderSettings.CHARGING to R.string.provider_charging
+                    )) {
+                        add(toMaterial3SettingsItem(context, hapticFeedback = hapticFeedback, item = SettingItem(
+                            icon = null,
+                            title = stringResource(title),
+                            description = null,
+                            enabled = integrationsEnabled,
+                            toggleState = option in options,
+                            onToggleChange = { appSettings.providers.set(option, it) }
+                        )))
                     }
                 }
+                Material3SettingsGroup(items = items, containerColor = MaterialTheme.colorScheme.surfaceContainer)
             }
+
+            item {
+                Text(
+                    text = stringResource(R.string.settings_section_advanced),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
+                )
+                val items = buildList {
+                    add(
+                        toMaterial3SettingsItem(
+                            context = context,
+                            hapticFeedback = hapticFeedback,
+                            item = SettingItem(
+                                icon = null,
+                                title = context.getString(R.string.api_apple_motion_canvas),
+                                description = buildString {
+                                    append(
+                                        context.getString(
+                                            R.string.api_apple_motion_canvas_desc,
+                                            when (appleCanvasNetworkMode) {
+                                                chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.WIFI_ONLY -> context.getString(R.string.api_apple_canvas_wifi)
+                                                chromahub.rhythm.app.shared.data.model.CanvasNetworkMode.BOTH -> context.getString(R.string.api_apple_canvas_both)
+                                            }
+                                        )
+                                    )
+                                    if (!liteModeState.allowsHeavyVisuals || !liteModeState.allowsBackgroundMediaNetwork) {
+                                        append(" • Paused in Lite Mode")
+                                    }
+                                },
+                                enabled = integrationsEnabled,
+                                toggleState = appleCanvasEnabled,
+                                onToggleChange = { enabled -> appSettings.setAppleCanvasEnabled(enabled) },
+                                onClick = {
+                                    if (appleCanvasEnabled) {
+                                        HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.LIGHT)
+                                        showCanvasNetworkModeDialog = true
+                                    }
+                                }
+                            )
+                        )
+                    )
+                }
+                Material3SettingsGroup(items = items, containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            }
+
+            if (appleCanvasEnabled || appSettings.providers.prefs.contains(ProviderSettings.APPLE_KEY)) {
+                item { ProviderKey(appSettings.providers, ProviderSettings.APPLE_KEY, R.string.provider_apple_key) }
+            }
+            // Removed services must still let existing users erase stored credentials.
+            for ((key, label) in listOf(
+                ProviderSettings.YOUTUBE_KEY to R.string.provider_youtube_key,
+                ProviderSettings.ACOUSTID_APP to R.string.acoustid_app_key,
+                ProviderSettings.ACOUSTID_USER to R.string.acoustid_user_key
+            )) {
+                if (appSettings.providers.prefs.contains(key)) {
+                    item(key = key) { ProviderKey(appSettings.providers, key, label, removalOnly = true) }
+                }
+            }
+            item { Spacer(modifier = Modifier.height(16.dp)) }
         }
 
         if (showCanvasNetworkModeDialog) {
@@ -490,7 +459,7 @@ fun ApiManagementSettingsScreen(onBackClick: () -> Unit) {
 }
 
 @Composable
-private fun ProviderKey(settings: ProviderSettings, name: String, label: Int) {
+private fun ProviderKey(settings: ProviderSettings, name: String, label: Int, removalOnly: Boolean = false) {
     // Never put the input or a decrypted key in saved state.
     val value = remember { TextFieldState() }
     var stored by remember { mutableStateOf(settings.prefs.contains(name)) }
@@ -510,8 +479,10 @@ private fun ProviderKey(settings: ProviderSettings, name: String, label: Int) {
             busy = false
         }
     }
+    if (removalOnly && !stored) return
     Column {
-        OutlinedSecureTextField(
+        if (removalOnly) Text(stringResource(label))
+        else OutlinedSecureTextField(
             state = value, enabled = !busy,
             label = { Text(stringResource(label)) },
             modifier = Modifier.fillMaxWidth()
@@ -519,7 +490,7 @@ private fun ProviderKey(settings: ProviderSettings, name: String, label: Int) {
         if (failed) Text(stringResource(R.string.provider_failed), color = MaterialTheme.colorScheme.error)
         else if (stored) Text(stringResource(R.string.provider_stored))
         Row {
-            TextButton(onClick = { save(value.text.toString()) }, enabled = !busy && value.text.isNotBlank()) {
+            if (!removalOnly) TextButton(onClick = { save(value.text.toString()) }, enabled = !busy && value.text.isNotBlank()) {
                 Text(stringResource(R.string.provider_save))
             }
             if (stored) TextButton(onClick = { save("") }, enabled = !busy) {

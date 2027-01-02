@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -57,7 +57,7 @@ import chromahub.rhythm.app.shared.presentation.components.icons.Icon
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.ui.LocalMiniPlayerPadding
-import chromahub.rhythm.app.ui.theme.ActiveItemShape
+import chromahub.rhythm.app.ui.theme.rememberSettingsMasterCardShape
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.HapticUtils
 import kotlin.math.roundToInt
@@ -78,7 +78,10 @@ fun RhythmHapticsSettingsScreen(
     val muteOnExternal by playbackPrefs.musicHapticsMuteOnExternal.collectAsState()
     val useSystemGenerator by playbackPrefs.musicHapticsUseSystemGenerator.collectAsState()
     val audioRoutingMode by appSettings.audioRoutingMode.collectAsState()
+    val liteModeState by appSettings.liteModeState.collectAsState()
     val isBitPerfect = audioRoutingMode == "app"
+    val isLiteModeDisabled = liteModeState.disableHaptics
+    val isBlocked = isBitPerfect || isLiteModeDisabled
 
     val selectedMode = remember(modeName) {
         MusicHapticsMode.entries.firstOrNull { it.name == modeName } ?: MusicHapticsMode.BASS_AND_BEATS
@@ -96,13 +99,13 @@ fun RhythmHapticsSettingsScreen(
         headerContent = {
             Card(
                 colors = CardDefaults.cardColors(
-                    containerColor = if (enabled && !isBitPerfect) {
+                    containerColor = if (enabled && !isBlocked) {
                         MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f)
                     } else {
                         MaterialTheme.colorScheme.surfaceContainer
                     }
                 ),
-                shape = ActiveItemShape,
+                shape = rememberSettingsMasterCardShape(enabled && !isBlocked),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp)
@@ -116,7 +119,7 @@ fun RhythmHapticsSettingsScreen(
                     Icon(
                         imageVector = MaterialSymbolIcon("vibration", filled = true),
                         contentDescription = null,
-                        tint = if (enabled && !isBitPerfect) {
+                        tint = if (enabled && !isBlocked) {
                             MaterialTheme.colorScheme.primary
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -128,6 +131,7 @@ fun RhythmHapticsSettingsScreen(
                         Text(
                             text = when {
                                 isBitPerfect -> "Disabled (Bit-Perfect)"
+                                isLiteModeDisabled -> "Disabled (Lite Mode)"
                                 else -> stringResource(if (enabled) R.string.status_active else R.string.status_disabled)
                             },
                             style = MaterialTheme.typography.titleLarge,
@@ -139,16 +143,22 @@ fun RhythmHapticsSettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        } else if (isLiteModeDisabled) {
+                            Text(
+                                text = stringResource(R.string.performancesettingsscreen_haptics_detail),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     TunerAnimatedSwitch(
-                        checked = if (isBitPerfect) false else enabled,
+                        checked = if (isBlocked) false else enabled,
                         onCheckedChange = { checked ->
-                            if (!isBitPerfect) {
+                            if (!isBlocked) {
                                 playbackPrefs.setMusicHapticsEnabled(checked)
                             }
                         },
-                        enabled = !isBitPerfect
+                        enabled = !isBlocked
                     )
                 }
             }
@@ -163,7 +173,7 @@ fun RhythmHapticsSettingsScreen(
         ) {
             item(key = "rhythm_haptics_controls") {
                 AnimatedVisibility(
-                    visible = enabled && !isBitPerfect,
+                    visible = enabled && !isBlocked,
                     enter = expandVertically() + fadeIn(),
                     exit = shrinkVertically() + fadeOut()
                 ) {

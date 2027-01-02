@@ -24,13 +24,12 @@
     <string name="restore_overlap">These libraries may overlap. Both are preserved separately. No history was merged. Review the originals or use a blank installation.</string>
     <string name="restore_interrupted">Restore stopped before the switch. Choose the file again or return to the previous library.</string>
     <string name="restore_selected">Verified library selected for review. You can export it now. Pending submissions and playback remain inactive.</string>
+    <string name="restore_history_slots">\nHistory records · %1$d\nPlaylist entries · %2$d\nUnavailable entries kept in place · %3$d</string>
     <string name="restore_counts">\nSongs · %1$d\nListening spans · %2$d\nPlaylists · %3$d\nSettings · %4$d\nPrivate files · %5$d</string>
     <string name="restore_recheck">Check selected library again</string>
     <string name="restore_return">Return to previous library and close</string>
     <string name="setup_heading">Set up Rhythm Personal</string>
     <string name="setup_local">Playback is paused. Scan local audio and keep any existing library, or choose a Personal snapshot to verify before importing. Setup will not change your audio files.</string>
-    <string name="setup_musicbrainz">Review MusicBrainz matches</string>
-    <string name="setup_musicbrainz_detail">During setup, send song titles, artists and release identifiers to MusicBrainz over unmetered Wi-Fi. Review changes before saving them to the library.</string>
     <string name="setup_local_only">Local only. Online lookups are off. Your music and playlists stay on this device.</string>
     <string name="setup_offers">Suggested changes for %1$s\n%2$s</string>
     <string name="setup_protected"> (kept)</string>
@@ -47,6 +46,10 @@
     <string name="setup_settings">Open app settings</string>
     <string name="setup_fresh">Start fresh without a backup</string>
     <string name="setup_import">Use verified library</string>
+    <string name="setup_pause">Pause verification</string>
+    <string name="setup_defer_detail">For a faster import, verify the files, listening history, queue and playlists now. Leave audio quality and duplicate analysis for later. All copies stay separate.</string>
+    <string name="setup_defer">Import and defer analysis</string>
+    <string name="setup_deferred">Audio quality and duplicate analysis deferred. All copies kept separate.</string>
     <string name="setup_reset">Return to source selection</string>
     <string name="setup_resume">Resume verification</string>
     <string name="setup_count">Completed · %1$d  /  Remaining · %2$d</string>
@@ -71,8 +74,6 @@
     <string name="setup_selected">Personal snapshot verified. Review the contents before importing.</string>
     <string name="listening_interrupted">Playback ended unexpectedly. Listening history may be missing the last few seconds.</string>
     <string name="listening_failed">Could not save listening history. Check available storage and restart Rhythm.</string>
-    <string name="stats_partial">Partial history · Days covered %1$d · %2$s</string>
-    <string name="stats_coverage">Days covered %1$d · %2$s</string>
     <string name="stats_year">Calendar year</string>
     <string name="stats_custom">Custom dates</string>
     <string name="stats_start">From (YYYY-MM-DD)</string>
@@ -86,11 +87,17 @@
     <string name="stats_albums">Albums</string>
     <string name="stats_album_artists">Album artists</string>
     <string name="stats_genres">Genres</string>
-    <string name="stats_song_history">Song history</string>
     <string name="stats_rank">Rank %1$d</string>
-    <string name="stats_available">Available</string>
     <string name="stats_deleted">Deleted</string>
     <string name="stats_unavailable">Unavailable or unknown</string>
+    <plurals name="stats_play_count">
+        <item quantity="one">%1$d play</item>
+        <item quantity="other">%1$d plays</item>
+    </plurals>
+    <plurals name="stats_day_count">
+        <item quantity="one">%1$d day</item>
+        <item quantity="other">%1$d days</item>
+    </plurals>
     <plurals name="stats_metrics">
         <item quantity="one">%1$d play · %2$s</item>
         <item quantity="other">%1$d plays · %2$s</item>
@@ -100,25 +107,17 @@
         <item quantity="one">%1$d track</item>
         <item quantity="other">%1$d tracks</item>
     </plurals>
-    <string name="stats_trend">Listening time by day</string>
     <string name="stats_heatmap">Calendar · Monday to Sunday</string>
     <string name="stats_values">Daily totals</string>
     <string name="stats_missing">No coverage</string>
     <string name="stats_incomplete">Partial</string>
-    <string name="stats_legend">Taller bars and stronger colors show more listening. A dash means no coverage. Partial days show only recorded time.</string>
+    <string name="stats_legend">Stronger colors show more listening. A dash means no coverage. Partial days show only recorded time.</string>
     <string name="stats_earlier">Earlier</string>
     <string name="stats_later">Later</string>
-    <string name="stats_legacy">Legacy play</string>
-    <string name="stats_credited">Play credited</string>
-    <string name="stats_uncredited">No play credited in range</string>
-    <string name="stats_undated">Undated history is excluded from dated totals. Review the original sources for gaps.</string>
-    <string name="stats_balance">%1$s · Undated plays %2$s · Undated ms %3$s</string>
     <string name="provider_local">Local lookups only</string>
-    <string name="provider_privacy">Enable only the lookups you want. Titles, artists, albums and track IDs can identify your library. Artwork and other bulk requests require unmetered Wi-Fi. Provider permissions and keys stay on this device.</string>
+    <string name="provider_privacy">Enable only the lookups you want. Titles, artists, albums and track IDs can identify your library. Artwork and other bulk requests require unmetered Wi-Fi. Saved keys are only sent to their service.</string>
     <string name="provider_mobile">Allow mobile or metered data for individual lookups</string>
     <string name="provider_charging">Only look up while charging</string>
-    <string name="provider_itunes">iTunes · find track IDs for Lyrically</string>
-    <string name="provider_notes">Apple Music · album notes</string>
     <string name="provider_apple_key">Apple Music developer token</string>
     <string name="provider_youtube_key">YouTube Music API key</string>
     <string name="provider_save">Save on device</string>
@@ -155,6 +154,10 @@
     <string name="lookup_waiting">Waiting for the selected network or charging conditions.</string>
     <string name="lookup_throttled">The provider is rate limiting requests. Retry later.</string>
     <string name="lookup_error">The lyric lookup failed. Try again.</string>
-    <string name="lookup_bulk">Allow background lookups for enabled providers on unmetered Wi-Fi after scans. Review suggestions in Song Info.</string>
+    <string name="lookup_bulk">Look up lyrics after scans on unmetered Wi-Fi</string>
+    <string name="lyrically_track_ids">Word-by-word lyrics using track IDs from iTunes Search</string>
     <string name="lookup_keep">Keep local lyrics</string>
+    <string name="stats_this_year">This Year</string>
+    <string name="stats_see_more">See more</string>
+    <string-array name="verified_retags" translatable="false"></string-array>
 </resources>

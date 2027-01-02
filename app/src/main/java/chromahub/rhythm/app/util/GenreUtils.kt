@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -45,11 +45,11 @@ object GenreUtils {
     }
 
     fun matchesGenreQuery(rawGenre: String?, query: String): Boolean {
-        val normalizedQuery = query.trim().lowercase()
+        val normalizedQuery = query.trim().foldForSearch()
         if (normalizedQuery.isEmpty()) return false
 
         return splitGenres(rawGenre).any { genre ->
-            val normalizedGenre = genre.lowercase()
+            val normalizedGenre = genre.foldForSearch()
             normalizedGenre == normalizedQuery ||
                 normalizedGenre.startsWith(normalizedQuery) ||
                 normalizedGenre.contains(normalizedQuery)

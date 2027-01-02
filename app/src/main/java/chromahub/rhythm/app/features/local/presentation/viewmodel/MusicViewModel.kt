@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -2503,9 +2503,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun createBackupPayload(
         sections: AppSettings.BackupRestoreSections = AppSettings.BackupRestoreSections(),
         passphrase: String? = null
-    ): String {
+    ): chromahub.rhythm.app.core.domain.backup.BackupPayload {
         ensurePlaylistsSaved()
-        return repository.backupRestoreManager.createBackupPayload(sections, passphrase)
+        return repository.backupRestoreManager.createArchivePayload(sections, passphrase)
     }
 
     fun hasSafetyRollbackSnapshot(): Boolean = repository.backupRestoreManager.hasSafetySnapshot()

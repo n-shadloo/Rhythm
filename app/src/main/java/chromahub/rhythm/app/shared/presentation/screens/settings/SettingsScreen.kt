@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -230,7 +230,9 @@ fun SettingsScreen(
     onBackClick: () -> Unit,
     onNavigateTo: (String) -> Unit, // Add navigation callback
     scrollState: LazyListState? = null, // Optional scroll state parameter
-    isTablet: Boolean = false // Whether this is displayed on a tablet
+    isTablet: Boolean = false, // Whether this is displayed on a tablet
+    initialSearchQuery: String? = null,
+    onSearchQueryChange: ((String) -> Unit)? = null
 ) {
     val hapticFeedback = LocalHapticFeedback.current
     val context = LocalContext.current
@@ -249,8 +251,15 @@ fun SettingsScreen(
     var showDefaultScreenDialog by remember { mutableStateOf(false) }
     var showLanguageSwitcher by remember { mutableStateOf(false) }
     
-    // Search state
-    var searchQuery by remember { mutableStateOf("") }
+    var localSearchQuery by rememberSaveable { mutableStateOf("") }
+    val searchQuery = initialSearchQuery ?: localSearchQuery
+    val updateSearchQuery: (String) -> Unit = { updated ->
+        if (onSearchQueryChange != null) {
+            onSearchQueryChange(updated)
+        } else {
+            localSearchQuery = updated
+        }
+    }
     val searchIndex = remember(context) { buildSettingsSearchIndex(context) }
     val searchResults = remember(searchQuery, searchIndex) { 
         searchSettings(searchQuery, searchIndex) 
@@ -262,7 +271,7 @@ fun SettingsScreen(
         showBackButton = !isTablet,
         onBackClick = {
             if (isSearchActive) {
-                searchQuery = ""
+                updateSearchQuery("")
             } else {
                 HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
                 onBackClick()
@@ -273,7 +282,7 @@ fun SettingsScreen(
             // Settings search moved into header
             SettingsSearchBar(
                 query = searchQuery,
-                onQueryChange = { searchQuery = it },
+                onQueryChange = updateSearchQuery,
                 modifier = Modifier
                     .padding(horizontal = if (isTablet) 32.dp else 24.dp)
                     .padding(top = 14.dp, bottom = 8.dp)
@@ -455,7 +464,6 @@ fun SettingsScreen(
                     if (result.route != null) {
                         onNavigateTo(result.route)
                     }
-                    searchQuery = "" // Clear search when item clicked
                 },
                 modifier = modifier
                     .fillMaxSize()
@@ -808,12 +816,12 @@ fun SettingsScreenWrapper(
     val isPlaying by musicViewModel.isPlaying.collectAsState()
     val appMode by appSettings.appMode.collectAsState()
 
-    // Hoist the main settings scroll state to persist across navigation
     val mainSettingsScrollState = rememberSaveable(
         saver = LazyListStateSaver
     ) {
         LazyListState()
     }
+    var savedSettingsSearchQuery by rememberSaveable { mutableStateOf("") }
 
     // Handle back navigation
     val handleBack: () -> Unit = {
@@ -892,7 +900,9 @@ fun SettingsScreenWrapper(
                         }
                     },
                     scrollState = mainSettingsScrollState,
-                    isTablet = true
+                    isTablet = true,
+                    initialSearchQuery = savedSettingsSearchQuery,
+                    onSearchQueryChange = { savedSettingsSearchQuery = it }
                 )
             }
 
@@ -1208,7 +1218,9 @@ fun SettingsScreenWrapper(
                 else -> SettingsScreen(
                     onBackClick = handleBack,
                     onNavigateTo = onNavigateToSubsetting,
-                    scrollState = mainSettingsScrollState
+                    scrollState = mainSettingsScrollState,
+                    initialSearchQuery = savedSettingsSearchQuery,
+                    onSearchQueryChange = { savedSettingsSearchQuery = it }
                 )
             }
         }
@@ -1286,6 +1298,7 @@ fun SettingsTipsRow(
     val playerThemeId by appSettings.playerThemeId.collectAsState()
     val playerAmbientBackdropEnabled by appSettings.playerAmbientBackdropEnabled.collectAsState()
     val agslFluidBackdropEnabled by appSettings.uiPrefs.agslFluidBackdropEnabled.collectAsState()
+    val isHeavyVisualsAllowed by appSettings.isHeavyVisualsAllowed.collectAsState()
     val materialMoveControlsUp by appSettings.materialMoveControlsUp.collectAsState()
     val gesturePlayerSwipeDismiss by appSettings.gesturePlayerSwipeDismiss.collectAsState()
     val gesturePlayerSwipeUpQueue by appSettings.gesturePlayerSwipeUpQueue.collectAsState()
@@ -1337,6 +1350,7 @@ fun SettingsTipsRow(
         playerThemeId,
         playerAmbientBackdropEnabled,
         agslFluidBackdropEnabled,
+        isHeavyVisualsAllowed,
         materialMoveControlsUp,
         gesturePlayerSwipeDismiss,
         gesturePlayerSwipeUpQueue,
@@ -1420,7 +1434,7 @@ fun SettingsTipsRow(
 
             val playerSummary = if (playerThemeId != "MATERIAL") {
                 val styleLabel = if (playerAmbientBackdropEnabled) {
-                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && agslFluidBackdropEnabled) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU && agslFluidBackdropEnabled && isHeavyVisualsAllowed) {
                         "Reactive ambient"
                     } else {
                         "Blur ambient"

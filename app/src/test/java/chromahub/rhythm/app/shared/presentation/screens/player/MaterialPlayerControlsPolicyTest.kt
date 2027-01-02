@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -61,6 +61,45 @@ class MaterialPlayerControlsPolicyTest {
     }
 
     @Test
+    fun lyricsOptionsBar_matchesPlayerBarHeightAndPushesExtrasToOverflow() {
+        val syncedBar = MaterialLyricsOptionsPolicy.resolveBarActionIds(hasSyncedLyrics = true)
+        assertEquals(
+            listOf(
+                MaterialLyricsOptionsPolicy.ACTION_EXIT,
+                MaterialLyricsOptionsPolicy.ACTION_SYNC_TUNER,
+                MaterialLyricsOptionsPolicy.ACTION_EDIT,
+                MaterialLyricsOptionsPolicy.ACTION_MORE
+            ),
+            syncedBar
+        )
+        assertEquals(MaterialLyricsOptionsPolicy.MAX_BAR_ACTIONS, syncedBar.size)
+
+        val plainBar = MaterialLyricsOptionsPolicy.resolveBarActionIds(hasSyncedLyrics = false)
+        assertEquals(
+            listOf(
+                MaterialLyricsOptionsPolicy.ACTION_EXIT,
+                MaterialLyricsOptionsPolicy.ACTION_EDIT,
+                MaterialLyricsOptionsPolicy.ACTION_MORE
+            ),
+            plainBar
+        )
+        assertTrue(plainBar.size <= MaterialLyricsOptionsPolicy.MAX_BAR_ACTIONS)
+
+        val overflow = MaterialLyricsOptionsPolicy.resolveOverflowActionIds()
+        assertFalse(overflow.contains(MaterialLyricsOptionsPolicy.ACTION_EDIT))
+        assertFalse(overflow.contains(MaterialLyricsOptionsPolicy.ACTION_SYNC_TUNER))
+        assertEquals(
+            listOf(
+                MaterialLyricsOptionsPolicy.ACTION_ROMANIZATION,
+                MaterialLyricsOptionsPolicy.ACTION_TRANSLATION,
+                MaterialLyricsOptionsPolicy.ACTION_SHARE_CARD,
+                MaterialLyricsOptionsPolicy.ACTION_SETTINGS
+            ),
+            overflow
+        )
+    }
+
+    @Test
     fun resolveQueueNavigationDirection_handlesForwardBackwardWrapAndExplicit() {
         assertEquals(
             1,
@@ -95,6 +134,51 @@ class MaterialPlayerControlsPolicyTest {
                 previousPosition = 2,
                 queueTotal = 2,
                 explicitDirection = -1
+            )
+        )
+        assertEquals(
+            1,
+            MaterialPlayerControlsPolicy.resolveQueueNavigationDirection(
+                currentPosition = 2,
+                previousPosition = 9,
+                queueTotal = 12,
+                isShuffleEnabled = true
+            )
+        )
+        assertEquals(
+            1,
+            MaterialPlayerControlsPolicy.resolveQueueNavigationDirection(
+                currentPosition = 1,
+                previousPosition = 5,
+                queueTotal = 12,
+                explicitDirection = 1,
+                isShuffleEnabled = true
+            )
+        )
+        assertEquals(
+            -1,
+            MaterialPlayerControlsPolicy.resolveQueueNavigationDirection(
+                currentPosition = 10,
+                previousPosition = 2,
+                queueTotal = 12,
+                explicitDirection = -1,
+                isShuffleEnabled = true
+            )
+        )
+        assertEquals(
+            1,
+            MaterialPlayerControlsPolicy.resolveQueueNavigationDirection(
+                currentPosition = 1,
+                previousPosition = 1,
+                queueTotal = 1
+            )
+        )
+        assertEquals(
+            1,
+            MaterialPlayerControlsPolicy.resolveQueueNavigationDirection(
+                currentPosition = 4,
+                previousPosition = 4,
+                queueTotal = 10
             )
         )
     }

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -8,6 +8,8 @@ package chromahub.rhythm.app.features.local.domain.library
 import chromahub.rhythm.app.shared.data.model.Song
 import chromahub.rhythm.app.features.local.data.database.entity.AssetBinding
 import chromahub.rhythm.app.network.TagIds
+import chromahub.rhythm.app.network.RecordingComparison
+import kotlin.math.abs
 import chromahub.rhythm.app.util.AudioQualityDetector
 import chromahub.rhythm.app.util.AudioQualityDetector.Comparison
 import chromahub.rhythm.app.util.DecodedAudio
@@ -33,6 +35,38 @@ internal object DuplicateFinder {
     data class DuplicateGroup(val copies: List<Copy>, val comparison: Comparison) {
         val songs get() = copies.map { it.song }
         val recommendedKeepId get() = comparison.winner
+
+        // A listening suggestion cannot approve a merge, an upgrade or a deletion.
+        val listenFirst: String? = if (!comparison.equivalent && copies.size == 2)
+            compareEncodes(copies.first(), copies.last()) else null
+    }
+
+    private fun compareEncodes(a: Copy, b: Copy): String? {
+        val x = a.audio ?: return null
+        val y = b.audio ?: return null
+        if (!RecordingComparison.same(a.song.title, b.song.title) ||
+            !RecordingComparison.sameCredit(a.song.artist, b.song.artist) ||
+            !RecordingComparison.sameEdition(a.song.album, b.song.album) ||
+            (a.tags.recording != null && b.tags.recording != null && a.tags.recording != b.tags.recording) ||
+            x.channels != y.channels || x.rate != y.rate || x.pcm == y.pcm ||
+            x.durationMs < 10000 || abs(x.durationMs - y.durationMs) > 350 ||
+            x.bitsPerSecond <= 0 || y.bitsPerSecond <= 0 || x.clipped || y.clipped ||
+            !x.seekable || !y.seekable || x.narrow || y.narrow) return null
+        val size = minOf(x.regions.size, y.regions.size)
+        fun near(l: Int, r: Int) = abs(l - r) <= maxOf(l, r) / 8 + 24
+        val similar = (0 until size).count { i ->
+            val l = x.regions[i]
+            val r = y.regions[i]
+            l.peak > 256 && r.peak > 256 && near(l.left, r.left) && near(l.right, r.right)
+        }
+        if (similar < 10 || similar * 10 < size * 9) return null
+        return when {
+            x.lossless != y.lossless -> if (x.lossless) a.id else b.id
+            x.lossless || x.codec != y.codec -> null
+            x.bitsPerSecond >= y.bitsPerSecond * 3 / 2 -> a.id
+            y.bitsPerSecond >= x.bitsPerSecond * 3 / 2 -> b.id
+            else -> null
+        }
     }
 
     private val whitespace = Regex("\\s+")
@@ -88,6 +122,9 @@ internal object DuplicateFinder {
                 post("$key/${bucket + 1}", i)
             }
             band("name/${normalize(copy.song.title)}/${normalize(copy.song.artist)}")
+            val title = RecordingComparison.key(copy.song.title)
+            val credit = RecordingComparison.key(copy.song.artist)
+            if (title.isNotEmpty() && credit.isNotEmpty()) band("credit/$title/$credit")
             copy.tags.recording?.let { band("id/$it") }
             val audio = copy.audio ?: return@forEachIndexed
             band("fingerprint/${audio.fingerprint}")

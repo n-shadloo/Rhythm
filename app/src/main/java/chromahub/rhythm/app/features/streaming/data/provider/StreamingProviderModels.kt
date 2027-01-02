@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -63,6 +63,26 @@ data class ProviderArtist(
     val songCount: Int = 0,
     val albumCount: Int = 0,
     val description: String? = null
+)
+
+/**
+ * Lightweight folder entry model returned by streaming server folder browsing APIs.
+ */
+data class ProviderFolderItem(
+    val providerId: String,
+    val name: String,
+    val parentId: String? = null,
+    val isDirectory: Boolean = true,
+    val songCount: Int = 0,
+    val artworkUrl: String? = null
+)
+
+/**
+ * Child folders and audio tracks contained within a streaming server folder.
+ */
+data class ProviderFolderContents(
+    val folders: List<ProviderFolderItem> = emptyList(),
+    val songs: List<ProviderSong> = emptyList()
 )
 
 /**

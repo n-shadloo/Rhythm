@@ -1,10 +1,12 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
 package chromahub.rhythm.app.util
 
+import chromahub.rhythm.app.network.BetterLyricsResponse
+import chromahub.rhythm.app.network.toLyricsData
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -37,6 +39,10 @@ class TtmlLyricsTimingTest {
             </tt>
         """.trimIndent()
 
+        val response = checkNotNull(BetterLyricsResponse(ttmlLine).toLyricsData())
+        assertTrue(response.hasSyncedLyrics())
+        assertNull(response.wordByWordLyrics)
+        assertNull(BetterLyricsResponse(" ").toLyricsData())
         val rhythmParsed = RhythmLyricsParser.parseTtmlLyrics(ttmlLine)
         assertEquals(2, rhythmParsed.size)
 
@@ -72,6 +78,7 @@ class TtmlLyricsTimingTest {
             </tt>
         """.trimIndent()
 
+        assertNotNull(BetterLyricsResponse(ttmlWord).toLyricsData()?.wordByWordLyrics)
         val rhythmParsed = RhythmLyricsParser.parseTtmlLyrics(ttmlWord)
         assertEquals(1, rhythmParsed.size)
 

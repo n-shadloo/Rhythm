@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -32,6 +32,7 @@ import chromahub.rhythm.app.worker.BackupWorker
 import chromahub.rhythm.app.worker.RhythmPulseNotificationWorker
 import chromahub.rhythm.app.worker.UpdateNotificationWorker
 import chromahub.rhythm.app.core.domain.library.LibraryTabPolicy
+import chromahub.rhythm.app.core.domain.performance.LiteModePolicy
 import java.io.File
 import java.util.Date // Import Date for timestamp
 import java.util.concurrent.TimeUnit
@@ -164,6 +165,8 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         private const val KEY_BATTERY_SAVER_DISABLE_MARQUEE = "battery_saver_disable_marquee"
         private const val KEY_BATTERY_SAVER_DISABLE_LOSSLESS_ARTWORK = "battery_saver_disable_lossless_artwork"
         private const val KEY_BATTERY_SAVER_DISABLE_AUTO_FETCH_ARTWORK = "battery_saver_disable_auto_fetch_artwork"
+        private const val KEY_BATTERY_SAVER_DISABLE_VISUAL_EFFECTS = "battery_saver_disable_visual_effects"
+        private const val KEY_BATTERY_SAVER_LIMIT_BACKGROUND_NETWORK = "battery_saver_limit_background_network"
         private const val KEY_GLOBAL_MARQUEE_ENABLED = "global_marquee_enabled"
         
         private const val KEY_PRELOAD_LIMIT = "preload_limit"
@@ -361,7 +364,8 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         private const val KEY_SPOTIFY_API_ENABLED = "spotify_api_enabled"
         private const val KEY_SPOTIFY_CLIENT_ID = "spotify_client_id"
         private const val KEY_SPOTIFY_CLIENT_SECRET = "spotify_client_secret"
-        private const val KEY_LYRICALLY_API_ENABLED = "lyrically_api_enabled"
+        // The combined toggle now also authorizes iTunes track-ID searches.
+        private const val KEY_LYRICALLY_API_ENABLED = "lyrically_with_track_ids"
         private const val KEY_WIKIPEDIA_API_ENABLED = "wikipedia_api_enabled"
         private const val KEY_AUTO_FETCH_ARTWORK = "auto_fetch_artwork"
         private const val KEY_ARTIST_ARTWORK_SOURCE = "artist_artwork_source"
@@ -371,6 +375,9 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         // General Broadcast Status Settings (for Tasker, KWGT, etc.)
         private const val KEY_BROADCAST_STATUS_ENABLED = "broadcast_status_enabled"
         private const val KEY_BLUETOOTH_LYRICS_ENABLED = "bluetooth_lyrics_enabled"
+        private const val KEY_NOTIFICATION_SHOW_FAVORITE = "notification_show_favorite"
+        private const val KEY_NOTIFICATION_SHOW_SHUFFLE = "notification_show_shuffle"
+        private const val KEY_NOTIFICATION_SHOW_REPEAT = "notification_show_repeat"
         
         // Enhanced User Preferences
         private const val KEY_FAVORITE_GENRES = "favorite_genres"
@@ -1896,6 +1903,15 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     private val _bluetoothLyricsEnabled = MutableStateFlow(prefs.getBoolean(KEY_BLUETOOTH_LYRICS_ENABLED, false))
     val bluetoothLyricsEnabled: StateFlow<Boolean> = _bluetoothLyricsEnabled.asStateFlow()
 
+    private val _notificationShowFavorite = MutableStateFlow(prefs.getBoolean(KEY_NOTIFICATION_SHOW_FAVORITE, true))
+    val notificationShowFavorite: StateFlow<Boolean> = _notificationShowFavorite.asStateFlow()
+
+    private val _notificationShowShuffle = MutableStateFlow(prefs.getBoolean(KEY_NOTIFICATION_SHOW_SHUFFLE, true))
+    val notificationShowShuffle: StateFlow<Boolean> = _notificationShowShuffle.asStateFlow()
+
+    private val _notificationShowRepeat = MutableStateFlow(prefs.getBoolean(KEY_NOTIFICATION_SHOW_REPEAT, true))
+    val notificationShowRepeat: StateFlow<Boolean> = _notificationShowRepeat.asStateFlow()
+
     // Enhanced User Preferences
     private val _favoriteGenres = MutableStateFlow<Map<String, Int>>(
         try {
@@ -2139,78 +2155,99 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     private val _batterySaverDisableAutoFetchArtwork = MutableStateFlow(prefs.getBoolean(KEY_BATTERY_SAVER_DISABLE_AUTO_FETCH_ARTWORK, true))
     val batterySaverDisableAutoFetchArtwork: StateFlow<Boolean> = _batterySaverDisableAutoFetchArtwork.asStateFlow()
 
+    private val _batterySaverDisableVisualEffects = MutableStateFlow(prefs.getBoolean(KEY_BATTERY_SAVER_DISABLE_VISUAL_EFFECTS, true))
+    val batterySaverDisableVisualEffects: StateFlow<Boolean> = _batterySaverDisableVisualEffects.asStateFlow()
+
+    private val _batterySaverLimitBackgroundNetwork = MutableStateFlow(prefs.getBoolean(KEY_BATTERY_SAVER_LIMIT_BACKGROUND_NETWORK, true))
+    val batterySaverLimitBackgroundNetwork: StateFlow<Boolean> = _batterySaverLimitBackgroundNetwork.asStateFlow()
+
     private val _globalMarqueeEnabled = MutableStateFlow(prefs.getBoolean(KEY_GLOBAL_MARQUEE_ENABLED, true))
     val globalMarqueeEnabled: StateFlow<Boolean> = _globalMarqueeEnabled.asStateFlow()
 
+    private val _liteModeState = MutableStateFlow(calculateLiteModeState())
+    val liteModeState: StateFlow<LiteModePolicy.EffectiveState> = _liteModeState.asStateFlow()
+
+    private val _isOffloadEnforced = MutableStateFlow(_liteModeState.value.enforceAudioOffload)
+    val isOffloadEnforced: StateFlow<Boolean> = _isOffloadEnforced.asStateFlow()
+
+    private val _isHeavyVisualsAllowed = MutableStateFlow(_liteModeState.value.allowsHeavyVisuals)
+    val isHeavyVisualsAllowed: StateFlow<Boolean> = _isHeavyVisualsAllowed.asStateFlow()
+
+    private val _isBackgroundMediaNetworkAllowed = MutableStateFlow(_liteModeState.value.allowsBackgroundMediaNetwork)
+    val isBackgroundMediaNetworkAllowed: StateFlow<Boolean> = _isBackgroundMediaNetworkAllowed.asStateFlow()
+
+    private val _effectivePreloadLimit = MutableStateFlow(
+        LiteModePolicy.resolveEffectivePreloadLimit(_preloadLimit.value, _liteModeState.value)
+    )
+    val effectivePreloadLimit: StateFlow<Int> = _effectivePreloadLimit.asStateFlow()
+
     // Derived settings
-    private val _isHapticEnabled = MutableStateFlow(calculateIsHapticEnabled())
+    private val _isHapticEnabled = MutableStateFlow(calculateIsHapticEnabled(_liteModeState.value))
     val isHapticEnabled: StateFlow<Boolean> = _isHapticEnabled.asStateFlow()
 
-    private val _isAudioOffloadActive = MutableStateFlow(calculateIsAudioOffloadActive())
+    private val _isAudioOffloadActive = MutableStateFlow(calculateIsAudioOffloadActive(_liteModeState.value))
     val isAudioOffloadActive: StateFlow<Boolean> = _isAudioOffloadActive.asStateFlow()
 
-    private val _isMarqueeActive = MutableStateFlow(calculateIsMarqueeActive())
+    private val _isMarqueeActive = MutableStateFlow(calculateIsMarqueeActive(_liteModeState.value))
     val isMarqueeActive: StateFlow<Boolean> = _isMarqueeActive.asStateFlow()
 
-    private val _isLosslessArtworkActive = MutableStateFlow(calculateIsLosslessArtworkActive())
+    private val _isLosslessArtworkActive = MutableStateFlow(calculateIsLosslessArtworkActive(_liteModeState.value))
     val isLosslessArtworkActive: StateFlow<Boolean> = _isLosslessArtworkActive.asStateFlow()
 
-    private val _isAutoFetchArtworkActive = MutableStateFlow(calculateIsAutoFetchArtworkActive())
+    private val _isAutoFetchArtworkActive = MutableStateFlow(calculateIsAutoFetchArtworkActive(_liteModeState.value))
     val isAutoFetchArtworkActive: StateFlow<Boolean> = _isAutoFetchArtworkActive.asStateFlow()
 
-    private fun calculateIsHapticEnabled(): Boolean {
-        val masterEnabled = _batterySaverEnabled.value
-        val mode = _batterySaverMode.value
-        val disableHapticsInManual = _batterySaverDisableHaptics.value
-        val baseHaptics = _hapticFeedbackEnabled.value
-        
-        return baseHaptics && !(masterEnabled && (mode == "auto" || disableHapticsInManual))
+    private fun calculateLiteModeState(): LiteModePolicy.EffectiveState {
+        return LiteModePolicy.resolveEffectiveState(
+            enabled = _batterySaverEnabled.value,
+            mode = _batterySaverMode.value,
+            manualOverrides = LiteModePolicy.ManualOverrides(
+                disableHaptics = _batterySaverDisableHaptics.value,
+                enforceAudioOffload = _batterySaverEnableOffload.value,
+                disableMarquee = _batterySaverDisableMarquee.value,
+                disableLosslessArtwork = _batterySaverDisableLosslessArtwork.value,
+                disableAutoFetchArtwork = _batterySaverDisableAutoFetchArtwork.value,
+                disableVisualEffects = _batterySaverDisableVisualEffects.value,
+                limitBackgroundNetwork = _batterySaverLimitBackgroundNetwork.value
+            )
+        )
     }
 
-    private fun calculateIsAudioOffloadActive(): Boolean {
-        val masterEnabled = _batterySaverEnabled.value
-        val mode = _batterySaverMode.value
-        val enableOffloadInManual = _batterySaverEnableOffload.value
-        val baseOffload = _audioOffloadEnabled.value
-        
-        return baseOffload || (masterEnabled && (mode == "auto" || enableOffloadInManual))
-    }
+    private fun calculateIsHapticEnabled(state: LiteModePolicy.EffectiveState = _liteModeState.value): Boolean =
+        LiteModePolicy.resolveUiHapticsEnabled(_hapticFeedbackEnabled.value, state)
 
-    private fun calculateIsMarqueeActive(): Boolean {
-        val masterEnabled = _batterySaverEnabled.value
-        val mode = _batterySaverMode.value
-        val disableMarqueeInManual = _batterySaverDisableMarquee.value
-        val baseMarquee = _globalMarqueeEnabled.value
-        
-        return baseMarquee && !(masterEnabled && (mode == "auto" || disableMarqueeInManual))
-    }
+    private fun calculateIsAudioOffloadActive(state: LiteModePolicy.EffectiveState = _liteModeState.value): Boolean =
+        LiteModePolicy.resolveAudioOffloadActive(
+            baseOffloadEnabled = _audioOffloadEnabled.value,
+            isBitPerfectRouting = false,
+            state = state
+        )
 
-    private fun calculateIsLosslessArtworkActive(): Boolean {
-        val masterEnabled = _batterySaverEnabled.value
-        val mode = _batterySaverMode.value
-        val disableLosslessInManual = _batterySaverDisableLosslessArtwork.value
-        val baseLossless = _losslessArtwork.value
-        
-        return baseLossless && !(masterEnabled && (mode == "auto" || disableLosslessInManual))
-    }
+    private fun calculateIsMarqueeActive(state: LiteModePolicy.EffectiveState = _liteModeState.value): Boolean =
+        LiteModePolicy.resolveMarqueeActive(_globalMarqueeEnabled.value, state)
 
-    private fun calculateIsAutoFetchArtworkActive(): Boolean {
-        val masterEnabled = _batterySaverEnabled.value
-        val mode = _batterySaverMode.value
-        val disableAutoFetchInManual = _batterySaverDisableAutoFetchArtwork.value
-        val baseAutoFetch = _autoFetchArtwork.value
-        
-        return _integrationsEnabled.value &&
-            baseAutoFetch &&
-            !(masterEnabled && (mode == "auto" || disableAutoFetchInManual))
-    }
+    private fun calculateIsLosslessArtworkActive(state: LiteModePolicy.EffectiveState = _liteModeState.value): Boolean =
+        LiteModePolicy.resolveLosslessArtworkActive(_losslessArtwork.value, state)
+
+    private fun calculateIsAutoFetchArtworkActive(state: LiteModePolicy.EffectiveState = _liteModeState.value): Boolean =
+        LiteModePolicy.resolveAutoFetchArtworkActive(
+            integrationsEnabled = _integrationsEnabled.value,
+            baseAutoFetchArtwork = _autoFetchArtwork.value,
+            state = state
+        )
 
     fun updateDerivedSettings() {
-        _isHapticEnabled.value = calculateIsHapticEnabled()
-        _isAudioOffloadActive.value = calculateIsAudioOffloadActive()
-        _isMarqueeActive.value = calculateIsMarqueeActive()
-        _isLosslessArtworkActive.value = calculateIsLosslessArtworkActive()
-        _isAutoFetchArtworkActive.value = calculateIsAutoFetchArtworkActive()
+        val resolvedLiteMode = calculateLiteModeState()
+        _liteModeState.value = resolvedLiteMode
+        _isOffloadEnforced.value = resolvedLiteMode.enforceAudioOffload
+        _isHeavyVisualsAllowed.value = resolvedLiteMode.allowsHeavyVisuals
+        _isBackgroundMediaNetworkAllowed.value = resolvedLiteMode.allowsBackgroundMediaNetwork
+        _effectivePreloadLimit.value = LiteModePolicy.resolveEffectivePreloadLimit(_preloadLimit.value, resolvedLiteMode)
+        _isHapticEnabled.value = calculateIsHapticEnabled(resolvedLiteMode)
+        _isAudioOffloadActive.value = calculateIsAudioOffloadActive(resolvedLiteMode)
+        _isMarqueeActive.value = calculateIsMarqueeActive(resolvedLiteMode)
+        _isLosslessArtworkActive.value = calculateIsLosslessArtworkActive(resolvedLiteMode)
+        _isAutoFetchArtworkActive.value = calculateIsAutoFetchArtworkActive(resolvedLiteMode)
     }
     
     // Blacklisted Songs
@@ -2438,6 +2475,18 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         updateDerivedSettings()
     }
 
+    fun setBatterySaverDisableVisualEffects(disable: Boolean) {
+        prefs.edit { putBoolean(KEY_BATTERY_SAVER_DISABLE_VISUAL_EFFECTS, disable) }
+        _batterySaverDisableVisualEffects.value = disable
+        updateDerivedSettings()
+    }
+
+    fun setBatterySaverLimitBackgroundNetwork(limit: Boolean) {
+        prefs.edit { putBoolean(KEY_BATTERY_SAVER_LIMIT_BACKGROUND_NETWORK, limit) }
+        _batterySaverLimitBackgroundNetwork.value = limit
+        updateDerivedSettings()
+    }
+
     fun setGlobalMarqueeEnabled(enabled: Boolean) {
         prefs.edit { putBoolean(KEY_GLOBAL_MARQUEE_ENABLED, enabled) }
         _globalMarqueeEnabled.value = enabled
@@ -2447,6 +2496,7 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
     fun setPreloadLimit(limit: Int) {
         prefs.edit { putInt(KEY_PRELOAD_LIMIT, limit) }
         _preloadLimit.value = limit
+        updateDerivedSettings()
     }
 
 
@@ -4086,6 +4136,21 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         _bluetoothLyricsEnabled.value = enabled
     }
 
+    fun setNotificationShowFavorite(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_NOTIFICATION_SHOW_FAVORITE, enabled) }
+        _notificationShowFavorite.value = enabled
+    }
+
+    fun setNotificationShowShuffle(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_NOTIFICATION_SHOW_SHUFFLE, enabled) }
+        _notificationShowShuffle.value = enabled
+    }
+
+    fun setNotificationShowRepeat(enabled: Boolean) {
+        prefs.edit { putBoolean(KEY_NOTIFICATION_SHOW_REPEAT, enabled) }
+        _notificationShowRepeat.value = enabled
+    }
+
     // Enhanced User Preferences Methods
     fun updateFavoriteGenres(genres: Map<String, Int>) {
         val json = Gson().toJson(genres)
@@ -5526,6 +5591,8 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         _batterySaverDisableMarquee.value = prefs.getBoolean(KEY_BATTERY_SAVER_DISABLE_MARQUEE, true)
         _batterySaverDisableLosslessArtwork.value = prefs.getBoolean(KEY_BATTERY_SAVER_DISABLE_LOSSLESS_ARTWORK, true)
         _batterySaverDisableAutoFetchArtwork.value = prefs.getBoolean(KEY_BATTERY_SAVER_DISABLE_AUTO_FETCH_ARTWORK, true)
+        _batterySaverDisableVisualEffects.value = prefs.getBoolean(KEY_BATTERY_SAVER_DISABLE_VISUAL_EFFECTS, true)
+        _batterySaverLimitBackgroundNetwork.value = prefs.getBoolean(KEY_BATTERY_SAVER_LIMIT_BACKGROUND_NETWORK, true)
         _globalMarqueeEnabled.value = prefs.getBoolean(KEY_GLOBAL_MARQUEE_ENABLED, true)
         updateDerivedSettings()
         
@@ -5689,6 +5756,9 @@ class AppSettings internal constructor(context: Context, setup: Boolean = false)
         // General Broadcast Status Settings
         _broadcastStatusEnabled.value = prefs.getBoolean(KEY_BROADCAST_STATUS_ENABLED, true)
         _bluetoothLyricsEnabled.value = prefs.getBoolean(KEY_BLUETOOTH_LYRICS_ENABLED, false)
+        _notificationShowFavorite.value = prefs.getBoolean(KEY_NOTIFICATION_SHOW_FAVORITE, true)
+        _notificationShowShuffle.value = prefs.getBoolean(KEY_NOTIFICATION_SHOW_SHUFFLE, true)
+        _notificationShowRepeat.value = prefs.getBoolean(KEY_NOTIFICATION_SHOW_REPEAT, true)
 
         _externalPlayerIsolatePreview.value = prefs.getBoolean(KEY_EXTERNAL_PLAYER_ISOLATE_PREVIEW, true)
         _externalPlayerContinuePlaybackOnClose.value = prefs.getBoolean(KEY_EXTERNAL_PLAYER_CONTINUE_PLAYBACK_ON_CLOSE, false)

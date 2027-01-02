@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2026 Anjishnu Nandi <https://github.com/cromaguy>
+ * SPDX-FileCopyrightText: 2025-2027 Anjishnu Nandi <https://github.com/cromaguy>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 
@@ -9,10 +9,28 @@ import kotlinx.coroutines.flow.collectLatest
 import chromahub.rhythm.app.shared.presentation.components.icons.RhythmIcons
 import chromahub.rhythm.app.shared.presentation.components.icons.MaterialSymbolIcon
 import android.widget.Toast
+import chromahub.rhythm.app.shared.presentation.components.icons.Icon
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import chromahub.rhythm.app.shared.data.model.Artist
+import chromahub.rhythm.app.shared.presentation.components.common.ExpressiveShapeTarget
+import chromahub.rhythm.app.shared.presentation.components.common.rememberExpressiveShapeFor
+import chromahub.rhythm.app.util.M3ImageUtils
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -54,24 +72,42 @@ import chromahub.rhythm.app.util.HapticUtils
 import chromahub.rhythm.app.util.HapticType
 import chromahub.rhythm.app.util.safeGetQuantityString
 import kotlinx.coroutines.launch
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import chromahub.rhythm.app.util.windowScreenWidthDp
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+internal val overviewRanges = StatsTab.entries
+
 @Composable
 fun RhythmStatsScreen(
     navController: NavController,
     viewModel: MusicViewModel = rememberMusicViewModel()
 ) {
+    var details by rememberSaveable { mutableStateOf<StatsTab?>(null) }
+    androidx.activity.compose.BackHandler(enabled = details != null) { details = null }
+    androidx.compose.runtime.saveable.rememberSaveableStateHolder().SaveableStateProvider(details?.name ?: "overview") {
+        StatsBody(navController, viewModel, details) { details = it }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun StatsBody(
+    navController: NavController,
+    viewModel: MusicViewModel,
+    initial: StatsTab?,
+    onDetails: (StatsTab?) -> Unit
+) {
+    val detailed = initial != null
     val context = LocalContext.current
     val hapticFeedback = LocalHapticFeedback.current
     val songs by viewModel.songs.collectAsState()
-    val ranges = StatsTab.entries
+    val ranges = overviewRanges
     val repo = viewModel.getPlaybackStatsRepository()
     var order by rememberSaveable { mutableStateOf(StatsOrder.DURATION) }
 
     val pagerState = rememberPagerState(
-        initialPage = 1, // Default to WEEK (index 1)
+        initialPage = ranges.indexOf(initial ?: ranges.first()),
         pageCount = { ranges.size }
     )
     val tabRowState = rememberLazyListState()
@@ -83,6 +119,15 @@ fun RhythmStatsScreen(
     LaunchedEffect(pagerState.currentPage) {
         val index = pagerState.currentPage
         tabRowState.animateScrollToItem(index)
+    }
+
+    val today = LocalDate.now(repo.zone)
+    var custom by rememberSaveable { mutableStateOf("${today.minusDays(6)}..$today") }
+    var picking by rememberSaveable { mutableStateOf(false) }
+    if (picking) CustomDates(custom, today, { picking = false }) {
+        custom = it
+        picking = false
+        coroutineScope.launch { pagerState.animateScrollToPage(ranges.indexOf(StatsTab.CUSTOM)) }
     }
 
     var reviewing by remember { mutableStateOf(false) }
@@ -98,22 +143,22 @@ fun RhythmStatsScreen(
     CollapsibleHeaderScreen(
         title = context.getString(R.string.stats_title),
         actions = {
-            TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.history_review)) }
+            if (detailed) TextButton(onClick = { reviewing = true }) { Text(stringResource(R.string.history_review)) }
         },
         showBackButton = true,
         onBackClick = {
             HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.HEAVY)
-            navController.popBackStack()
+            if (detailed) onDetails(null) else navController.popBackStack()
         },
         headerContent = {
             RhythmTimeRangeTabs(
+                ranges = ranges,
+                onDetails = if (detailed) null else onDetails,
                 selectedRange = ranges[pagerState.currentPage],
                 onRangeSelected = { range ->
                     HapticUtils.performHapticFeedback(context, hapticFeedback, HapticType.LIGHT)
-                    val index = ranges.indexOf(range).coerceAtLeast(0)
-                    coroutineScope.launch {
-                        pagerState.animateScrollToPage(index)
-                    }
+                    if (!detailed && range == StatsTab.CUSTOM) picking = true
+                    else coroutineScope.launch { pagerState.animateScrollToPage(ranges.indexOf(range)) }
                 },
                 tabRowState = tabRowState
             )
@@ -130,23 +175,33 @@ fun RhythmStatsScreen(
                 modifier = Modifier.fillMaxSize()
             ) { page ->
                 val tab = ranges[page]
-                val today = LocalDate.now(repo.zone)
-                var period by rememberSaveable {
+                var selectedPeriod by rememberSaveable {
                     mutableStateOf(when (tab) {
                         StatsTab.YEAR -> today.year.toString()
                         StatsTab.CUSTOM -> "${today.minusDays(6)}..$today"
                         else -> tab.name
                     })
                 }
-                if (page == pagerState.currentPage) StatsPageContent(
+                val period = when {
+                    detailed -> selectedPeriod
+                    tab == StatsTab.CUSTOM -> custom
+                    tab == StatsTab.YEAR -> today.year.toString()
+                    else -> tab.name
+                }
+                StatsPageContent(
+                    detailed = detailed,
                     period = period,
                     order = order,
                     controls = {
-                        if (tab == StatsTab.YEAR || tab == StatsTab.CUSTOM)
-                            DateSelector(period, today) { period = it }
-                        OrderChips(order) { order = it }
+                        if (detailed) {
+                            if (tab == StatsTab.YEAR || tab == StatsTab.CUSTOM)
+                                DateSelector(period, today) { selectedPeriod = it }
+                            OrderChips(order) { order = it }
+                        } else if (tab == StatsTab.CUSTOM) {
+                            FilledTonalButton(onClick = { picking = true }) { Text(period.replace("..", " – ")) }
+                        }
                     },
-                    open = { category, song -> navController.openStats(category, period, order, song) },
+                    open = { category -> navController.openStats(category, period, order) },
                     songs = songs,
                     viewModel = viewModel,
                     useHoursFormat = useHoursFormat,
@@ -163,10 +218,11 @@ fun RhythmStatsScreen(
 
 @Composable
 private fun StatsPageContent(
+    detailed: Boolean,
     period: String,
     order: StatsOrder,
     controls: @Composable () -> Unit,
-    open: (CategoryDimension, String?) -> Unit,
+    open: (CategoryDimension) -> Unit,
     songs: List<chromahub.rhythm.app.shared.data.model.Song>,
     viewModel: MusicViewModel,
     useHoursFormat: Boolean,
@@ -196,7 +252,7 @@ private fun StatsPageContent(
         Column(Modifier.fillMaxSize().verticalScroll(pageScrollState)
             .padding(horizontal = if (tablet) 24.dp else 20.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            verticalArrangement = Arrangement.spacedBy(24.dp)) {
             controls()
             val stats = result.stats
             val matched = stats.previewSongs(songMap)
@@ -211,17 +267,20 @@ private fun StatsPageContent(
             }
             val rankings = @Composable {
                 if (stats.topSongs.isNotEmpty()) {
-                    CategoryMetricsSection(stats, category, { category = it }, useHoursFormat, open, save, artistMap)
+                    if (!detailed) OverviewCategories(stats, artists, useHoursFormat, save, open)
+                    else CategoryMetricsSection(stats, category, { category = it }, useHoursFormat, open, save, artistMap)
                 } else if (stats.coveredDays > 0) EmptyStatsView()
             }
             val discovery = @Composable {
                 DiscoveryToolsCard(activeReRhythm != null, onOpenReRhythm) { showDuplicatesSheet = true }
             }
-            if (tablet) {
+            if (!detailed && stats.topSongs.isEmpty() && stats.totalDurationMs == 0L) {
+                EmptyStatsView()
+            } else if (tablet) {
                 Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
                         ListeningOverviewCard(stats, result.previous, useHoursFormat)
-                        ListeningCalendar(stats.daily)
+                        if (detailed && stats.daily.size > 1) ListeningCalendar(stats.daily)
                         if (stats.topSongs.isNotEmpty()) ListeningHabitsCard(stats, useHoursFormat)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(24.dp)) {
@@ -232,7 +291,7 @@ private fun StatsPageContent(
             } else {
                 ListeningOverviewCard(stats, result.previous, useHoursFormat)
                 rankings()
-                ListeningCalendar(stats.daily)
+                if (detailed && stats.daily.size > 1) ListeningCalendar(stats.daily)
                 if (stats.topSongs.isNotEmpty()) ListeningHabitsCard(stats, useHoursFormat)
                 discovery()
             }
@@ -291,6 +350,8 @@ private fun DiscoveryToolsCard(
 
 @Composable
 private fun RhythmTimeRangeTabs(
+    ranges: List<StatsTab>,
+    onDetails: ((StatsTab) -> Unit)?,
     selectedRange: StatsTab,
     onRangeSelected: (StatsTab) -> Unit,
     tabRowState: androidx.compose.foundation.lazy.LazyListState
@@ -304,19 +365,26 @@ private fun RhythmTimeRangeTabs(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         contentPadding = PaddingValues(horizontal = 4.dp)
     ) {
-        itemsIndexed(StatsTab.entries, key = { _, range -> "tab_${range.name}" }) { index, range ->
+        itemsIndexed(ranges, key = { _, range -> "tab_${range.name}" }) { index, range ->
             val isSelected = range == selectedRange
-            val title = stringResource(range.title)
+            val title = stringResource(when {
+                onDetails != null && range == StatsTab.WEEK -> R.string.widget_stats_range_week
+                onDetails != null && range == StatsTab.MONTH -> R.string.widget_stats_range_month
+                onDetails != null && range == StatsTab.YEAR -> R.string.stats_this_year
+                onDetails != null && range == StatsTab.CUSTOM -> R.string.settings_custom
+                else -> range.title
+            })
 
             TabAnimation(
                 index = index,
-                selectedIndex = StatsTab.entries.indexOf(selectedRange),
+                selectedIndex = ranges.indexOf(selectedRange),
                 title = title,
                 selectedColor = MaterialTheme.colorScheme.primary,
                 onSelectedColor = MaterialTheme.colorScheme.onPrimary,
                 unselectedColor = MaterialTheme.colorScheme.surfaceContainer,
                 onUnselectedColor = MaterialTheme.colorScheme.onSurface,
                 onClick = { onRangeSelected(range) },
+                onLongClick = onDetails?.let { open -> { open(range) } },
                 modifier = Modifier.padding(all = 2.dp),
                 content = {
                     Text(
@@ -331,22 +399,27 @@ private fun RhythmTimeRangeTabs(
 }
 
 @Composable
-private fun ListeningOverviewCard(
+internal fun ListeningOverviewCard(
     stats: PlaybackStatsRepository.PlaybackStatsSummary,
     previousStats: PlaybackStatsRepository.PlaybackStatsSummary?,
     useHoursFormat: Boolean
 ) {
-    val durationText = if (stats.coveredDays == 0L) stringResource(R.string.stats_missing)
-        else formatDurationAsMinutes(stats.totalDurationMs, useHoursFormat)
+    val timeline = remember(stats.timeline) {
+        stats.timeline.filter { it.playCount > 0 }.sortedByDescending { it.playCount }.take(3).map {
+            if (stats.range == StatsTimeRange.TODAY) it else {
+                val pattern = if (stats.range == StatsTimeRange.WEEK) "EEE" else "MMM d"
+                it.copy(label = LocalDate.parse(it.label).format(java.time.format.DateTimeFormatter.ofPattern(pattern)))
+            }
+        }
+    }
+    val durationText = formatDurationAsMinutes(stats.totalDurationMs, useHoursFormat)
 
-    val coverage = stringResource(if (stats.incomplete) R.string.stats_partial else R.string.stats_coverage,
-        stats.coveredDays, stats.zone)
-    val comparisonText = remember(stats.totalDurationMs, previousStats?.totalDurationMs, stats.range, useHoursFormat, coverage) {
+    val comparisonText = remember(stats.totalDurationMs, previousStats?.totalDurationMs, stats.range, useHoursFormat) {
         val currentMs = stats.totalDurationMs
         val previousMs = previousStats?.totalDurationMs ?: 0L
         
         if (stats.range == StatsTimeRange.ALL_TIME || previousStats == null) {
-            coverage
+            null
         } else {
             val diffMs = currentMs - previousMs
             val absDiffMs = kotlin.math.abs(diffMs)
@@ -365,8 +438,8 @@ private fun ListeningOverviewCard(
             val relation = if (diffMs >= 0) "longer than" else "shorter than"
             val period = when (stats.range) {
                 StatsTimeRange.TODAY -> "yesterday"
-                StatsTimeRange.WEEK -> "the previous 7 days"
-                StatsTimeRange.MONTH -> "the previous 30 days"
+                StatsTimeRange.WEEK -> "last week"
+                StatsTimeRange.MONTH -> "last month"
                 StatsTimeRange.ALL_TIME -> ""
             }
             
@@ -396,25 +469,485 @@ private fun ListeningOverviewCard(
                     style = MaterialTheme.typography.displayMedium,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
                     textAlign = TextAlign.Center
                 )
             }
 
-            Text(
-                text = if (previousStats == null) comparisonText else "$comparisonText\n$coverage",
+            if (comparisonText != null) Text(
+                text = comparisonText,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
         }
 
-        if (stats.coveredDays > 0) Text(metrics(stats.totalPlayCount, "${stats.totalDurationMs} ms"))
-        if (stats.range == StatsTimeRange.TODAY && stats.peakHour != null) {
-            Text(stringResource(R.string.stats_most_active_at, stats.timeline[stats.peakHour].label))
+        if (timeline.isNotEmpty()) {
+            val segmentColors = listOf(
+                MaterialTheme.colorScheme.primary,
+                MaterialTheme.colorScheme.tertiary,
+                MaterialTheme.colorScheme.secondary
+            )
+            val maxPlays = timeline.maxOf { it.playCount }.coerceAtLeast(1)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                timeline.forEachIndexed { index, entry ->
+                    val progress = (entry.playCount.toFloat() / maxPlays).coerceIn(0.28f, 1f)
+                    Surface(
+                        shape = if (timeline.size == 1) RoundedCornerShape(18.dp) else when (index) {
+                            0 -> RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 4.dp, bottomEnd = 4.dp)
+                            timeline.lastIndex -> RoundedCornerShape(topStart = 4.dp, bottomStart = 4.dp, topEnd = 18.dp, bottomEnd = 18.dp)
+                            else -> RoundedCornerShape(4.dp)
+                        },
+                        color = segmentColors[index % segmentColors.size],
+                        modifier = Modifier
+                            .weight(progress)
+                            .fillMaxHeight()
+                    ) {}
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.stats_most_active_at, timeline.first().label),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                timeline.drop(1).forEach { entry ->
+                    Text(
+                        text = entry.label,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
         }
-        if (stats.incomplete && stats.balances.isNotEmpty()) Text(stringResource(R.string.stats_undated))
     }
 }
+
+// ---------------------------------------------------------------------------
+// Top Songs & Artists
+// ---------------------------------------------------------------------------
+
+@Composable
+private fun TopSongsList(
+    stats: PlaybackStatsRepository.PlaybackStatsSummary,
+    useHoursFormat: Boolean,
+    onSaveAsPlaylist: (() -> Unit)? = null
+) {
+    if (stats.topSongs.isEmpty()) return
+
+    val items = stats.topSongs.take(5).mapIndexed { index, song ->
+        val isTop = index == 0
+        val songArtShape = rememberExpressiveShapeFor(
+            ExpressiveShapeTarget.SONG_ART,
+            fallbackShape = RoundedCornerShape(16.dp)
+        )
+
+        Material3SettingsItem(
+            isHighlighted = isTop,
+            leadingContent = {
+                Surface(
+                    shape = songArtShape,
+                    color = if (isTop) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                    contentColor = if (isTop) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                ) {
+                    Box(
+                        modifier = Modifier.size(40.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (song.albumArtUri != null) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(song.albumArtUri)
+                                    .crossfade(true)
+                                    .build(),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = (index + 1).toString(),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            },
+            title = {
+                Text(
+                    text = song.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            description = {
+                Text(
+                    text = song.artist,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            trailingContent = {
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = formatDuration(song.totalDurationMs, useHoursFormat),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = pluralStringResource(R.plurals.stats_play_count, song.playCount.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), song.playCount),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        )
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = stringResource(R.string.rhythmstatsscreen_top_songs),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            if (onSaveAsPlaylist != null) {
+                FilledTonalButton(
+                    onClick = onSaveAsPlaylist,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = RhythmIcons.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = stringResource(R.string.settings_save_top_songs_as_playlist),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+        }
+
+        Material3SettingsGroup(
+            items = items,
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        )
+    }
+}
+
+@Composable
+private fun TopArtistsList(
+    stats: PlaybackStatsRepository.PlaybackStatsSummary,
+    artists: List<Artist>
+) {
+    if (stats.topArtists.isEmpty()) return
+
+    val artistByName = remember(artists) { artists.associateBy { it.name } }
+    val artistArtShape = rememberExpressiveShapeFor(
+        ExpressiveShapeTarget.ARTIST_ART,
+        fallbackShape = RoundedCornerShape(16.dp)
+    )
+
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.settings_top_artists),
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        val topArtistsListState = rememberLazyListState()
+        LazyRow(
+            state = topArtistsListState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalEdgeBlend(lazyListState = topArtistsListState, fadeWidth = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            contentPadding = PaddingValues(horizontal = 0.dp)
+        ) {
+            items(stats.topArtists.take(5), key = { it.artist }) { artist ->
+                val libraryArtist = artistByName[artist.artist]
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Surface(
+                        shape = artistArtShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.size(84.dp)
+                    ) {
+                        M3ImageUtils.ArtistImage(
+                            imageUrl = libraryArtist?.artworkUri,
+                            artistName = artist.artist,
+                            modifier = Modifier.fillMaxSize(),
+                            applyExpressiveShape = false
+                        )
+                    }
+                    Text(
+                        text = artist.artist,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(80.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Category Metrics Section
+// ---------------------------------------------------------------------------
+
+private enum class OverviewDimension(val displayName: String, val category: CategoryDimension) {
+    SONG("Songs", CategoryDimension.SONG),
+    ARTIST("Artists", CategoryDimension.ARTIST),
+    ALBUM("Albums", CategoryDimension.ALBUM),
+    GENRE("Genres", CategoryDimension.GENRE)
+}
+
+private data class CategoryMetricEntry(
+    val label: String,
+    val durationMs: Long,
+    val plays: Long,
+    val supporting: String
+)
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun OverviewCategories(
+    stats: PlaybackStatsRepository.PlaybackStatsSummary,
+    artists: List<Artist>,
+    useHoursFormat: Boolean,
+    onSaveTopSongsAsPlaylist: (() -> Unit)? = null,
+    open: (CategoryDimension) -> Unit
+) {
+    var selectedDimension by rememberSaveable { mutableStateOf(OverviewDimension.SONG) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        val categoryTabsListState = rememberLazyListState()
+        LazyRow(
+            state = categoryTabsListState,
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalEdgeBlend(lazyListState = categoryTabsListState, fadeWidth = 16.dp),
+            horizontalArrangement = Arrangement.Center,
+            contentPadding = PaddingValues(horizontal = 16.dp)
+        ) {
+            itemsIndexed(OverviewDimension.entries, key = { _, dimension -> "dim_${dimension.name}" }) { index, dimension ->
+                val isSelected = dimension == selectedDimension
+                val title = dimension.displayName
+
+                SmallTabAnimation(
+                    index = index,
+                    selectedIndex = OverviewDimension.entries.indexOf(selectedDimension),
+                    title = title,
+                    selectedColor = MaterialTheme.colorScheme.primary,
+                    onSelectedColor = MaterialTheme.colorScheme.onPrimary,
+                    unselectedColor = MaterialTheme.colorScheme.surfaceContainer,
+                    onUnselectedColor = MaterialTheme.colorScheme.onSurface,
+                    onClick = { selectedDimension = dimension },
+                    modifier = Modifier.padding(all = 2.dp),
+                    content = {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        )
+                    }
+                )
+            }
+        }
+
+        AnimatedContent(
+            targetState = selectedDimension,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(300)) togetherWith fadeOut(animationSpec = tween(300))
+            },
+            label = "categorySectionTransition"
+        ) { targetDimension ->
+            when (targetDimension) {
+                OverviewDimension.SONG -> TopSongsList(
+                    stats = stats,
+                    useHoursFormat = useHoursFormat,
+                    onSaveAsPlaylist = onSaveTopSongsAsPlaylist
+                )
+                OverviewDimension.ARTIST -> TopArtistsList(stats = stats, artists = artists)
+                else -> {
+                    val entries = when (targetDimension) {
+                        OverviewDimension.ALBUM -> stats.topAlbums.take(5).map {
+                            CategoryMetricEntry(it.album, it.totalDurationMs, it.playCount, "${it.uniqueSongs} tracks")
+                        }
+                        OverviewDimension.GENRE -> stats.topGenres.take(5).map {
+                            CategoryMetricEntry(it.genre, 0L, it.playCount, "Top Genre")
+                        }
+                    }.filter { it.plays > 0 || it.durationMs > 0 }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .animateContentSize(),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.stats_top_dimension, targetDimension.displayName),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+
+                        if (entries.isEmpty()) {
+                            Text(
+                                "No data available for this category yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            val maxVal = entries.maxOf { if (it.durationMs > 0) it.durationMs.toFloat() else it.plays.toFloat() }.coerceAtLeast(1f)
+
+                            val settingsItems = entries.take(8).mapIndexed { index, entry ->
+                                val isTop = index == 0
+                                val rawVal = if (entry.durationMs > 0) entry.durationMs.toFloat() else entry.plays.toFloat()
+                                val progress = (rawVal / maxVal).coerceIn(0f, 1f)
+
+                                Material3SettingsItem(
+                                    isHighlighted = isTop,
+                                    leadingContent = {
+                                        CategoryRankBadge(
+                                            rank = index + 1,
+                                            isTop = isTop
+                                        )
+                                    },
+                                    title = {
+                                        Text(
+                                            text = entry.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    description = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Text(
+                                                text = entry.supporting,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { progress },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(6.dp)
+                                                    .clip(CircleShape),
+                                                color = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                                                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                                            )
+                                        }
+                                    },
+                                    trailingContent = {
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            if (entry.durationMs > 0) {
+                                                Text(
+                                                    text = formatDuration(entry.durationMs, useHoursFormat),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            Text(
+                                                text = pluralStringResource(R.plurals.stats_play_count, entry.plays.coerceAtMost(Int.MAX_VALUE.toLong()).toInt(), entry.plays),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+
+                            Material3SettingsGroup(
+                                items = settingsItems,
+                                containerColor = MaterialTheme.colorScheme.surfaceContainer
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val category = selectedDimension.category
+        if (category.rows(stats).size > PREVIEW_SIZE) {
+            FilledTonalButton(onClick = { open(category) }, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(stringResource(R.string.stats_see_more))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CategoryRankBadge(rank: Int, isTop: Boolean) {
+    val containerColor = if (isTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
+    val contentColor = if (isTop) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = containerColor,
+        contentColor = contentColor,
+        modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = rank.toString(),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Listening Habits & Timeline
+// ---------------------------------------------------------------------------
 
 @Composable
 internal fun CategoryMetricsSection(
@@ -422,7 +955,7 @@ internal fun CategoryMetricsSection(
     selectedDimension: CategoryDimension,
     select: (CategoryDimension) -> Unit,
     useHoursFormat: Boolean,
-    open: (CategoryDimension, String?) -> Unit,
+    open: (CategoryDimension) -> Unit,
     onSaveTopSongsAsPlaylist: (() -> Unit)? = null,
     artists: Map<String, chromahub.rhythm.app.shared.data.model.Artist> = emptyMap()
 ) {
@@ -467,13 +1000,13 @@ internal fun CategoryMetricsSection(
                 else stringResource(R.string.stats_top_dimension, stringResource(selectedDimension.title))
             Text(heading,
                 Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            TextButton(onClick = { open(selectedDimension, null) }) { Text(stringResource(R.string.stats_see_all)) }
+            TextButton(onClick = { open(selectedDimension) }) { Text(stringResource(R.string.stats_see_all)) }
         }
-        Card(Modifier.fillMaxWidth()) {
-            selectedDimension.rows(stats).take(PREVIEW_SIZE).forEachIndexed { index, entry ->
-                val art = if (entry is PlaybackStatsRepository.ArtistPlaybackSummary) artists[entry.label]?.artworkUri else null
-                CreditRow(index + 1, entry, useHoursFormat, preview = true, artistArt = art) {
-                    open(CategoryDimension.SONG, it)
+        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
+            Column {
+                selectedDimension.rows(stats).take(PREVIEW_SIZE).forEachIndexed { index, entry ->
+                    val art = if (entry is PlaybackStatsRepository.ArtistPlaybackSummary) artists[entry.label]?.artworkUri else null
+                    CreditRow(index + 1, entry, useHoursFormat, preview = true, artistArt = art)
                 }
             }
         }
@@ -517,7 +1050,7 @@ private fun ListeningHabitsCard(
                     },
                     trailingContent = {
                         Text(
-                            text = "${stats.activeDays} days",
+                            text = pluralStringResource(R.plurals.stats_day_count, stats.activeDays, stats.activeDays),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -539,7 +1072,7 @@ private fun ListeningHabitsCard(
                     },
                     trailingContent = {
                         Text(
-                            text = "${stats.longestStreakDays} days",
+                            text = pluralStringResource(R.plurals.stats_day_count, stats.longestStreakDays, stats.longestStreakDays),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -643,7 +1176,7 @@ private fun EmptyStatsView() {
     )
 }
 
-private fun formatDuration(ms: Long, useHoursFormat: Boolean): String {
+internal fun formatDuration(ms: Long, useHoursFormat: Boolean): String {
     val seconds = ms / 1000
     val hours = seconds / 3600
     val minutes = (seconds % 3600) / 60
